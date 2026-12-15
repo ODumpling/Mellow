@@ -56,8 +56,11 @@ test('Mellow workspace', async (t) => {
     await btn('Add step').click()
     await p.getByLabel('Action').last().selectOption('Check visible')
     await p.getByLabel('Target').last().fill('Linen notebook')
-    await btn('Save').click()
+    // Edits autosave as a draft. Leaving the editor saves pending edits.
+    await p.getByText('Draft saved').waitFor()
+    await btn('Tests').click()
     await p.getByText('Scratch').click()
+    await p.getByText('Unpublished draft').waitFor()
     const stored = async (name: string) =>
       (await api('state')).tests.find((t: { name: string }) => t.name === name)
     const before = (await stored('Scratch')).steps.map((s: Step) => s.id)
@@ -67,12 +70,12 @@ test('Mellow workspace', async (t) => {
     await p.getByTitle('Move down').first().click()
     await p.getByLabel('Action').first().selectOption('Check text')
     await p.getByLabel('Value').fill('Linen')
-    // Validation runs in the editor before saving.
+    // Validation runs in the editor: invalid drafts are reported, not saved.
     await p.getByLabel('Target').first().fill('')
-    await btn('Save').click()
-    await p.getByText('Step 1: Enter a target for every step').waitFor()
+    await p.getByText('Not saved · Step 1: Enter a target for every step').waitFor()
     await p.getByLabel('Target').first().fill('main')
-    await btn('Save').click()
+    await p.getByText('Draft saved').waitFor()
+    await btn('Tests').click()
     await p.getByText('Edited').waitFor()
     const after = await stored('Edited')
     assert.equal(after.schema, 1)

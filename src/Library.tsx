@@ -14,6 +14,7 @@ import {
 import type { Summary } from './model'
 import { Status, date } from './ui'
 import type { Test } from './definition'
+import { testLabel } from './publishing'
 import {
   facets,
   filterTests,
@@ -171,7 +172,7 @@ export function Library({
                 <div>
                   {t.name}
                   <label>
-                    {t.steps.length} steps · v{t.version}
+                    {t.steps.length} steps · {testLabel(t)}
                     {t.folder && <span className="chip folder">{t.folder}</span>}
                     {t.tags?.map((tag) => (
                       <span className="chip" key={tag}>
@@ -229,7 +230,11 @@ export function Library({
                     <button title="Archive" onClick={() => act(t.id + '/archive')}>
                       <Archive />
                     </button>
-                    <button className="run" onClick={() => guard(() => run(t.id))}>
+                    <button
+                      className="run"
+                      title={t.published ? 'Run v' + t.published : 'Run the unpublished draft'}
+                      onClick={() => guard(() => run(t.id))}
+                    >
                       <Play />
                       Run
                     </button>

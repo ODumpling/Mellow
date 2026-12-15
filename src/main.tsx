@@ -12,7 +12,6 @@ import {
   Trash2,
   ArrowUp,
   ArrowDown,
-  Save,
   Disc,
   Square,
   Pause,
@@ -37,7 +36,6 @@ import {
   SCHEMA_VERSION,
   actions,
   createStep,
-  parseDefinition,
   type Step,
   type StepDraft,
   type Test,
@@ -46,9 +44,11 @@ import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
+import { DraftBar, Versions, useAutosave } from './Publish'
+import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import './style.css'
-type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
+type State = { tests: Listed[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
 async function api<T = any>(
   url: string,
   data?: unknown,
@@ -63,7 +63,11 @@ async function api<T = any>(
     body: JSON.stringify(data),
   })
   const result = await res.json()
-  if (!res.ok) throw Error(result.message || 'Request failed')
+  if (!res.ok)
+    throw Object.assign(Error(result.message || 'Request failed'), {
+      status: res.status,
+      body: result,
+    })
   return result
 }
 // Report evidence cache for the open run: resolved step evidence, in-flight fetches and images.
@@ -129,7 +133,7 @@ function App() {
   })
   const [page, go] = useState('Tests'),
     [env, choose] = useState(''),
-    [draft, edit] = useState<Test>(),
+    [draft, edit] = useState<Listed>(),
     [run, view] = useState<ReportIndex>(),
     [error, warn] = useState(''),
     [search, filter] = useState(''),
@@ -140,6 +144,7 @@ function App() {
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
   const refresh = async () => set(await api('state'))
+  const autosave = useAutosave(draft, edit, api)
   const guard = async (fn: () => Promise<void>) => {
     warn('')
     try {
@@ -172,14 +177,10 @@ function App() {
       clearTimeout(timer)
     }
   }, [run?.id, running, rec, page])
-  function navigate(name: string) {
+  async function navigate(name: string) {
     if (rec || busy) return
-    if (
-      draft &&
-      JSON.stringify(state.tests.find((t) => t.id === draft.id)) !== JSON.stringify(draft) &&
-      !confirm('Discard unsaved changes?')
-    )
-      return
+    // Drafts autosave. Leaving saves pending edits first.
+    if (draft && !(await autosave.leave())) return
     edit(undefined)
     view(undefined)
     go(name)
@@ -187,29 +188,28 @@ function App() {
     warn('')
   }
   function openTest(t?: Test) {
-    edit(
-      t || {
-        id: '',
-        schema: SCHEMA_VERSION,
-        name: '',
-        version: 0,
-        updated: 0,
-        steps: [createStep(blank('Open'))],
-      },
-    )
+    const next = t || {
+      id: '',
+      schema: SCHEMA_VERSION,
+      name: '',
+      version: 0,
+      updated: 0,
+      steps: [createStep(blank('Open'))],
+    }
+    autosave.reset(next)
+    edit(next)
     warn('')
   }
-  async function save() {
-    if (!draft) return
-    parseDefinition(draft)
-    const t = await api<Test>('tests', draft)
-    edit(undefined)
-    await refresh()
-    return t
-  }
-  async function launch(test?: string, parent?: string, original = false) {
+  /** Run a test's latest published version (its draft until first published), or its draft. */
+  async function launch(test?: string, parent?: string, original = false, draft = false) {
     if (!original && !selected) throw Error('Create an environment first')
-    const result = await api<Run>('runs', { test, parent, env: original ? undefined : selected.id })
+    const result = await api<Run>('runs', {
+      test,
+      parent,
+      env: original ? undefined : selected.id,
+      ...(draft ? { draft } : {}),
+    })
+    edit(undefined)
     view(reportIndex(result))
     go('Runs')
     filter('')
@@ -319,29 +319,16 @@ function App() {
                 <button disabled={lock} onClick={() => navigate('Tests')}>
                   <ArrowLeft /> Tests
                 </button>
-                <div className="grow" />
-                <button
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      await save()
-                    })
-                  }
-                >
-                  <Save /> Save
-                </button>
-                <button
-                  className="primary"
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      const t = await save()
-                      if (t) await launch(t.id)
-                    })
-                  }
-                >
-                  <Play /> Save & run
-                </button>
+                <DraftBar
+                  api={api}
+                  draft={draft}
+                  edit={edit}
+                  autosave={autosave}
+                  lock={lock}
+                  guard={guard}
+                  refresh={refresh}
+                  runDraft={(id) => launch(id, undefined, false, true)}
+                />
               </div>
               <input
                 className="title"
@@ -456,6 +443,7 @@ function App() {
                   Add step
                 </button>
               </fieldset>
+              <Versions api={api} draft={draft} />
               <p>
                 Use test data only. Recorded fields and report snapshots may contain private
                 information.
@@ -582,7 +570,7 @@ function App() {
                           <div>
                             {r.test.name}
                             <label>
-                              {r.env.name} · v{r.test.version}
+                              {r.env.name} · {ranLabel(r)}
                             </label>
                           </div>
                           <Status run={r} />
@@ -805,7 +793,7 @@ function Report({
         <Status run={r} />
       </div>
       <p>
-        {r.env.name} · {r.env.url} · v{r.test.version} · {date(r.created)}{' '}
+        {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
         {r.duration ? ' · ' + ms(r.duration) : ''}
         {r.parent ? ' · Rerun' : ''}
       </p>

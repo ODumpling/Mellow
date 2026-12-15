@@ -64,12 +64,23 @@ export const library = z.object({
   /** When the test was archived. Archived tests are hidden by default and do not run. */
   archived: z.number().optional(),
 })
-/** A stored test: the definition plus its library identity, organisation and edit revision. */
+/** Publishing state, managed by the service (server/publishing.ts). Never set by the editor. */
+export const publication = z.object({
+  /** Latest published version number. Absent until the test is first published. */
+  published: z.number().int().min(1).optional(),
+  /** Published version the draft was last based on. */
+  base: z.number().int().min(1).optional(),
+})
+/**
+ * A stored test: its autosaved draft definition plus library identity, organisation, edit
+ * revision and publishing state. Published versions are stored separately and never change.
+ */
 export const storedTest = definition.extend({
   id: z.string(),
   version: z.number().int().min(0),
   updated: z.number(),
   ...library.shape,
+  ...publication.shape,
 })
 
 export type Step = z.infer<typeof step>
@@ -77,6 +88,7 @@ export type StepDraft = z.infer<typeof stepDraft>
 export type Definition = z.infer<typeof definition>
 export type Test = z.infer<typeof storedTest>
 export type Library = z.infer<typeof library>
+export type Publication = z.infer<typeof publication>
 
 /** A fresh random step ID for new or recorded steps. */
 export const newStepId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
