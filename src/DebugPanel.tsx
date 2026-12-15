@@ -21,7 +21,7 @@ export function RunToHereDialog({ ask, cancel }: { ask: Confirmation; cancel: ()
         }}
       >
         <h2>
-          <TriangleAlert color="#c93841" /> Run to step {ask.through + 1}?
+          <TriangleAlert color="#dc2626" /> Run to step {ask.through + 1}?
         </h2>
         <p>
           A fresh browser session executes steps 1 to {ask.through + 1} for real, then pauses. These

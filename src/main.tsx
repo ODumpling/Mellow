@@ -39,6 +39,9 @@ import {
   TriangleAlert,
   Crosshair,
   Cloud,
+  Settings,
+  Sun,
+  Moon,
 } from 'lucide-react'
 import {
   active,
@@ -165,6 +168,24 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
+// Local theme preference: follows system by default, or overrides with light/dark.
+type Theme = 'system' | 'light' | 'dark'
+const THEME_KEY = 'mellow.theme'
+function storedTheme(): Theme {
+  try {
+    const v = localStorage.getItem(THEME_KEY)
+    if (v === 'light' || v === 'dark') return v
+  } catch {}
+  return 'system'
+}
+function applyTheme(theme: Theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = theme
+  try {
+    if (theme === 'system') localStorage.removeItem(THEME_KEY)
+    else localStorage.setItem(THEME_KEY, theme)
+  } catch {}
+}
 // Local debugger breakpoints per test: run state for this viewer, never saved in the definition.
 const BREAKPOINTS = 'mellow.breakpoints'
 function storedBreakpoints(): Record<string, string[]> {
@@ -270,7 +291,11 @@ function App() {
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState('')
   const [breaks, setBreaks] = useState(storedBreakpoints),
-    [ask, confirmRun] = useState<Confirmation>()
+    [ask, confirmRun] = useState<Confirmation>(),
+    [theme, setTheme] = useState<Theme>(storedTheme)
+  useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
   const breakpoints = (test: string) => breaks[test] ?? []
   function mark(test: string, steps?: string[]) {
     setBreaks((prev) => {
@@ -587,39 +612,47 @@ function App() {
   return (
     <div className="shell">
       <aside>
-        <div className="brand">
-          <svg width="34" height="34" viewBox="0 0 40 40">
-            {Array.from({ length: 8 }, (_, i) => (
-              <ellipse
-                key={i}
-                cx="20"
-                cy="10"
-                rx="5.4"
-                ry="9.5"
-                fill="#7555e8"
-                transform={'rotate(' + 45 * i + ' 20 20)'}
-              />
-            ))}
-            <circle cx="20" cy="20" r="5" fill="#ffda76" />
-          </svg>
-          Mellow
+        <div className="sidebar-header">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 40 40">
+                {Array.from({ length: 8 }, (_, i) => (
+                  <ellipse
+                    key={i}
+                    cx="20"
+                    cy="10"
+                    rx="5.4"
+                    ry="9.5"
+                    fill="currentColor"
+                    transform={'rotate(' + 45 * i + ' 20 20)'}
+                  />
+                ))}
+                <circle cx="20" cy="20" r="5" fill="var(--brand-core)" />
+              </svg>
+            </span>
+            <span className="brand-name">Mellow</span>
+          </div>
         </div>
-        <small>Workspace</small>
-        {(['Tests', 'Runs', 'Environments', 'Cloud'] as const).map((name, i) => {
-          const Icon = [FlaskConical, History, Globe2, Cloud][i]
-          return (
-            <button
-              disabled={lock}
-              key={name}
-              className={page === name ? 'nav selected' : 'nav'}
-              onClick={() => navigate(name)}
-            >
-              <Icon />
-              {name}
-              {i === 0 && <span>{library.size}</span>}
-            </button>
-          )
-        })}
+        <div className="sidebar-body">
+          <small>Workspace</small>
+          <div className="nav-group">
+            {(['Tests', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
+              const Icon = [FlaskConical, History, Globe2, Cloud, Settings][i]
+              return (
+                <button
+                  disabled={lock}
+                  key={name}
+                  className={page === name ? 'nav selected' : 'nav'}
+                  onClick={() => navigate(name)}
+                >
+                  <Icon />
+                  <span>{name}</span>
+                  {i === 0 && <span className="nav-count">{library.size}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
         <div className="local">
           <Monitor />
           <div>
@@ -631,28 +664,29 @@ function App() {
         </div>
       </aside>
       <div className="body">
-        <header>
-          <PanelLeft /> Workspace <ChevronRight />
-          {head}
-          <div className="grow" />
-          <div className="select">
-            <Globe2 />
-            <select
-              aria-label="Environment"
-              disabled={lock}
-              value={selected?.id || ''}
-              onChange={(e) => choose(e.target.value)}
-            >
-              {state.envs.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown />
-          </div>
-        </header>
-        <main>
+        <div className="sheet">
+          <header>
+            <PanelLeft /> Workspace <ChevronRight />
+            <span className="crumb-current">{head}</span>
+            <div className="grow" />
+            <div className="select">
+              <Globe2 />
+              <select
+                aria-label="Environment"
+                disabled={lock}
+                value={selected?.id || ''}
+                onChange={(e) => choose(e.target.value)}
+              >
+                {state.envs.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown />
+            </div>
+          </header>
+          <main>
           <BrowserNotice api={api} />
           {error && (
             <div className="error">
@@ -791,7 +825,7 @@ function App() {
                     })
                   }
                 >
-                  {rec ? <Square /> : <Disc color="#e45c51" />}
+                  {rec ? <Square /> : <Disc color="#dc2626" />}
                   {rec
                     ? 'Finish recording (' + state.steps.length + ')'
                     : busy
@@ -1250,7 +1284,9 @@ function App() {
                         ? 'Test runs'
                         : page === 'Cloud'
                           ? 'Cloud'
-                          : 'Environments'}
+                          : page === 'Settings'
+                            ? 'Settings'
+                            : 'Environments'}
                   </h1>
                   <p>
                     {page === 'Tests'
@@ -1259,7 +1295,9 @@ function App() {
                         ? 'Review results and replay each step.'
                         : page === 'Cloud'
                           ? 'Share published versions through the cloud API.'
-                          : 'Choose where your tests run.'}
+                          : page === 'Settings'
+                            ? 'Manage appearance and workspace preferences.'
+                            : 'Choose where your tests run.'}
                   </p>
                 </div>
                 <div className="grow" />
@@ -1276,6 +1314,120 @@ function App() {
                   </button>
                 ) : null}
               </div>
+              {page === 'Tests' && (() => {
+                const activeTests = state.tests.filter((t) => !t.archived)
+                const latestByTest = new Map<string, Summary>()
+                for (const r of state.runs) {
+                  if (selected && r.env.id !== selected.id) continue
+                  if (!latestByTest.has(r.test.id)) latestByTest.set(r.test.id, r)
+                }
+                let passing = 0,
+                  failing = 0
+                for (const t of activeTests) {
+                  const st = latestByTest.get(t.id)?.status
+                  if (st === 'Passed') passing++
+                  else if (st === 'Failed') failing++
+                }
+                const published = activeTests.filter((t) => t.published).length
+                return (
+                  <div className="stats" aria-label="Workspace overview">
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Active tests</div>
+                      <div className="stat-value">{activeTests.length}</div>
+                      <div className="stat-meta">
+                        <span className="badge neutral">{published} published</span>
+                        <span>in library</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Passing</div>
+                      <div className="stat-value">{passing}</div>
+                      <div className="stat-meta">
+                        <span className="badge lime">
+                          {activeTests.length
+                            ? Math.round((passing / activeTests.length) * 100) + '%'
+                            : '0%'}
+                        </span>
+                        <span>on {selected?.name ?? 'current env'}</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Failing</div>
+                      <div className="stat-value">{failing}</div>
+                      <div className="stat-meta">
+                        <span className={failing ? 'badge rose' : 'badge neutral'}>
+                          {failing ? 'Needs attention' : 'All clear'}
+                        </span>
+                        <span>latest run</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Total runs</div>
+                      <div className="stat-value">{state.runs.length}</div>
+                      <div className="stat-meta">
+                        <span className="badge neutral">{state.envs.length} envs</span>
+                        <span>configured</span>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
+              {page === 'Runs' && (() => {
+                const finished = state.runs.filter((r) => !active(r))
+                const passedCount = finished.filter((r) => r.status === 'Passed').length
+                const activeCount = state.runs.length - finished.length
+                const rate = finished.length
+                  ? Math.round((passedCount / finished.length) * 100) + '%'
+                  : '—'
+                return (
+                  <div className="stats" aria-label="Runs overview">
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Total runs</div>
+                      <div className="stat-value">{state.runs.length}</div>
+                      <div className="stat-meta">
+                        <span className="badge neutral">{finished.length} completed</span>
+                        <span>recorded</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Pass rate</div>
+                      <div className="stat-value">{rate}</div>
+                      <div className="stat-meta">
+                        <span className="badge lime">{passedCount} passed</span>
+                        <span>across all envs</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">Open failures</div>
+                      <div className="stat-value">{failed.length}</div>
+                      <div className="stat-meta">
+                        <span className={failed.length ? 'badge rose' : 'badge neutral'}>
+                          {failed.length ? 'Retryable' : 'None'}
+                        </span>
+                        <span>latest per test</span>
+                      </div>
+                    </div>
+                    <div className="stat">
+                      <hr />
+                      <div className="stat-label">In progress</div>
+                      <div className="stat-value">{activeCount}</div>
+                      <div className="stat-meta">
+                        <span className={activeCount ? 'badge sky' : 'badge neutral'}>
+                          {activeCount ? 'Active' : 'Idle'}
+                        </span>
+                        <span>local runner</span>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
               {page === 'Runs' && (
                 <div className="row toolbar">
                   <div className="search">
@@ -1330,6 +1482,104 @@ function App() {
                   refresh={async () => void (await refresh())}
                   link={link}
                 />
+              ) : page === 'Settings' ? (
+                <div className="settings">
+                  <hr />
+                  <section className="settings-section">
+                    <div className="settings-info">
+                      <h2>Appearance</h2>
+                      <p>
+                        Choose how Mellow looks. System automatically matches your device light or
+                        dark mode.
+                      </p>
+                    </div>
+                    <div className="settings-control">
+                      <div className="theme-picker" role="radiogroup" aria-label="Color theme">
+                        {(
+                          [
+                            ['system', 'System', 'Match OS setting', Monitor],
+                            ['light', 'Light', 'Always light', Sun],
+                            ['dark', 'Dark', 'Always dark', Moon],
+                          ] as const
+                        ).map(([value, title, desc, Icon]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={theme === value}
+                            className={'theme-option' + (theme === value ? ' selected' : '')}
+                            onClick={() => setTheme(value)}
+                          >
+                            <Icon />
+                            <strong>{title}</strong>
+                            <span>{desc}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                  <hr />
+                  <section className="settings-section">
+                    <div className="settings-info">
+                      <h2>Workspace</h2>
+                      <p>Active target environment and local browser runner status.</p>
+                    </div>
+                    <div className="settings-control">
+                      <div className="settings-row">
+                        <div>
+                          <strong>Active environment</strong>
+                          <span>{selected?.url || 'No environment configured'}</span>
+                        </div>
+                        <select
+                          aria-label="Default environment"
+                          disabled={lock}
+                          value={selected?.id || ''}
+                          onChange={(e) => choose(e.target.value)}
+                        >
+                          {state.envs.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="settings-row">
+                        <div>
+                          <strong>Browser runner</strong>
+                          <span>
+                            <LocalBrowser api={api} fallback="Chromium runner" />
+                          </span>
+                        </div>
+                        <span className={running ? 'badge sky' : 'badge lime'}>
+                          {running ? 'Running' : 'Ready'}
+                        </span>
+                      </div>
+                      {Object.keys(breaks).length > 0 && (
+                        <div className="settings-row">
+                          <div>
+                            <strong>Saved breakpoints</strong>
+                            <span>
+                              {Object.values(breaks).reduce((n, list) => n + list.length, 0)} across{' '}
+                              {Object.keys(breaks).length} test
+                              {Object.keys(breaks).length === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBreaks({})
+                              try {
+                                localStorage.removeItem(BREAKPOINTS)
+                              } catch {}
+                            }}
+                          >
+                            Clear all
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </div>
               ) : (
                 <div className="table">
                   {page === 'Runs' ? (
@@ -1413,7 +1663,8 @@ function App() {
                 )}
             </>
           )}
-        </main>
+          </main>
+        </div>
       </div>
       {ask && <RunToHereDialog ask={ask} cancel={() => confirmRun(undefined)} />}
       {environment && (
@@ -1644,9 +1895,9 @@ function Report({
               </>
             ),
             end: f?.error ? (
-              <X color="#be362d" />
+              <X color="#e11d48" />
             ) : f && succeeded(f) ? (
-              <Check color="#008464" />
+              <Check color="#059669" />
             ) : null,
           }
         })}
