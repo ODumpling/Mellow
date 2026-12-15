@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Cloud, Download, KeyRound, Unplug } from 'lucide-react'
-import { parseStepLink, type CloudListing, type CloudStatus, type StepLink } from './cloud'
+import { Cloud, Download, KeyRound, Trash2, Unplug } from 'lucide-react'
+import { atLeast, parseStepLink, type CloudListing, type CloudStatus, type StepLink } from './cloud'
 import { date } from './ui'
 import { CloudEnvironments } from './CloudEnvironments'
+import { CloudRetention } from './CloudRetention'
 import { CloudRuns } from './CloudRuns'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -36,6 +37,8 @@ export function CloudPage({
   const [problem, setProblem] = useState('')
   const [note, setNote] = useState('')
   const [shared, setShared] = useState('')
+  // Bumped after a purge, so the runs list reloads.
+  const [purged, setPurged] = useState(0)
 
   async function load(next?: CloudStatus) {
     const s = next ?? (await api<CloudStatus>('cloud'))
@@ -231,7 +234,9 @@ export function CloudPage({
           <button>Open</button>
         </form>
       )}
-      {status?.url && <CloudRuns key={'runs ' + status.url} api={api} guard={guard} link={link} />}
+      {status?.url && (
+        <CloudRuns key={'runs ' + status.url + purged} api={api} guard={guard} link={link} />
+      )}
       {tests && (
         <div className="table cloud">
           <div className="tr th">
@@ -239,16 +244,36 @@ export function CloudPage({
           </div>
           {tests.map((t) => (
             <div className="env" key={t.id}>
-              <div>
-                {t.name}
-                <label>
-                  v{t.latest} in the cloud ·{' '}
-                  {t.local === undefined
-                    ? 'not in this workspace'
-                    : t.local
-                      ? 'v' + t.local + ' in this workspace'
-                      : 'unpublished in this workspace'}
-                </label>
+              <div className="row">
+                <div className="grow">
+                  {t.name}
+                  <label>
+                    v{t.latest} in the cloud ·{' '}
+                    {t.local === undefined
+                      ? 'not in this workspace'
+                      : t.local
+                        ? 'v' + t.local + ' in this workspace'
+                        : 'unpublished in this workspace'}
+                  </label>
+                </div>
+                {status?.role && atLeast(status.role, 'tester') && (
+                  <button
+                    title="Delete in the cloud"
+                    onClick={() =>
+                      guard(async () => {
+                        await api('cloud/tests/' + encodeURIComponent(t.id), undefined, 'DELETE')
+                        setNote(
+                          'Deleted “' +
+                            t.name +
+                            '” in the cloud. Its reports stay until retention removes them.',
+                        )
+                        await load(status)
+                      })
+                    }
+                  >
+                    <Trash2 />
+                  </button>
+                )}
               </div>
               {t.versions.map((v) => (
                 <div className="row version" key={v.number}>
@@ -278,6 +303,14 @@ export function CloudPage({
         </div>
       )}
       {status?.url && <CloudEnvironments key={status.url} api={api} guard={guard} />}
+      {status?.url && (
+        <CloudRetention
+          key={'retention ' + status.url + status.role}
+          api={api}
+          role={status.role}
+          onPurged={() => setPurged((n) => n + 1)}
+        />
+      )}
     </>
   )
 }

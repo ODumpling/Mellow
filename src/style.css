@@ -1467,3 +1467,16 @@ kbd {
 .mismatch.major {
   color: #c93841;
 }
+/* Cloud retention: settings and purging selected runs. */
+.retention .row svg,
+.retention .th svg {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.retention .env > * + * {
+  margin-top: 12px;
+}
+.retention fieldset.purge input[type='checkbox'] {
+  width: auto;
+}

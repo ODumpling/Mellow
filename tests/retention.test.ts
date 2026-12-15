@@ -1,8 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
 import { applyRetention } from '../cloud/retention.ts'
 import { bootCloud } from '../cloud/testing.ts'
+import { memoryStore } from '../server/cloud.ts'
+import { start as startLocal } from '../server/index.ts'
 import { SCHEMA_VERSION, createStep } from '../src/definition.ts'
 import type { CloudRun } from '../src/cloud.ts'
 
@@ -342,4 +348,64 @@ test('admins purge selected runs at once, and only those', async (t) => {
     ['Project owner', [secret.id], 1, 1],
   )
   assert.deepEqual(await ok(cloud.call('/v1/purges', { token: other.token })), [])
+})
+
+test('admins set retention and purge runs in the desktop app; testers delete tests', async (t) => {
+  const { cloud, ok, project } = await setup(t)
+  const a = await project(cloud.token, ['checkout', 'search'])
+  const [secret, kept] = [await a.run('checkout'), await a.run('search')]
+  const tester = await member(cloud, 'tester@example.com', 'tester')
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-retention-'))
+  const local = await startLocal(0, dir, { credentials: memoryStore() })
+  const browser = await chromium.launch()
+  t.after(async () => {
+    await browser.close()
+    await local.app.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const connect = (token: string) =>
+    fetch(local.origin + '/api/cloud', {
+      method: 'POST',
+      headers: { 'x-mellow': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ url: cloud.url, token }),
+    }).then((r) => assert.equal(r.status, 200))
+  await connect(cloud.token)
+  const p = await browser.newPage()
+  p.setDefaultTimeout(7500)
+  const errors: string[] = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  await p.goto(local.origin + '/')
+  await p.getByRole('button', { name: 'Cloud', exact: true }).click()
+
+  await p.getByText('Detailed evidence is kept 14 days, run summaries 90 days').waitFor()
+  await p.getByLabel('Detailed evidence days').fill('7')
+  await p.getByLabel('Summary days').fill('30')
+  await p.getByRole('button', { name: 'Save retention' }).click()
+  await p.getByText('Detailed evidence is kept 7 days, run summaries 30 days').waitFor()
+  assert.equal((await ok(cloud.call('/v1/retention'))).project.summaryDays, 30)
+
+  // Purging asks once more, then removes only the selected run.
+  const purge = p.getByRole('group', { name: 'Purge sensitive runs' })
+  await purge.getByRole('checkbox').nth(1).check() // newest first: the older run, `secret`
+  await purge.getByRole('button', { name: 'Purge selected' }).click()
+  await purge.getByRole('button', { name: 'Purge 1 run permanently' }).click()
+  await p.getByText('Purged 1 run (1 attempt, 1 evidence file)').waitFor()
+  await p.getByLabel('Purge log').getByText('1 run purged by Project owner').waitFor()
+  assert.equal((await cloud.call('/v1/runs/' + secret.id)).status, 404)
+  assert.equal((await cloud.call('/v1/runs/' + kept.id)).status, 200)
+
+  // A tester sees the policy but not the admin controls, and deletes a test in the cloud.
+  await connect(tester)
+  await p.reload()
+  await p.getByRole('button', { name: 'Cloud', exact: true }).click()
+  await p.getByText('Detailed evidence is kept 7 days, run summaries 30 days').waitFor()
+  assert.equal(await p.getByRole('button', { name: 'Save retention' }).count(), 0)
+  assert.equal(await p.getByRole('group', { name: 'Purge sensitive runs' }).count(), 0)
+  await p.getByRole('button', { name: 'Delete in the cloud' }).first().click()
+  await p.getByText('Deleted “Test checkout” in the cloud.').waitFor()
+  assert.deepEqual(
+    (await ok(cloud.call('/v1/tests'))).map((x: { id: string }) => x.id),
+    ['search'],
+  )
+  assert.deepEqual(errors, [])
 })
