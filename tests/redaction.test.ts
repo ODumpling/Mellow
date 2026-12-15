@@ -14,6 +14,7 @@ import { projectSecretVar } from '../cloud/secrets.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
 import { execute, timeouts } from '../server/engine.ts'
 import { excerpt, redactText, redactUrl, redacted, restoreSteps } from '../server/redact.ts'
+import { requestOutcome } from '../src/checks.ts'
 import { SCHEMA_VERSION, createStep, type Step, type StepDraft } from '../src/definition.ts'
 import type { CloudRun } from '../src/cloud.ts'
 import type { Run } from '../src/model.ts'
@@ -412,6 +413,42 @@ test('the saved test snapshot omits literal sensitive values and query values', 
   assert.equal(run.test.steps[1].value, redacted)
   // A rerun restores redacted steps from the definition they came from.
   assert.deepEqual(restoreSteps(run.test.steps, original), original)
+})
+
+test('a literal Fill value is withheld until its step types it into a plain field', async (t) => {
+  // The password step never runs: an earlier check fails. The report outlives the test, so its
+  // literal must not be saved even though the field was never classified as sensitive.
+  const app = await site(t)
+  const PLAIN = 'Plain-api-key-0042'
+  const { run, saved } = await runSteps(t, app.url, [
+    { action: 'Open', target: '.', value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'API key' }, value: PLAIN },
+    { action: 'Check visible', target: { by: 'text', value: 'Signed in' }, value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+  ])
+  assert.equal(run.status, 'Failed')
+  assert.equal(run.frames.length, 3)
+  for (const { snapshot } of saved) assertClean('saved run', snapshot, [PASSWORD])
+  const [, plain, , password] = run.test.steps
+  assert.equal(password.value, redacted)
+  // Typed into a field that is not sensitive: shown, and a rerun need not restore it.
+  assert.equal(plain.value, PLAIN)
+  assert.deepEqual(run.redactedSteps, [password.id])
+  // Before its step ran, the plain literal was withheld too.
+  assert.ok(saved.slice(0, 2).every((x) => !x.snapshot.includes(PLAIN)))
+})
+
+test('a query-only request target shows the path it resolves to', () => {
+  const o = requestOutcome(
+    { method: 'GET', target: '?page=2', value: '200' },
+    [],
+    'http://x.test/app/',
+  )
+  assert.equal(o.expected, 'GET /app/ → 200')
+  assert.equal(
+    requestOutcome({ target: '#top', value: '200' }, [], 'http://x.test/').expected,
+    '/ → 200',
+  )
 })
 
 test('screenshots mask canvases once the run has known secrets', async (t) => {

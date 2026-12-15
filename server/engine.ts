@@ -32,7 +32,7 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
-import { excerpt, minSecretLength, redactTest, redactText, redactUrl } from './redact.ts'
+import { excerpt, minSecretLength, redactText, redactUrl, snapshot } from './redact.ts'
 import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
@@ -115,7 +115,8 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
  * `vars`. Check request steps read the requests captured so far from `requests`, matched on their
  * unredacted origin and path (`raw`) and shown by their recorded, redacted `url`. A value typed into a sensitive field (a literal Fill value, or one with
- * variables) is added to `secrets`, so evidence recorded from then on redacts it.
+ * variables) is added to `secrets`, so evidence recorded from then on redacts it. Returns, for a
+ * typed step whose field was classified (`secrets` given), whether that field is sensitive.
  */
 export async function perform(
   p: Page,
@@ -125,7 +126,7 @@ export async function perform(
   vars?: Record<string, string>,
   requests?: () => readonly (RequestInfo & { raw?: string })[],
   secrets?: Set<string>,
-) {
+): Promise<{ sensitive: boolean } | undefined> {
   const deadline = Date.now() + timeouts.step
   const left = () => Math.max(1, deadline - Date.now())
   if (s.action === 'Check request') {
@@ -133,8 +134,10 @@ export async function perform(
     for (;;) {
       if (p.isClosed()) throw Error('The browser closed')
       const o = requestOutcome(s, requests(), base)
-      if (o.passed || o.settled || Date.now() >= deadline)
-        return report(frame, o.expected, o.actual, o.passed)
+      if (o.passed || o.settled || Date.now() >= deadline) {
+        report(frame, o.expected, o.actual, o.passed)
+        return
+      }
       // Re-evaluate when any request completes or fails, until the deadline.
       await Promise.race([
         p.waitForEvent('response', { timeout: left() }).catch(() => {}),
@@ -174,7 +177,8 @@ export async function perform(
         return false
       },
     )
-    return report(frame, String(expected), String(await el.count()), passed)
+    report(frame, String(expected), String(await el.count()), passed)
+    return
   }
   let el: Locator
   try {
@@ -192,11 +196,16 @@ export async function perform(
     s.action === 'Fill'
       ? !!s.value
       : ['Select', 'Press'].includes(s.action) && variablesIn(s.value).length > 0
-  if (secrets && typed)
-    if (await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true)) {
+  let field: { sensitive: boolean } | undefined
+  if (secrets && typed) {
+    field = {
+      sensitive: await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true),
+    }
+    if (field.sensitive) {
       secrets.add(value())
       for (const name of variablesIn(s.value)) if (vars?.[name]) secrets.add(vars[name])
     }
+  }
   switch (s.action) {
     case 'Click':
       await el.click({ timeout: left() })
@@ -263,6 +272,7 @@ export async function perform(
       )
     }
   }
+  return field
 }
 // capture: false skips screenshots and request recording (capture-cost benchmark baseline).
 export type Control = {
@@ -373,10 +383,14 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
   const secrets = new Set(ctrl.secrets?.filter(Boolean))
   const clean = (text: string) => redactText(text, secrets)
   // Steps execute from `test`; the run saves only a redacted snapshot of it, rescrubbed on every
-  // save as secrets become known.
+  // save as secrets become known, with the IDs of the steps redaction changed. Literal Fill values
+  // are withheld until typed into a field classified as not sensitive (`shown`).
   let test = r.test
+  const shown = new Set<string>()
   const save = () => {
-    r.test = redactTest(test, secrets)
+    const saved = snapshot(test, secrets, shown)
+    r.test = saved.test
+    r.redactedSteps = saved.redactedSteps
     persist()
   }
   const excerpts: Promise<void>[] = []
@@ -503,7 +517,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       save()
       try {
         const requests = () => r.requests.map((q) => ({ ...q, raw: rawUrls.get(q) }))
-        await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
+        const field = await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
+        if (s.action === 'Fill' && field && !field.sensitive) shown.add(s.id)
       } catch (e) {
         if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
       }

@@ -74,6 +74,9 @@ export type Run = {
   id: string
   /** Snapshot of what ran. `test.version` is the draft revision it came from. */
   test: Test
+  /** IDs of the steps whose saved copy in `test` redaction changed (server/redact.ts). A rerun
+   * takes exactly these from the definition that ran. Absent on runs saved before it was kept. */
+  redactedSteps?: string[]
   /** Published version executed. Absent for draft runs and runs from before publishing. */
   published?: number
   /** The run executed an unpublished draft (based on `test.base`, if any). */
