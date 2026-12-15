@@ -4,6 +4,7 @@ import {
   type CloudAttempt,
   type CloudRun,
   type CloudRunItem,
+  type CloudRunSource,
   type CloudRunSummary,
   type RunPreview,
   type RunScope,
@@ -470,13 +471,20 @@ type RunRow = {
   target: RunTarget
   diagnostic: boolean
   created: number
+  source: CloudRunSource | null
 }
 const runColumns = `r.id::text, r.scope, r.source_run_id::text AS "sourceRunId",
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
- er.name AS "environmentName", r.worker_pool AS "workerPool", r.target, r.diagnostic, ${ms('r.created_at')} AS created`
+ er.name AS "environmentName", r.worker_pool AS "workerPool", r.target, r.diagnostic, ${ms('r.created_at')} AS created,
+ CASE WHEN rs.run_id IS NULL THEN NULL ELSE json_build_object('integrationId', rs.integration_id::text,
+ 'provider', rs.provider, 'repo', rs.repo, 'branch', rs.branch, 'commitSha', rs.commit_sha,
+ 'prNumber', rs.pr_number, 'actor', rs.actor, 'commitMessage', rs.commit_message,
+ 'commitUrl', rs.commit_url) END AS source`
+// run_sources: the webhook push or pull request that queued the run (cloud/integrations.ts).
 const runFrom = `runs r LEFT JOIN environment_revisions er
  ON er.project_id = r.project_id AND er.environment_id::text = r.environment_id
- AND er.number = r.environment_revision`
+ AND er.number = r.environment_revision
+ LEFT JOIN run_sources rs ON rs.project_id = r.project_id AND rs.run_id = r.id`
 
 type ItemRow = Omit<CloudRunItem, 'status' | 'attempts' | 'steps' | 'queueAhead' | 'changes'> & {
   definition: { steps?: Step[] }

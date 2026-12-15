@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import type { CloudEnvironment, CloudRunSummary, CloudTest, Suite } from '../cloud.ts'
 import type { Integration } from '../integrations.ts'
-import { StateBadge } from '../CloudRuns.tsx'
+import { RunSource, StateBadge } from '../CloudRuns.tsx'
 import { date } from '../ui.tsx'
 import type { CloudApiFn } from './api.ts'
 
@@ -168,6 +168,7 @@ export function OverviewPage({
                           ? 'Suite: ' + r.scope.name
                           : r.tests.join(', ') || r.id.slice(0, 8)}
                       </strong>
+                      {r.source && <RunSource source={r.source} />}
                     </td>
                     <td>{r.environmentName ?? r.baseUrl ?? '—'}</td>
                     <td style={{ color: 'var(--ink-muted)' }}>{date(r.created)}</td>

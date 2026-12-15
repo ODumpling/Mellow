@@ -6,6 +6,8 @@ import {
   Clock,
   FileText,
   Columns2,
+  GitCommitHorizontal,
+  GitPullRequest,
   LoaderCircle,
   Minus,
   Play,
@@ -23,6 +25,7 @@ import {
   type CloudListing,
   type CloudRun,
   type CloudRunItem,
+  type CloudRunSource,
   type CloudRunSummary,
   type RunPreview,
   type RunRequest,
@@ -67,6 +70,44 @@ export function StateBadge({ state }: { state: RunState }) {
     <span className={'status state-' + state}>
       <Icon className={state === 'running' ? 'spin' : undefined} aria-hidden />
       {labels[state]}
+    </span>
+  )
+}
+
+/** `acme/storefront · PR #77 · main · 9f3c2a1 · “Rework basket API error handling”` */
+export function sourceLine(s: CloudRunSource) {
+  const message = s.commitMessage?.split('\n')[0].trim()
+  return [
+    s.repo,
+    s.prNumber != null && 'PR #' + s.prNumber,
+    s.branch,
+    s.commitSha?.slice(0, 7),
+    message && '“' + (message.length > 80 ? message.slice(0, 79) + '…' : message) + '”',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** The push or pull request that queued a webhook-triggered run, linking to it when `link` is set
+ * (not inside another interactive element such as a row button). */
+export function RunSource({ source, link = true }: { source: CloudRunSource; link?: boolean }) {
+  const Icon = source.prNumber != null ? GitPullRequest : GitCommitHorizontal
+  const text = sourceLine(source)
+  const url = source.commitUrl && /^https?:\/\//i.test(source.commitUrl) ? source.commitUrl : null
+  const title =
+    (source.provider === 'github' ? 'GitHub' : 'Azure DevOps') +
+    (source.prNumber != null ? ' pull request' : ' push') +
+    (source.actor ? ' by ' + source.actor : '')
+  return (
+    <span className="run-source" title={title}>
+      <Icon size={14} aria-hidden />
+      {link && url ? (
+        <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          {text}
+        </a>
+      ) : (
+        <span>{text}</span>
+      )}
     </span>
   )
 }
@@ -705,6 +746,7 @@ export function CloudRuns({
                 <StateBadge state={run.status} />
                 <div className="grow">
                   {scopeLabel(run.scope, [...new Set(run.items.map((i) => i.name))])}
+                  {run.source && <RunSource source={run.source} />}
                   <PartialCoverage items={run.items} />
                   <label>
                     {run.environmentName
@@ -903,6 +945,7 @@ export function CloudRuns({
             <StateBadge state={r.status} />
             <div className="grow">
               {scopeLabel(r.scope, r.tests)}
+              {r.source && <RunSource source={r.source} link={false} />}
               <label>
                 {date(r.created)} · {r.environmentName ?? r.baseUrl} · {countLine(r.counts)}
               </label>
