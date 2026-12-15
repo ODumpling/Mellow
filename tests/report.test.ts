@@ -293,7 +293,7 @@ test('cloud attempt report uses the same panes, filters and keys', async (t) => 
   await current.filter({ hasText: '1. Open' }).waitFor()
   await inspector.locator('.network').filter({ hasText: '500 GET' }).waitFor()
   await p.getByLabel('Errors only').check()
-  await report.getByText('1 of 3').waitFor()
+  await report.getByLabel('Steps', { exact: true }).getByText('1 of 3').waitFor()
   await report.locator('.line').filter({ hasText: '3. Check text' }).waitFor()
   assert.deepEqual(errors, [])
 })
