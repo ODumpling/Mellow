@@ -126,6 +126,13 @@ export const describeBrowser = (b: Browser): Choice & { version: string } => ({
 })
 
 /**
+ * Flags for browsers that execute runs. The compositor finishes every stage before it draws, so a
+ * screenshot waits for one complete frame instead of the next vsync: about 17 ms instead of 30 ms
+ * per step on the reference journey, with no extra CPU on idle or animated pages (#31).
+ */
+export const runArgs = ['--run-all-compositor-stages-before-draw']
+
+/**
  * Launch the first compatible browser (see findBrowsers). Cloud workers pass `installed: false`
  * so they run the managed Chromium unless MELLOW_BROWSER names another.
  */
