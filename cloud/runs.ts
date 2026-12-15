@@ -55,10 +55,17 @@ async function latestVersions(db: Queryable, project: string, tests: string[]) {
   const rows = await db.query<Latest>(
     `SELECT t.id AS test, t.name, max(v.number)::int AS latest FROM tests t
  JOIN versions v ON v.project_id = t.project_id AND v.test_id = t.id
- WHERE t.project_id = $1 AND t.id = ANY($2::text[]) GROUP BY t.id, t.name`,
+ WHERE t.project_id = $1 AND t.id = ANY($2::text[]) AND t.deleted_at IS NULL
+ GROUP BY t.id, t.name`,
     [project, tests],
   )
   return new Map(rows.map((r) => [r.test, r]))
+}
+
+/** Tests deleted since an earlier run (latestVersions leaves them out) never run again. */
+function refuseDeleted(items: { testId: string; name: string }[], latest: Map<string, Latest>) {
+  const gone = items.find((i) => !latest.has(i.testId))
+  if (gone) throw new HttpError(400, '“' + gone.name + '” was deleted and cannot run again')
 }
 
 /**
@@ -128,6 +135,7 @@ export async function resolveScope(
       project,
       failed.map((i) => i.testId),
     )
+    refuseDeleted(failed, latest)
     items = failed.map((i) => ({
       test: i.testId,
       version: i.version,
@@ -135,7 +143,7 @@ export async function resolveScope(
       sourceAttempt: i.attempts.at(-1)?.id ?? null,
       runner: i.attempts.at(-1)?.runnerVersion ?? null,
       name: i.name,
-      latest: latest.get(i.testId)?.latest ?? i.version,
+      latest: latest.get(i.testId)!.latest,
       pinned: true,
     }))
     scope = { kind: 'failures', runId: source.id }
@@ -157,9 +165,10 @@ export async function resolveScope(
       project,
       chosen.map((i) => i.testId),
     )
+    refuseDeleted(chosen, latest)
     const useLatest = body.rerun.version === 'latest'
     items = chosen.map((i) => {
-      const l = latest.get(i.testId)?.latest ?? i.version
+      const l = latest.get(i.testId)!.latest
       return {
         test: i.testId,
         version: useLatest ? l : i.version,
