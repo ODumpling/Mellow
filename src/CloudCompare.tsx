@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Columns2, Play, X } from 'lucide-react'
-import type {
-  AttemptChoice,
-  AttemptComparison,
-  AttemptInputs,
-  CloudEnvironment,
-  CloudRun,
-  InputChange,
-  RunPreview,
-  RunRequest,
-  StepOutcome,
+import {
+  poolLabel,
+  type AttemptChoice,
+  type AttemptComparison,
+  type AttemptInputs,
+  type CloudEnvironment,
+  type CloudRun,
+  type InputChange,
+  type RunPreview,
+  type RunRequest,
+  type StepOutcome,
 } from './cloud'
 import { Destination } from './CloudEnvironments'
 import { StateBadge } from './CloudRuns'
@@ -24,6 +25,7 @@ const inputLabels: Record<InputChange['input'], string> = {
   runner: 'Runner',
   environment: 'Environment',
   revision: 'Environment revision',
+  pool: 'Workers',
   baseUrl: 'Base URL',
   allowedHosts: 'Allowed hosts',
   variable: 'Variable',
@@ -249,7 +251,9 @@ function Side({ x, label }: { x: AttemptInputs; label: string }) {
           ? (x.environment.name ?? 'Environment') + ' revision ' + x.environment.revision
           : 'Ad-hoc target'}
       </label>
-      <label>{x.baseUrl}</label>
+      <label>
+        {x.baseUrl} · {poolLabel(x.pool)}
+      </label>
       <label>Runner: {x.runner ?? 'not started'}</label>
       {x.duration != null && <label>Duration: {ms(x.duration)}</label>}
       {x.error && <label className="stop">{x.error}</label>}

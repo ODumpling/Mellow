@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Globe2, History, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
-import type {
-  CloudEnvironment,
-  EnvironmentInput,
-  EnvironmentRevision,
-  ResolvedDestination,
+import { Globe2, History, KeyRound, Pencil, Plus, Server, Trash2 } from 'lucide-react'
+import {
+  poolLabel,
+  type CloudEnvironment,
+  type EnvironmentInput,
+  type EnvironmentRevision,
+  type ResolvedDestination,
 } from './cloud'
 import { date } from './ui'
 
@@ -18,6 +19,7 @@ type Form = {
   secrets: string
   profile: string
   data: string
+  pool: string
 }
 
 const blank: Form = {
@@ -28,6 +30,7 @@ const blank: Form = {
   secrets: '',
   profile: '',
   data: '',
+  pool: '',
 }
 const lines = (r: Record<string, string>) =>
   Object.entries(r)
@@ -60,6 +63,7 @@ function toInput(f: Form): EnvironmentInput {
     testData: f.profile.trim()
       ? { name: f.profile, ...(data === undefined ? {} : { data: data as any }) }
       : null,
+    workerPool: f.pool.trim() || null,
   }
 }
 const toForm = (e: CloudEnvironment): Form => ({
@@ -71,6 +75,7 @@ const toForm = (e: CloudEnvironment): Form => ({
   secrets: lines(e.secrets),
   profile: e.testData?.name ?? '',
   data: e.testData?.data === undefined ? '' : JSON.stringify(e.testData.data, null, 2),
+  pool: e.workerPool ?? '',
 })
 
 /** The resolved destination a run will use. Secret references only; values resolve on the worker. */
@@ -89,6 +94,7 @@ export function Destination({ d }: { d: ResolvedDestination }) {
           {d.secrets.map((s) => s.name + ' from ' + s.ref).join(', ') || 'none'}
           {d.secrets.length ? ' (resolved at execution)' : ''} · Test data: {d.testData ?? 'none'}
         </label>
+        <label>Runs on: {poolLabel(d.workerPool)}</label>
       </div>
     </div>
   )
@@ -140,7 +146,7 @@ export function CloudEnvironments({
                 {e.name}
                 <label>
                   {e.baseUrl} · revision {e.revision} · {Object.keys(e.secrets).length} secret
-                  references
+                  references · {poolLabel(e.workerPool)}
                 </label>
               </div>
               <button onClick={() => guard(() => show(e.id))}>
@@ -169,7 +175,7 @@ export function CloudEnvironments({
                   <div className="row version" key={r.revision}>
                     <b>r{r.revision}</b>
                     <div className="grow">
-                      {r.name} · {r.baseUrl}
+                      {r.name} · {r.baseUrl} · {poolLabel(r.workerPool)}
                       <label>{date(r.created)}</label>
                     </div>
                     <button
@@ -263,6 +269,20 @@ export function CloudEnvironments({
               value={form.data}
               onChange={(e) => set({ data: e.target.value })}
             />
+            <p>
+              <Server /> Worker pool
+            </p>
+            <input
+              aria-label="Worker pool"
+              spellCheck={false}
+              placeholder="Hosted workers"
+              value={form.pool}
+              onChange={(e) => set({ pool: e.target.value })}
+            />
+            <label>
+              Leave empty to run on hosted workers. Name a pool, such as onprem, to run on your own
+              workers inside your network; they authenticate with a worker token for that pool.
+            </label>
             <label>Saving creates a new revision. Earlier revisions stay available.</label>
             {error && <p className="stop">{error}</p>}
             <div className="row">

@@ -382,6 +382,7 @@ test('changed inputs compare runners and secrets only when both are known', () =
     version: 1,
     runner: 'mellow/0.1.0 chromium/1',
     environment: { id: 'e', name: 'Staging', revision: 1 },
+    pool: null,
     baseUrl: 'https://s.example.com/',
     allowedHosts: ['s.example.com'],
     variables: { a: '1', gone: 'x' },

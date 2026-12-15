@@ -21,6 +21,8 @@ export type EnvironmentSnapshot = {
   variables: Record<string, string>
   secretRefs: Record<string, string>
   testData: { name: string; data?: unknown } | null
+  /** The worker pool that runs it; null for hosted workers. */
+  workerPool: string | null
 }
 
 type Row = {
@@ -33,11 +35,12 @@ type Row = {
   variables: Record<string, string>
   secret_refs: Record<string, string>
   test_data: EnvironmentInput['testData']
+  worker_pool: string | null
   created: number
 }
 
 const select = `SELECT e.id::text, r.number AS revision, e.revision AS current, r.name, r.base_url,
- r.allowed_hosts, r.variables, r.secret_refs, r.test_data,
+ r.allowed_hosts, r.variables, r.secret_refs, r.test_data, r.worker_pool,
  round(extract(epoch FROM r.created_at) * 1000)::float8 AS created
  FROM environments e JOIN environment_revisions r ON r.environment_id = e.id`
 
@@ -53,6 +56,7 @@ const toRevision = (r: Row): EnvironmentRevision => ({
   variables: r.variables,
   secrets: r.secret_refs,
   testData: r.test_data,
+  workerPool: r.worker_pool,
   revision: r.revision,
   created: r.created,
 })
@@ -110,6 +114,7 @@ export async function loadRevision(
     variables: r.variables,
     secretRefs: r.secret_refs,
     testData: r.test_data,
+    workerPool: r.worker_pool,
   }
 }
 
@@ -133,6 +138,7 @@ export async function resolveDestination(
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, ref]) => ({ name, ref, resolved: 'at execution' })),
     testData: row.test_data?.name ?? null,
+    workerPool: row.worker_pool,
   }
 }
 
@@ -146,8 +152,9 @@ export async function insertRevision(
 ) {
   await db.query(
     `INSERT INTO environment_revisions (environment_id, project_id, number, name, base_url,
- allowed_hosts, variables, secret_refs, test_data)
- VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9::text::jsonb)`,
+ allowed_hosts, variables, secret_refs, test_data, worker_pool)
+ VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9::text::jsonb,
+ $10)`,
     [
       id,
       project,
@@ -158,6 +165,7 @@ export async function insertRevision(
       JSON.stringify(e.variables),
       JSON.stringify(e.secrets),
       e.testData === null ? null : JSON.stringify(e.testData),
+      e.workerPool,
     ],
   )
 }

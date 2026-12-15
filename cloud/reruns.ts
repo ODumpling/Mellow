@@ -1,10 +1,11 @@
-import type {
-  AttemptChoice,
-  AttemptComparison,
-  AttemptInputs,
-  CloudRunItem,
-  InputChange,
-  StepOutcome,
+import {
+  poolLabel,
+  type AttemptChoice,
+  type AttemptComparison,
+  type AttemptInputs,
+  type CloudRunItem,
+  type InputChange,
+  type StepOutcome,
 } from '../src/cloud.ts'
 import { describeTarget, type Step } from '../src/definition.ts'
 import type { Queryable } from './db.ts'
@@ -13,15 +14,18 @@ import type { RunTarget } from './queue.ts'
 
 // Reruns and comparison. A rerun item names the attempt it re-runs (`run_items.source_attempt_id`)
 // and the runner that attempt used (`requested_runner`). What changed between two attempts comes
-// from what each ran with: test version, runner, environment revision, base URL, allowed hosts,
-// variables, secret references and the secret fingerprints the worker recorded. Values stay in
-// this module: changes name variables and secrets, never their values or fingerprints.
+// from what each ran with: test version, runner, environment revision, worker pool, base URL,
+// allowed hosts, variables, secret references and the secret fingerprints the worker recorded.
+// Values stay in this module: changes name variables and secrets, never their values or
+// fingerprints.
 
 /** What an attempt ran with, values included. Never returned as is. */
 export type Inputs = {
   version: number
   runner: string | null
   environment: AttemptInputs['environment']
+  /** The worker pool it was queued for; null for hosted workers. */
+  pool: string | null
   baseUrl: string
   allowedHosts: string[]
   variables: Record<string, string>
@@ -55,6 +59,7 @@ async function loadAttempts(db: Queryable, project: string, ids: string[]) {
  a.test_version AS version, a.runner_version AS runner, i.requested_runner AS "requestedRunner",
  i.source_attempt_id::text AS "sourceAttemptId", r.environment_id AS "environmentId",
  r.environment_revision AS "environmentRevision", er.name AS "environmentName",
+ a.worker_pool AS pool,
  er.secret_refs AS "secretRefs", r.target, a.secret_fingerprints AS fingerprints, a.result,
  a.error, ${ms('a.created_at')} AS created, ${ms('a.finished_at')} AS finished, v.definition
  FROM attempts a JOIN run_items i ON i.id = a.item_id JOIN runs r ON r.id = a.run_id
@@ -75,6 +80,7 @@ const inputsOf = (r: Row): Inputs => ({
   environment: r.environmentId
     ? { id: r.environmentId, name: r.environmentName, revision: r.environmentRevision! }
     : null,
+  pool: r.pool,
   baseUrl: r.target.baseUrl,
   allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
   variables: r.target.variables ?? {},
@@ -124,6 +130,8 @@ export function diffInputs(from: Inputs, to: Inputs): InputChange[] {
       from: 'revision ' + from.environment.revision,
       to: 'revision ' + to.environment.revision,
     })
+  if (from.pool !== to.pool)
+    out.push({ input: 'pool', from: poolLabel(from.pool), to: poolLabel(to.pool) })
   if (from.baseUrl !== to.baseUrl)
     out.push({ input: 'baseUrl', from: from.baseUrl, to: to.baseUrl })
   const hosts = (h: string[]) => [...h].sort().join(', ')
@@ -195,6 +203,7 @@ function view(r: Row): AttemptInputs {
     requestedRunner: r.requestedRunner,
     sourceAttemptId: r.sourceAttemptId,
     environment: i.environment,
+    pool: i.pool,
     baseUrl: i.baseUrl,
     allowedHosts: i.allowedHosts,
     variables: Object.keys(i.variables).sort(),
