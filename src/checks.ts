@@ -57,16 +57,18 @@ export const expectedRequest = (s: Pick<RequestStep, 'method' | 'target' | 'valu
 /**
  * Evaluates a Check request step against the requests captured so far. It passes when any
  * matching request (method and URL) completed with the expected status. `actual` describes the
- * most recent matching request, or says that none was made.
+ * most recent matching request, or says that none was made. Requests match on `raw` (the runner's
+ * unredacted origin and path) when given, and are shown by their recorded, redacted `url`. The
+ * expected outcome omits the target's query and fragment, which matching ignores.
  */
 export function requestOutcome(
   s: Pick<RequestStep, 'method' | 'target' | 'value'>,
-  requests: readonly RequestInfo[],
+  requests: readonly (RequestInfo & { raw?: string })[],
   base: string,
 ) {
   const url = urlPattern(s.target, base)
   const matching = requests.filter(
-    (q) => (!s.method || q.method.toUpperCase() === s.method) && url.test(decode(q.url)),
+    (q) => (!s.method || q.method.toUpperCase() === s.method) && url.test(decode(q.raw ?? q.url)),
   )
   const done = matching.filter((q) => q.status !== undefined)
   const hit = done.find((q) => statusMatches(s.value, q.status!))
@@ -84,7 +86,7 @@ export function requestOutcome(
     /** Every matching request has ended without the expected status: waiting cannot help
      * unless the page sends another. */
     settled: !hit && matching.length > 0 && done.length === matching.length,
-    expected: expectedRequest(s),
+    expected: expectedRequest({ ...s, target: s.target.replace(/[?#].*$/s, '') }),
     actual: shown
       ? shown.method + ' ' + short(shown.url, base) + ' → ' + result(shown)
       : 'no matching request',

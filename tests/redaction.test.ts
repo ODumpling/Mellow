@@ -473,3 +473,28 @@ test('request checks match the real URL; only the redacted outcome is saved', as
   assert.match(check.actual!, /\/api\/items\/\[redacted\] → 200/)
   assertClean('saved run', saved.at(-1)!.snapshot, [PASSWORD])
 })
+
+test('a request check saves its expected outcome without the target query', async (t) => {
+  const app = await site(t)
+  const QUERY = 'Rq4-plain-query-5172'
+  const { run, saved } = await runSteps(t, app.url, [
+    { action: 'Open', target: 'api/items/1', value: '' },
+    { action: 'Check request', target: 'api/items/*?color=' + QUERY + '#' + QUERY, value: '200' },
+  ])
+  assert.equal(run.status, 'Passed', run.frames.at(-1)?.error)
+  assert.equal(run.frames.at(-1)!.expected, 'api/items/* → 200')
+  assertClean('saved run', saved.at(-1)!.snapshot, [QUERY])
+})
+
+test('a request check shows the bounded, recorded URL of the request it matched', async (t) => {
+  const app = await site(t)
+  const path = 'api/items/' + 'a'.repeat(800)
+  const { run } = await runSteps(t, app.url, [
+    { action: 'Open', target: path, value: '' },
+    { action: 'Check request', target: path, value: '200' },
+  ])
+  assert.equal(run.status, 'Passed', run.frames.at(-1)?.error)
+  const request = run.requests.find((q) => q.url.includes('/api/items/'))!
+  assert.equal(request.url.length, 500)
+  assert.equal(run.frames.at(-1)!.actual, 'GET ' + new URL(request.url).pathname + ' → 200')
+})
