@@ -131,10 +131,21 @@ export function redactTest<T extends { steps: SavedStep[] }>(
 
 /**
  * The steps a rerun executes: the parent's snapshot, with every step that redaction changed taken
- * whole from `source` (the published version it ran, or the current draft) by step ID.
+ * whole from `source` (the published version it ran, or the unchanged draft) by step ID. Undefined
+ * when such a step is missing from `source`: a placeholder is never executed.
  */
-export function restoreSteps<S extends SavedStep>(snapshot: S[], source: readonly S[]): S[] {
-  return snapshot.map((s) =>
-    JSON.stringify(s).includes(redacted) ? (source.find((o) => o.id === s.id) ?? s) : s,
-  )
+export function restoreSteps<S extends SavedStep>(
+  snapshot: S[],
+  source: readonly S[],
+): S[] | undefined {
+  const steps: S[] = []
+  for (const s of snapshot) {
+    const step = needsRestore(s) ? source.find((o) => o.id === s.id) : s
+    if (!step) return undefined
+    steps.push(step)
+  }
+  return steps
 }
+
+/** Whether redaction changed a saved step, so a rerun must take it from its source. */
+export const needsRestore = (s: SavedStep) => JSON.stringify(s).includes(redacted)

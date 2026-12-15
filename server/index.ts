@@ -41,7 +41,7 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
-import { redactTest, restoreSteps } from './redact.ts'
+import { needsRestore, redactTest, restoreSteps } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
@@ -254,13 +254,25 @@ export async function start(
     return { parent, test, env, published, draft }
   }
   /** A rerun of `parent`: its snapshot is redacted, so redacted steps come from the published
-   * version it ran (unchanged since) or, for a draft run, the current draft. */
+   * version it ran or, for a draft run, the draft only while it is the revision that ran
+   * (`test.version`). Otherwise the rerun is refused rather than run with other values. */
   function rerun(parent: Run, current: Test) {
-    let source = current.steps
-    try {
-      if (parent.published) source = versions.version(parent.test.id, parent.published).steps
-    } catch {}
-    return { ...parent, test: { ...parent.test, steps: restoreSteps(parent.test.steps, source) } }
+    if (!parent.test.steps.some(needsRestore)) return parent
+    let source: Test['steps'] | undefined
+    if (!parent.published) {
+      if (current.version === parent.test.version) source = current.steps
+    } else
+      try {
+        source = versions.version(parent.test.id, parent.published).steps
+      } catch {}
+    const steps = source && restoreSteps(parent.test.steps, source)
+    if (!steps)
+      throw Error(
+        parent.published
+          ? 'The original values of this run were redacted and its version is no longer available. Run the test instead.'
+          : 'The original values of this run were redacted and its draft has changed since. Run the current draft instead.',
+      )
+    return { ...parent, test: { ...parent.test, steps } }
   }
   /** Recent runs of a test with step evidence, same environment first. */
   function previous(test: string, env: string): Run[] {

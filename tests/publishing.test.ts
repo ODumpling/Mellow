@@ -293,6 +293,22 @@ test('drafts, immutable versions and concurrent edits', async (t) => {
     )
   })
 
+  await t.test('a draft rerun is refused once its redacted steps changed', async () => {
+    // An ordinary query is redacted from the run's snapshot; a rerun restores it from the draft.
+    const query = createStep({ action: 'Open', target: '?ref=first', value: '' })
+    const t1: Test = await api('tests', { schema: SCHEMA_VERSION, name: 'Ref', steps: [query] })
+    const run = await api('runs', { test: t1.id, env: 'demo' })
+    assert.equal(run.test.steps[0].target, '?[redacted]')
+    assert.equal(await finished(run.id), 'Passed')
+    const same = await api('runs', { parent: run.id })
+    assert.equal(await finished(same.id), 'Passed')
+    // After an edit the draft no longer holds the values that ran: no rerun of other values.
+    await api('tests', { ...t1, steps: [{ ...query, target: '?ref=second' }] })
+    const changed = await call('runs', { parent: run.id })
+    assert.equal(changed.status, 400)
+    assert.match(changed.body.message, /draft has changed since\. Run the current draft instead/)
+  })
+
   await t.test('editor autosaves, publishes and resolves conflicts', async (t) => {
     const browser = await chromium.launch()
     t.after(() => browser.close())
