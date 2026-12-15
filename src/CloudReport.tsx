@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Ban, Check, CircleSlash, Link2, SkipForward, Unplug, X } from 'lucide-react'
 import { stepLinkHash, type CloudAttempt, type RunState } from './cloud'
+import type { CaseInfo } from './caseTypes'
+import { CaseDetails, itemLabel } from './CloudCases'
 import { outcome } from './checks'
 import { describeTarget } from './definition'
 import type { Scope } from './evidence'
@@ -35,6 +37,7 @@ type Omitted = {
 }
 /** The attempt's evidence manifest as the desktop service serves it. */
 export type AttemptEvidence = {
+  caseInfo?: CaseInfo
   runId: string
   attemptId: string
   state: RunState
@@ -61,6 +64,7 @@ export function CloudReport({
   runId,
   attempt,
   name,
+  caseInfo,
   steps,
   step,
   onClose,
@@ -70,6 +74,7 @@ export function CloudReport({
   attempt: CloudAttempt
   /** Test name and its steps as published (for summaries without detailed evidence). */
   name: string
+  caseInfo?: CaseInfo
   steps: { id: string; action: string; target: string }[]
   /** Stable ID of the step to open at, from a shared step link. */
   step?: string
@@ -182,11 +187,13 @@ export function CloudReport({
       <X /> Close
     </button>
   )
+  const info = m?.caseInfo ?? caseInfo
   const header = (
     <div className="row env">
       <StateBadge state={attempt.state} />
       <div className="grow">
-        {name} · attempt {attempt.number}
+        {itemLabel({ name, caseInfo: info })} · attempt {attempt.number}
+        <CaseDetails info={info} />
         <label>
           {date(attempt.created)}
           {attempt.result ? ' · ' + ms(attempt.result.duration) : ''}
@@ -247,6 +254,11 @@ export function CloudReport({
             <div className="grow">
               {i + 1}. {s.action}
               <label>{s.target}</label>
+              {reached[i]?.expected !== undefined && (
+                <label className="outcome">
+                  {outcome(reached[i].expected!, reached[i].actual ?? '')}
+                </label>
+              )}
               {reached[i]?.error && <label className="outcome">{reached[i].error}</label>}
             </div>
             <em className={emClass[reached[i]?.status ?? ''] ?? 'Skipped'}>
@@ -315,7 +327,7 @@ export function CloudReport({
               <>
                 {i + 1}. {s.action}
                 <label>{describeTarget(s.target)}</label>
-                {f?.error && f.expected !== undefined && (
+                {f?.expected !== undefined && (
                   <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
                 )}
                 {!f && <em className="Skipped">{notRun(m.state)}</em>}

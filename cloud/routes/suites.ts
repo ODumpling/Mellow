@@ -89,4 +89,15 @@ export const suiteRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) =>
       return (await load(tx, project, id))[0]
     })
   })
+
+  /** Delete a suite. Existing runs of the suite keep their snapshots. */
+  app.delete('/suites/:id', { preHandler: allow('tester') }, async (req) => {
+    const { id } = suiteId.parse(req.params)
+    const rows = await db.query(
+      'DELETE FROM suites WHERE project_id = $1 AND id = $2 RETURNING id',
+      [req.project.id, id],
+    )
+    if (!rows.length) throw notFound('Suite')
+    return { deleted: true }
+  })
 }

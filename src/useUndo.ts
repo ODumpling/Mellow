@@ -4,7 +4,7 @@ import type { Listed } from './publishing'
 
 /**
  * Editor undo and redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y). Every edit goes through `change`,
- * which records the content it replaces. Undo restores only name and steps onto the current draft,
+ * which records the content it replaces. Undo restores name, steps and cases onto the current draft,
  * so the edit revision autosave tracks stays current and the restored content autosaves normally.
  */
 export function useUndo(
@@ -37,8 +37,8 @@ export function useUndo(
     const r = (back ? undo : redo)(ref.current, content(d))
     if (!r) return
     keep(r.history)
-    latest.current = { ...d, ...r.restore }
-    edit((p) => p && { ...p, ...r.restore })
+    latest.current = { ...d, cases: undefined, ...r.restore }
+    edit((p) => p && { ...p, cases: undefined, ...r.restore })
   }
   const clear = () => keep(emptyHistory())
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { caseSummary } from './publishing'
 import { useEffect, useState } from 'react'
 import { Cloud, Download, KeyRound, Trash2, Unplug } from 'lucide-react'
 import { atLeast, parseStepLink, type CloudListing, type CloudStatus, type StepLink } from './cloud'
@@ -281,7 +282,8 @@ export function CloudPage({
                   <div className="grow">
                     {v.summary}
                     <label>
-                      {date(v.created)} · {v.steps} steps{v.base ? ' · based on v' + v.base : ''}
+                      {date(v.created)} · {v.steps} steps{caseSummary(v)}
+                      {v.base ? ' · based on v' + v.base : ''}
                     </label>
                   </div>
                   {t.pulled.includes(v.number) ? (

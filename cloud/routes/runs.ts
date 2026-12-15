@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
+import { timeZone } from '../../src/cloud.ts'
 import { environment } from '../../src/model.ts'
 import type { CloudDeps } from '../app.ts'
 import { allow, requireRole } from '../auth.ts'
@@ -18,6 +19,7 @@ const host = z
 const start = z
   .object({
     /** One test. */
+    caseIds: z.array(z.string().min(1).max(64)).min(1).max(1000).optional(),
     testId: z.string().min(1).max(100).optional(),
     /** Published version of `testId` to run. Default: the latest. */
     version: z.number().int().min(1).optional(),
@@ -34,6 +36,7 @@ const start = z
       .object({
         runId: z.uuid(),
         itemIds: z.array(z.uuid()).min(1).max(500).optional(),
+        today: z.boolean().optional(),
         version: z.enum(['original', 'latest']).optional(),
       })
       .optional(),
@@ -41,6 +44,7 @@ const start = z
     target: z
       .object({
         baseUrl: environment.shape.url,
+        timeZone: timeZone.optional(),
         variables: environment.shape.variables,
         allowedHosts: z.array(host).max(50).optional(),
       })
@@ -52,6 +56,7 @@ const start = z
     /** Upload detailed evidence even when the run passes. */
     diagnostic: z.boolean().optional(),
   })
+  .refine((b) => !b.caseIds || b.testId, 'Select cases of one test')
   .refine(
     (b) => [b.testId, b.suiteId, b.failures, b.rerun].filter(Boolean).length === 1,
     'Choose one of a test, a suite, failed tests of a run or a rerun',

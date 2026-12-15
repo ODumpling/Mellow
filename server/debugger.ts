@@ -19,9 +19,10 @@ export type DebugOptions = z.infer<typeof debugOptions>
  * Debug session state for a new run, or undefined for an ordinary run. Run to here is refused
  * until confirmed when any step it would execute may change data.
  */
-export function session(test: Test, options: DebugOptions, previous?: Previous[]) {
+export function session(test: Test, options: DebugOptions, previous?: Previous[], count = 1) {
   const { breakpoints = [], through, confirmed } = options
   if (!breakpoints.length && !through) return undefined
+  if (count !== 1) throw Error('Select one case to debug')
   const ids = new Set(test.steps.map((s) => s.id))
   if ([...breakpoints, through ?? ''].some((s) => s && !ids.has(s)))
     throw Error('A breakpoint or Run to here step is not in this test')

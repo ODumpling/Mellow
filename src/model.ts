@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { timeZoneSchema } from './caseSchema.ts'
+import type { CaseInfo } from './caseTypes.ts'
 import { variableName, type Target, type Test } from './definition.ts'
 export const environment = z.object({
+  timeZone: timeZoneSchema.optional(),
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
     const u = new URL(v)
@@ -71,6 +74,9 @@ export type Debug = {
   through?: string
 }
 export type Run = {
+  caseInfo?: CaseInfo
+  groupId?: string
+  groupSize?: number
   id: string
   /** Snapshot of what ran. `test.version` is the draft revision it came from. */
   test: Test
@@ -95,7 +101,7 @@ export type Run = {
   dropped?: Dropped
   debug?: Debug
   /** The browser that executed it (server/browser.ts), e.g. Google Chrome 159.0.8154.59. */
-  browser?: { name: string; version: string }
+  browser?: { name: string; version: string; profile?: string }
 }
 /** Counts of evidence the runner left out to stay under the attempt's size cap. */
 export type Dropped = { images: number; excerpts: number; requests: number }

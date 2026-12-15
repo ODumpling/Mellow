@@ -7,3 +7,5 @@ dist/
 bench/results/
 .mellow-cloud/
 .mellow-evidence/
+.mellow-cloud*.fingerprint-key
+.mellow-cloud*.integration-key

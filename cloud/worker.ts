@@ -16,7 +16,12 @@ import { execute, type Control } from '../server/engine.ts'
 import { redactText } from '../server/redact.ts'
 import { attemptEvidence, type Outcome } from './bundle.ts'
 import { egressProxy, guardHosts } from './hostguard.ts'
-import { envSecrets, resolveSecrets, type SecretProvider } from './secrets.ts'
+import {
+  envSecrets,
+  fingerprintKeyWarning,
+  resolveSecrets,
+  type SecretProvider,
+} from './secrets.ts'
 import type { Job, RunTarget, WorkerBackend, WorkerPool } from './workerbackend.ts'
 
 // A browser worker: polls its backend (cloud/workerbackend.ts) for jobs, claims one at a time,
@@ -87,6 +92,7 @@ export async function resolveJobTarget(
     : { values: {}, fingerprints: {} }
   return {
     baseUrl: snapshot.baseUrl,
+    ...(snapshot.timeZone && { timeZone: snapshot.timeZone }),
     variables: { ...snapshot.variables, ...resolved.values },
     allowedHosts: snapshot.allowedHosts,
     secretFingerprints: resolved.fingerprints,
@@ -96,6 +102,7 @@ export async function resolveJobTarget(
 /** Compact per-step outcome stored on the attempt. */
 export function summary(run: Run) {
   return {
+    ...(run.caseInfo && { caseInfo: run.caseInfo }),
     duration: run.duration,
     requests: run.requests.length,
     ...(run.truncated ? { truncated: true } : {}),
@@ -287,6 +294,7 @@ export function startWorker(options: WorkerOptions) {
       await checkCancel()
       const definition = await backend.loadTest(job)
       if (!definition) throw Error('Version ' + job.version + ' of this test no longer exists')
+      if (definition.cases) throw Error('Case definition was not expanded before queueing')
       const target = await deps.resolveTarget(job)
       if (target.secretFingerprints && Object.keys(target.secretFingerprints).length)
         await backend.fingerprints(job, target.secretFingerprints)
@@ -297,9 +305,15 @@ export function startWorker(options: WorkerOptions) {
       }
       const run: Run = {
         id: job.attemptId,
+        ...(job.caseInfo && { caseInfo: job.caseInfo }),
         test: { ...definition, id: job.testId, version: definition.revision, updated: Date.now() },
         published: job.version,
-        env: { id: job.environmentKey, name: job.environmentKey, url: target.baseUrl },
+        env: {
+          id: job.environmentKey,
+          name: job.environmentKey,
+          url: target.baseUrl,
+          timeZone: target.timeZone ?? 'UTC',
+        },
         status: 'Queued',
         created: Date.now(),
         duration: 0,
@@ -443,6 +457,10 @@ export type Worker = ReturnType<typeof startWorker>
 
 /** Start `count` workers sharing one backend. */
 export function startWorkers(count: number, options: WorkerOptions) {
+  // Say so at start, not on the first run with secrets (#53). Custom target resolution may not
+  // need the key, so this warns rather than refusing to start.
+  const warning = count > 0 && !options.deps?.resolveTarget && fingerprintKeyWarning()
+  if (warning) console.warn('Warning: ' + warning)
   return Array.from({ length: count }, (_, i) =>
     startWorker({ ...options, name: options.name && options.name + '-' + (i + 1) }),
   )

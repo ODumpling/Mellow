@@ -3,6 +3,7 @@ import { CircleAlert, Copy, Play, RefreshCw, Upload } from 'lucide-react'
 import { expectedRequest } from './checks'
 import { describeTarget, parseDefinition, type Step, type Test } from './definition'
 import {
+  caseSummary,
   diffTests,
   type Listed,
   type StepChange,
@@ -473,18 +474,34 @@ export function DiffView({ diff, label }: { diff: TestDiff; label: string }) {
         'Changed ' + c.changed.filter((k) => k !== 'disabled').join(', '),
       c.moved && 'Moved from ' + c.was,
     ].filter(Boolean) as string[]
-  const total = diff.added + diff.removed + diff.changed + diff.moved + (diff.name ? 1 : 0)
+  const total =
+    diff.cases.length + diff.added + diff.removed + diff.changed + diff.moved + (diff.name ? 1 : 0)
   return (
     <div className="diff" aria-label="Step differences">
       <p>
         {label}: {diff.added} added · {diff.removed} removed · {diff.changed} changed · {diff.moved}{' '}
-        moved
+        moved{diff.cases.length > 0 && ' · ' + diff.cases.length + ' case changes'}
       </p>
       {diff.name && (
         <div className="change changed">
           Name: <del>{diff.name.from}</del> → {diff.name.to}
         </div>
       )}
+      {diff.cases.map(({ key, label, before, after }) => (
+        <div
+          className={
+            'change ' +
+            (before === undefined ? 'added' : after === undefined ? 'removed' : 'changed')
+          }
+          key={key}
+        >
+          <div className="grow">
+            <b>{label}</b> {before !== undefined && <del>{before}</del>}
+            {before !== undefined && after !== undefined && ' → '}
+            {after}
+          </div>
+        </div>
+      ))}
       {diff.steps.map((c) => {
         const k = kinds(c)
         const cls = c.added ? 'added' : c.removed ? 'removed' : k.length ? 'changed' : 'same'
@@ -542,7 +559,8 @@ export function Versions({ api, draft }: { api: Api; draft: Test }) {
           <div className="grow">
             {v.summary}
             <label>
-              {date(v.created)} · {v.steps} steps{v.base ? ' · based on v' + v.base : ''}
+              {date(v.created)} · {v.steps} steps{caseSummary(v)}
+              {v.base ? ' · based on v' + v.base : ''}
             </label>
           </div>
           <button

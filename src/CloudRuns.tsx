@@ -6,6 +6,8 @@ import {
   Clock,
   FileText,
   Columns2,
+  GitCommitHorizontal,
+  GitPullRequest,
   LoaderCircle,
   Play,
   RotateCcw,
@@ -21,6 +23,7 @@ import {
   type CloudListing,
   type CloudRun,
   type CloudRunItem,
+  type CloudRunSource,
   type CloudRunSummary,
   type RunPreview,
   type RunRequest,
@@ -29,7 +32,9 @@ import {
   type StepLink,
   type Suite,
 } from './cloud'
-import { Destination } from './CloudEnvironments'
+import { ms } from './RequestPanel'
+import { CaseDetails, itemLabel } from './CloudCases'
+import { Destination, ZoneField } from './CloudEnvironments'
 import { CloudReport } from './CloudReport'
 import { ChangedInputs, CloudCompare, RerunPanel } from './CloudCompare'
 import { date } from './ui'
@@ -66,6 +71,44 @@ export function StateBadge({ state }: { state: RunState }) {
   )
 }
 
+/** `acme/storefront · PR #77 · main · 9f3c2a1 · “Rework basket API error handling”` */
+export function sourceLine(s: CloudRunSource) {
+  const message = s.commitMessage?.split('\n')[0].trim()
+  return [
+    s.repo,
+    s.prNumber != null && 'PR #' + s.prNumber,
+    s.branch,
+    s.commitSha?.slice(0, 7),
+    message && '“' + (message.length > 80 ? message.slice(0, 79) + '…' : message) + '”',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** The push or pull request that queued a webhook-triggered run, linking to it when `link` is set
+ * (not inside another interactive element such as a row button). */
+export function RunSource({ source, link = true }: { source: CloudRunSource; link?: boolean }) {
+  const Icon = source.prNumber != null ? GitPullRequest : GitCommitHorizontal
+  const text = sourceLine(source)
+  const url = source.commitUrl && /^https?:\/\//i.test(source.commitUrl) ? source.commitUrl : null
+  const title =
+    (source.provider === 'github' ? 'GitHub' : 'Azure DevOps') +
+    (source.prNumber != null ? ' pull request' : ' push') +
+    (source.actor ? ' by ' + source.actor : '')
+  return (
+    <span className="run-source" title={title}>
+      <Icon size={14} aria-hidden />
+      {link && url ? (
+        <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          {text}
+        </a>
+      ) : (
+        <span>{text}</span>
+      )}
+    </span>
+  )
+}
+
 const scopeLabel = (s: RunScope, tests: string[]) =>
   s.kind === 'suite'
     ? 'Suite “' + s.name + '”'
@@ -74,6 +117,26 @@ const scopeLabel = (s: RunScope, tests: string[]) =>
       : s.kind === 'rerun'
         ? 'Rerun: ' + tests.join(', ')
         : tests.join(', ')
+
+/** A passed subset must stay distinguishable from a run of every included case. */
+function PartialCoverage({ items }: Pick<CloudRun, 'items'>) {
+  const groups = new Map<string, { name: string; total: number; ids: Set<string> }>()
+  for (const { testId, name, version, caseInfo } of items) {
+    if (!caseInfo?.total) continue
+    const key = testId + '/' + version
+    const group = groups.get(key) ?? { name, total: caseInfo.total, ids: new Set<string>() }
+    group.ids.add(caseInfo.id)
+    groups.set(key, group)
+  }
+  return [...groups].map(
+    ([key, group]) =>
+      group.ids.size < group.total && (
+        <label key={key}>
+          Partial coverage · {group.name} · {group.ids.size} of {group.total} included cases
+        </label>
+      ),
+  )
+}
 
 const countLine = (counts: Partial<Record<RunState, number>>) =>
   (Object.entries(counts) as [RunState, number][])
@@ -87,6 +150,8 @@ type Form = {
   suite: string
   run: string
   items: string[]
+  caseIds?: string[]
+  timeZone: string
   environment: string
   url: string
 }
@@ -94,14 +159,19 @@ type Form = {
 function request(f: Form): RunRequest | undefined {
   const where: Pick<RunRequest, 'environment' | 'target'> =
     f.environment === 'url'
-      ? { target: { baseUrl: f.url } }
+      ? { target: { baseUrl: f.url, timeZone: f.timeZone.trim() } }
       : f.environment === 'same'
         ? {}
         : { environment: { id: f.environment } }
   if (f.environment === 'url' && !/^https?:\/\/./.test(f.url)) return undefined
   if (f.kind === 'test')
-    return f.test
-      ? { testId: f.test, ...(f.version ? { version: Number(f.version) } : {}), ...where }
+    return f.test && f.caseIds?.length !== 0
+      ? {
+          testId: f.test,
+          caseIds: f.caseIds,
+          ...(f.version ? { version: Number(f.version) } : {}),
+          ...where,
+        }
       : undefined
   if (f.kind === 'suite') return f.suite ? { suiteId: f.suite, ...where } : undefined
   return f.run && f.items.length
@@ -110,11 +180,17 @@ function request(f: Form): RunRequest | undefined {
 }
 
 /** Follow a run's server-sent events through the desktop service until it ends. */
-function useLiveRun(id: string | undefined, onEnd: () => void) {
+function useLiveRun(
+  id: string | undefined,
+  onEnd: () => void,
+  eventsRequest?: (id: string) => { url: string; headers?: Record<string, string> },
+) {
   const [run, setRun] = useState<CloudRun>()
   const [live, setLive] = useState(false)
   const ended = useRef(onEnd)
   ended.current = onEnd
+  const reqRef = useRef(eventsRequest)
+  reqRef.current = eventsRequest
   useEffect(() => {
     setRun(undefined)
     if (!id) return
@@ -123,8 +199,11 @@ function useLiveRun(id: string | undefined, onEnd: () => void) {
     const follow = async () => {
       let final = false
       try {
-        const res = await fetch('/api/cloud/runs/' + id + '/events', {
-          headers: { 'x-mellow': '1' },
+        const target = reqRef.current
+          ? reqRef.current(id)
+          : { url: '/api/cloud/runs/' + id + '/events', headers: { 'x-mellow': '1' } }
+        const res = await fetch(target.url, {
+          headers: target.headers,
           signal: abort.signal,
         })
         if (!res.ok || !res.body) throw Error('Live updates unavailable')
@@ -161,7 +240,7 @@ function StepProgress({ item }: { item: CloudRunItem }) {
       <div
         className="bar"
         role="progressbar"
-        aria-label={'Steps of ' + item.name}
+        aria-label={'Steps of ' + itemLabel(item)}
         aria-valuemin={0}
         aria-valuemax={total}
         aria-valuenow={done}
@@ -193,11 +272,17 @@ export function CloudRuns({
   api,
   guard,
   link,
+  initialRunId,
+  eventsRequest,
 }: {
   api: Api
   guard: (fn: () => Promise<void>) => Promise<void>
   /** A shared step link: open its run and attempt report at that step. */
   link?: StepLink
+  /** Open a specific run ID on mount or change. */
+  initialRunId?: string
+  /** Override the SSE events endpoint (used by the standalone Cloud Web App). */
+  eventsRequest?: (id: string) => { url: string; headers?: Record<string, string> }
 }) {
   const [tests, setTests] = useState<CloudListing[]>([])
   const [suites, setSuites] = useState<Suite[]>([])
@@ -211,12 +296,16 @@ export function CloudRuns({
     suite: '',
     run: '',
     items: [],
+    timeZone: 'UTC',
     environment: '',
     url: '',
   })
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
-  const [open, setOpen] = useState<string>()
+  const [open, setOpen] = useState<string | undefined>(initialRunId)
+  useEffect(() => {
+    if (initialRunId) setOpen(initialRunId)
+  }, [initialRunId])
   // The attempt whose report is shown, within the open run.
   const [report, setReport] = useState<string>()
   useEffect(() => setReport(undefined), [open])
@@ -225,9 +314,14 @@ export function CloudRuns({
       await api('cloud/runs/' + id + '/cancel', itemIds ? { itemIds } : {})
     })
   const [rerun, setRerun] = useState<{ itemIds?: string[] }>()
-  const [compare, setCompare] = useState<{ testId: string; a?: string; b: string }>()
+  const [compare, setCompare] = useState<{
+    testId: string
+    caseId?: string
+    a?: string
+    b: string
+  }>()
   const loadRuns = () => api<CloudRunSummary[]>('cloud/runs?limit=20').then(setRuns)
-  const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}))
+  const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}), eventsRequest)
   // Keep the recent list in step with the live run's status.
   useEffect(() => {
     if (run) loadRuns().catch(() => {})
@@ -269,13 +363,21 @@ export function CloudRuns({
   useEffect(() => {
     setSource(undefined)
     if (form.kind !== 'failures' || !form.run) return
-    api<CloudRun>('cloud/runs/' + form.run).then((r) => {
-      setSource(r)
-      setForm((f) => ({
-        ...f,
-        items: r.items.filter((i) => failedStates.includes(i.status)).map((i) => i.id),
-      }))
-    })
+    let stale = false
+    api<CloudRun>('cloud/runs/' + form.run).then(
+      (r) => {
+        if (stale) return
+        setSource(r)
+        setForm((f) => ({
+          ...f,
+          items: r.items.filter((i) => failedStates.includes(i.status)).map((i) => i.id),
+        }))
+      },
+      (e) => !stale && setProblem((e as Error).message),
+    )
+    return () => {
+      stale = true
+    }
   }, [form.kind, form.run])
 
   // Preview whatever is chosen; starting uses the same request.
@@ -301,6 +403,13 @@ export function CloudRuns({
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
   const failedRuns = runs?.filter((r) => failedStates.some((s) => r.counts[s])) ?? []
   const test = tests.find((t) => t.id === form.test)
+  const cases =
+    form.kind === 'test'
+      ? test?.versions.find((v) => v.number === (Number(form.version) || test.latest))?.cases
+      : undefined
+  const rows =
+    cases?.dataset.rows.filter((r) => !cases.included || cases.included.includes(r.id)) ?? []
+  const selected = form.caseIds ?? rows.map((r) => r.id)
 
   return (
     <>
@@ -313,7 +422,7 @@ export function CloudRuns({
           className="env start"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!body) return
+            if (!body || !preview) return
             guard(async () => {
               const r = await api<CloudRun>('cloud/runs', body)
               setOpen(r.id)
@@ -358,7 +467,7 @@ export function CloudRuns({
                   Test
                   <select
                     value={form.test}
-                    onChange={(e) => set({ test: e.target.value, version: '' })}
+                    onChange={(e) => set({ test: e.target.value, version: '', caseIds: undefined })}
                   >
                     <option value="">Choose a published test…</option>
                     {tests.map((t) => (
@@ -370,7 +479,10 @@ export function CloudRuns({
                 </label>
                 <label>
                   Version
-                  <select value={form.version} onChange={(e) => set({ version: e.target.value })}>
+                  <select
+                    value={form.version}
+                    onChange={(e) => set({ version: e.target.value, caseIds: undefined })}
+                  >
                     <option value="">Latest{test ? ' (v' + test.latest + ')' : ''}</option>
                     {test?.versions.map((v) => (
                       <option key={v.number} value={v.number}>
@@ -418,7 +530,7 @@ export function CloudRuns({
                 {form.kind === 'failures' && <option value="same">Same as that run</option>}
                 {envs.map((e) => (
                   <option key={e.id} value={e.id}>
-                    {e.name} (revision {e.revision})
+                    {e.name} (revision {e.revision} · {e.timeZone ?? 'UTC'})
                   </option>
                 ))}
                 <option value="url">Ad-hoc URL…</option>
@@ -435,10 +547,42 @@ export function CloudRuns({
                 />
               </label>
             )}
+            {form.environment === 'url' && (
+              <ZoneField value={form.timeZone} onChange={(timeZone) => set({ timeZone })} />
+            )}
           </div>
+          {cases && (
+            <fieldset className="failures">
+              <legend>
+                Cases for this run · {selected.length} of {rows.length} included
+              </legend>
+              <button type="button" onClick={() => set({ caseIds: undefined })}>
+                Select all included
+              </button>
+              <button type="button" onClick={() => set({ caseIds: [] })}>
+                Clear selection
+              </button>
+              {rows.map((row) => (
+                <label key={row.id} className="row">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(row.id)}
+                    onChange={(e) =>
+                      set({
+                        caseIds: e.target.checked
+                          ? [...selected, row.id]
+                          : selected.filter((id) => id !== row.id),
+                      })
+                    }
+                  />
+                  {row.label}
+                </label>
+              ))}
+            </fieldset>
+          )}
           {source && (
             <fieldset className="failures">
-              <legend>Failed tests to run again</legend>
+              <legend>Failed executions to run again</legend>
               {source.items
                 .filter((i) => failedStates.includes(i.status))
                 .map((i) => (
@@ -454,7 +598,7 @@ export function CloudRuns({
                         })
                       }
                     />
-                    {i.name} v{i.version} <StateBadge state={i.status} />
+                    {itemLabel(i)} v{i.version} <StateBadge state={i.status} />
                   </label>
                 ))}
             </fieldset>
@@ -463,10 +607,11 @@ export function CloudRuns({
             <div className="preview" aria-label="Run preview">
               <div className="row facts">
                 <div>
-                  <small>Tests</small>
-                  {preview.items.map((i) => (
-                    <p key={i.testId + i.version}>
-                      {i.name} <b>v{i.version}</b>
+                  <small>Executions ({preview.items.length})</small>
+                  {preview.items.map((i, n) => (
+                    <p key={n}>
+                      {itemLabel(i)} <b>v{i.version}</b>
+                      <CaseDetails info={i.caseInfo} />
                       <label>
                         {i.pinned
                           ? i.version === i.latest
@@ -521,7 +666,8 @@ export function CloudRuns({
                   <div className="grow">
                     Runs go to {preview.target.baseUrl}
                     <label>
-                      Ad-hoc target · allowed hosts: {preview.target.allowedHosts.join(', ')}
+                      Ad-hoc target · {preview.target.timeZone ?? 'UTC'} · allowed hosts:{' '}
+                      {preview.target.allowedHosts.join(', ')}
                     </label>
                   </div>
                 </div>
@@ -533,7 +679,9 @@ export function CloudRuns({
             <div className="grow" />
             <button className="primary" disabled={!preview}>
               <Play /> Start run
-              {preview && preview.items.length > 1 ? ' (' + preview.items.length + ' tests)' : ''}
+              {preview && preview.items.length > 1
+                ? ' (' + preview.items.length + ' executions)'
+                : ''}
             </button>
           </div>
         </form>
@@ -551,16 +699,15 @@ export function CloudRuns({
               <div className="row env">
                 <StateBadge state={run.status} />
                 <div className="grow">
-                  {scopeLabel(
-                    run.scope,
-                    run.items.map((i) => i.name),
-                  )}
+                  {scopeLabel(run.scope, [...new Set(run.items.map((i) => i.name))])}
+                  {run.source && <RunSource source={run.source} />}
+                  <PartialCoverage items={run.items} />
                   <label>
                     {run.environmentName
                       ? run.environmentName + ' revision ' + run.environmentRevision
                       : 'Ad-hoc target'}{' '}
-                    · {run.target.baseUrl} · {poolLabel(run.workerPool)} · {date(run.created)} ·{' '}
-                    {countLine(run.counts)}
+                    · {run.target.baseUrl} · {run.target.timeZone ?? 'UTC'} ·{' '}
+                    {poolLabel(run.workerPool)} · {date(run.created)} · {countLine(run.counts)}
                   </label>
                 </div>
                 {['queued', 'running'].includes(run.status) && (
@@ -591,6 +738,7 @@ export function CloudRuns({
               )}
               {rerun && (
                 <RerunPanel
+                  key={JSON.stringify(rerun.itemIds)}
                   api={api}
                   guard={guard}
                   run={run}
@@ -610,9 +758,23 @@ export function CloudRuns({
                   <div className="row env item" key={i.id}>
                     <StateBadge state={i.status} />
                     <div className="grow">
-                      {i.name} <b>v{i.version}</b>
+                      {itemLabel(i)} <b>v{i.version}</b>
+                      <CaseDetails info={i.caseInfo} />
                       {i.attempts.length > 1 && (
                         <span className="chip">attempt {i.attempts.length}</span>
+                      )}
+                      {last?.result && i.caseInfo && (
+                        <>
+                          <label>{ms(last.result.duration)}</label>
+                          {last.result.steps.map(
+                            (s, n) =>
+                              s.expected !== undefined && (
+                                <label key={n}>
+                                  Expected {s.expected} · Saw {s.actual}
+                                </label>
+                              ),
+                          )}
+                        </>
                       )}
                       <StepProgress item={i} />
                       {last?.state === 'running' && last.cancelRequested ? (
@@ -642,7 +804,10 @@ export function CloudRuns({
                       {i.changes && <ChangedInputs changes={i.changes} />}
                     </div>
                     {active && run.items.length > 1 && !last?.cancelRequested && (
-                      <button title={'Cancel ' + i.name} onClick={() => cancel(run.id, [i.id])}>
+                      <button
+                        title={'Cancel ' + itemLabel(i)}
+                        onClick={() => cancel(run.id, [i.id])}
+                      >
                         <Square /> Cancel
                       </button>
                     )}
@@ -651,19 +816,28 @@ export function CloudRuns({
                         {i.sourceAttemptId ? (
                           <button
                             onClick={() =>
-                              setCompare({ testId: i.testId, a: i.sourceAttemptId!, b: last.id })
+                              setCompare({
+                                testId: i.testId,
+                                caseId: i.caseInfo?.id,
+                                a: i.sourceAttemptId!,
+                                b: last.id,
+                              })
                             }
                           >
                             <Columns2 /> Compare with original
                           </button>
                         ) : (
-                          <button onClick={() => setCompare({ testId: i.testId, b: last.id })}>
+                          <button
+                            onClick={() =>
+                              setCompare({ testId: i.testId, caseId: i.caseInfo?.id, b: last.id })
+                            }
+                          >
                             <Columns2 /> Compare
                           </button>
                         )}
                         {run.items.length > 1 && (
                           <button onClick={() => setRerun({ itemIds: [i.id] })}>
-                            <RotateCcw /> Rerun this test
+                            <RotateCcw /> Rerun this {i.caseInfo ? 'case' : 'test'}
                           </button>
                         )}
                       </div>
@@ -691,6 +865,7 @@ export function CloudRuns({
                 runId={run.id}
                 attempt={attempt}
                 name={item.name}
+                caseInfo={item.caseInfo}
                 steps={item.steps}
                 step={shared?.attemptId === attempt.id ? shared.stepId : undefined}
                 onClose={() => setReport(undefined)}
@@ -701,6 +876,8 @@ export function CloudRuns({
       {compare && (
         <CloudCompare
           api={api}
+          key={compare.b}
+          caseId={compare.caseId}
           testId={compare.testId}
           a={compare.a}
           b={compare.b}
@@ -722,6 +899,7 @@ export function CloudRuns({
             <StateBadge state={r.status} />
             <div className="grow">
               {scopeLabel(r.scope, r.tests)}
+              {r.source && <RunSource source={r.source} link={false} />}
               <label>
                 {date(r.created)} · {r.environmentName ?? r.baseUrl} · {countLine(r.counts)}
               </label>

@@ -12,6 +12,7 @@ import {
   type RunRequest,
   type StepOutcome,
 } from './cloud'
+import { CaseDetails, itemLabel } from './CloudCases'
 import { Destination } from './CloudEnvironments'
 import { StateBadge } from './CloudRuns'
 import { BrowserMismatch } from './LocalBrowser'
@@ -22,6 +23,7 @@ import { date } from './ui'
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 
 const inputLabels: Record<InputChange['input'], string> = {
+  caseInput: 'Case input',
   version: 'Test version',
   runner: 'Runner',
   environment: 'Environment',
@@ -95,12 +97,13 @@ export function RerunPanel({
   onClose: () => void
 }) {
   const [version, setVersion] = useState<'original' | 'latest'>('original')
+  const [today, setToday] = useState(false)
   const [other, setOther] = useState(false)
   const [env, setEnv] = useState(run.environmentId ?? envs[0]?.id ?? '')
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
   const body: RunRequest = {
-    rerun: { runId: run.id, ...(itemIds ? { itemIds } : {}), version },
+    rerun: { runId: run.id, ...(itemIds ? { itemIds } : {}), version, ...(today && { today }) },
     ...(other && env ? { environment: { id: env } } : {}),
   }
   const key = JSON.stringify(body)
@@ -119,7 +122,8 @@ export function RerunPanel({
   const original = run.environmentName
     ? run.environmentName + ' revision ' + run.environmentRevision
     : run.target.baseUrl
-  const names = run.items.filter((i) => !itemIds || itemIds.includes(i.id)).map((i) => i.name)
+  const selected = run.items.filter((i) => !itemIds || itemIds.includes(i.id))
+  const names = selected.map(itemLabel)
 
   return (
     <form
@@ -127,6 +131,7 @@ export function RerunPanel({
       aria-label="Rerun"
       onSubmit={(e) => {
         e.preventDefault()
+        if (!preview) return
         guard(async () => onStarted(await api<CloudRun>('cloud/runs', body)))
       }}
     >
@@ -150,6 +155,12 @@ export function RerunPanel({
           />
           Use latest version
         </label>
+        {selected.some((i) => i.caseInfo?.relative) && (
+          <label className="choice-line">
+            <input type="checkbox" checked={today} onChange={(e) => setToday(e.target.checked)} />
+            Run again with today's dates
+          </label>
+        )}
         <label className="choice-line">
           <input type="checkbox" checked={other} onChange={(e) => setOther(e.target.checked)} />
           Use another environment
@@ -160,7 +171,7 @@ export function RerunPanel({
             <select value={env} onChange={(e) => setEnv(e.target.value)}>
               {envs.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.name} (revision {e.revision})
+                  {e.name} (revision {e.revision} · {e.timeZone ?? 'UTC'})
                 </option>
               ))}
             </select>
@@ -176,10 +187,11 @@ export function RerunPanel({
         <div className="preview" aria-label="Rerun preview">
           <div className="row facts">
             <div>
-              <small>Tests</small>
-              {preview.items.map((i) => (
-                <p key={i.testId + i.version}>
-                  {i.name} <b>v{i.version}</b>
+              <small>Executions ({preview.items.length})</small>
+              {preview.items.map((i, n) => (
+                <p key={n}>
+                  {itemLabel(i)} <b>v{i.version}</b>
+                  <CaseDetails info={i.caseInfo} />
                   <label>
                     {version === 'latest' ? 'latest' : 'original version'}
                     {i.version !== i.latest ? ', latest is v' + i.latest : ''}
@@ -200,11 +212,11 @@ export function RerunPanel({
               </p>
             </div>
           </div>
-          {preview.items.map((i) => (
-            <div className="row env" key={'c' + i.testId}>
+          {preview.items.map((i, n) => (
+            <div className="row env" key={n}>
               <div className="grow">
                 <ChangedInputs
-                  title={preview.items.length > 1 ? i.name + ': changed inputs' : undefined}
+                  title={preview.items.length > 1 ? itemLabel(i) + ': changed inputs' : undefined}
                   changes={i.changes ?? []}
                   preview
                 />
@@ -218,7 +230,7 @@ export function RerunPanel({
             <div className="row env">
               <div className="grow">
                 Runs go to {preview.target.baseUrl}
-                <label>Ad-hoc target</label>
+                <label>Ad-hoc target · {preview.target.timeZone ?? 'UTC'}</label>
               </div>
             </div>
           )}
@@ -228,7 +240,10 @@ export function RerunPanel({
       <div className="row">
         <div className="grow" />
         <button className="primary" disabled={!preview}>
-          <Play /> Start rerun
+          <Play />{' '}
+          {selected.some((i) => i.caseInfo) && version === 'original' && !today && !other
+            ? 'Rerun original'
+            : 'Start rerun'}
         </button>
       </div>
     </form>
@@ -243,7 +258,7 @@ function Side({ x, label, api }: { x: AttemptInputs; label: string; api: Api }) 
     <div className="side">
       <small>{label}</small>
       <p>
-        <StateBadge state={x.state} /> {x.name} <b>v{x.version}</b>{' '}
+        <StateBadge state={x.state} /> {itemLabel(x)} <b>v{x.version}</b>{' '}
         <span className="chip">attempt {x.number}</span>
       </p>
       <label>
@@ -255,6 +270,7 @@ function Side({ x, label, api }: { x: AttemptInputs; label: string; api: Api }) 
       <label>
         {x.baseUrl} · {poolLabel(x.pool)}
       </label>
+      <CaseDetails info={x.caseInfo} />
       <label>Runner: {x.runner ?? 'not started'}</label>
       <BrowserMismatch api={api} runner={x.runner} />
       {x.duration != null && <label>Duration: {ms(x.duration)}</label>}
@@ -263,8 +279,9 @@ function Side({ x, label, api }: { x: AttemptInputs; label: string; api: Api }) 
   )
 }
 
-function Outcome({ o }: { o: StepOutcome | null }) {
-  if (!o) return <span className="muted">Not in this version</span>
+/** A step's outcome; `absent` when this attempt's version does not have the step. */
+function Outcome({ o, absent }: { o: StepOutcome | null; absent?: boolean }) {
+  if (!o) return <span className="muted">{absent ? 'Not in this version' : 'Not run'}</span>
   return (
     <>
       <span className={'outcome ' + o.status}>{o.status}</span> {ms(o.duration)}
@@ -282,6 +299,7 @@ function Outcome({ o }: { o: StepOutcome | null }) {
 }
 
 const choiceLabel = (c: AttemptChoice) =>
+  (c.caseInfo ? c.caseInfo.label + ' · ' : '') +
   date(c.created) +
   ' · v' +
   c.version +
@@ -295,12 +313,14 @@ const choiceLabel = (c: AttemptChoice) =>
 export function CloudCompare({
   api,
   testId,
+  caseId,
   a: initialA,
   b: initialB,
   onClose,
 }: {
   api: Api
   testId: string
+  caseId?: string
   a?: string
   b: string
   onClose: () => void
@@ -311,15 +331,23 @@ export function CloudCompare({
   const [c, setC] = useState<AttemptComparison>()
   const [problem, setProblem] = useState('')
   useEffect(() => {
-    api<AttemptChoice[]>('cloud/compare/attempts?testId=' + encodeURIComponent(testId)).then(
-      (list) => {
+    let stale = false
+    const query = new URLSearchParams({ testId })
+    if (caseId) query.set('caseId', caseId)
+    api<AttemptChoice[]>('cloud/compare/attempts?' + query).then(
+      (all) => {
+        if (stale) return
+        const list = all.filter((x) => x.caseInfo?.id === caseId)
         setChoices(list)
         // Without a first attempt, offer the one before the second.
         if (!initialA) setA(list.find((x) => x.attemptId !== initialB)?.attemptId ?? '')
       },
-      (e) => setProblem((e as Error).message),
+      (e) => !stale && setProblem((e as Error).message),
     )
-  }, [testId])
+    return () => {
+      stale = true
+    }
+  }, [testId, caseId, initialA, initialB])
   useEffect(() => {
     setA(initialA ?? '')
     setB(initialB)
@@ -328,9 +356,14 @@ export function CloudCompare({
     setC(undefined)
     setProblem('')
     if (!a || !b) return
-    api<AttemptComparison>('cloud/compare?a=' + a + '&b=' + b).then(setC, (e) =>
-      setProblem((e as Error).message),
+    let stale = false
+    api<AttemptComparison>('cloud/compare?a=' + a + '&b=' + b).then(
+      (result) => !stale && setC(result),
+      (e) => !stale && setProblem((e as Error).message),
     )
+    return () => {
+      stale = true
+    }
   }, [a, b])
 
   const picker = (value: string, set: (v: string) => void, label: string) => (
@@ -347,7 +380,7 @@ export function CloudCompare({
     </label>
   )
   const differs = (s: AttemptComparison['steps'][number]) =>
-    s.a?.status !== s.b?.status || s.a?.actual !== s.b?.actual
+    s.a?.status !== s.b?.status || s.a?.actual !== s.b?.actual || s.a?.expected !== s.b?.expected
 
   return (
     <div className="table cloud runs compare" aria-label="Compare attempts">
@@ -397,10 +430,10 @@ export function CloudCompare({
                     )}
                   </th>
                   <td>
-                    <Outcome o={s.a} />
+                    <Outcome o={s.a} absent={s.onlyIn === 'b'} />
                   </td>
                   <td>
-                    <Outcome o={s.b} />
+                    <Outcome o={s.b} absent={s.onlyIn === 'a'} />
                   </td>
                 </tr>
               ))}

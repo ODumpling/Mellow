@@ -173,6 +173,7 @@ export function Library({
                   {t.name}
                   <label>
                     {t.steps.length} steps · {testLabel(t)}
+                    {t.cases && ' · '+(t.cases.included??t.cases.dataset.rows).length+' cases'}
                     {t.folder && <span className="chip folder">{t.folder}</span>}
                     {t.tags?.map((tag) => (
                       <span className="chip" key={tag}>

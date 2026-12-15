@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { caseSchema } from './caseSchema.ts'
 
 // Versioned JSON test definition shared by the editor (src/main.tsx), the service (server/index.ts)
 // and the runner (server/engine.ts). Browser-safe: no Node imports.
@@ -15,7 +16,8 @@ import { z } from 'zod'
 // Check request were added to schema 3 as new step kinds, without changing existing steps.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 3
+// 4 requires case-aware readers so old runners cannot silently run every path together.
+export const SCHEMA_VERSION = 4
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -146,6 +148,7 @@ export const stepDraft = z.discriminatedUnion('action', [
 ])
 
 export const definition = z.object({
+  cases: caseSchema.optional(),
   schema: z.literal(SCHEMA_VERSION),
   name: z.string().trim().min(1, 'Name your test').max(150),
   steps: z
@@ -317,6 +320,7 @@ const escapeValue = (s: Raw) =>
 
 /** Upgrades a definition from version `key` to `key + 1`. Never drops data. */
 const migrations: Record<number, (d: Raw) => Raw> = {
+  3: (d) => ({ ...d, schema: 4 }),
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
   // 1: values become templates. Escape text that would now read as a variable reference.

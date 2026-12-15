@@ -70,7 +70,7 @@ test('usual install locations per platform', () => {
   assert.ok(installedCandidates('linux').some((c) => c.path === '/usr/bin/google-chrome'))
   assert.deepEqual(
     installedCandidates('win32', { PROGRAMFILES: 'C:\\PF' }).map((c) => c.name),
-    ['Google Chrome'],
+    ['Google Chrome', 'Microsoft Edge'],
   )
 })
 
@@ -155,6 +155,8 @@ test('the app offers a managed download when no browser is found', async (t) => 
       'No compatible Chrome or Chromium was found. Download Chromium in the app or run `npm run browser`.',
     managed: false,
     installing: false,
+    options: [],
+    preference: {},
   })
   const p = await browser.newPage()
   p.setDefaultTimeout(7500)

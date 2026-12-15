@@ -1,4 +1,6 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import type { EnvironmentSnapshot } from './environments.ts'
 
 // Secret resolution. WORKER ONLY: call this when a run starts executing, never from an API route.
@@ -54,6 +56,49 @@ export function fingerprintKey(env: NodeJS.ProcessEnv = process.env) {
   if (!key || key.length < 16)
     throw new SecretError('Set MELLOW_FINGERPRINT_KEY (16+ characters) on the worker')
   return key
+}
+
+/**
+ * What a worker should log at start when it cannot fingerprint secrets: MELLOW_FINGERPRINT_KEY
+ * missing or too short. Undefined when the key is usable. Without one, every run against an
+ * environment with a secret reference ends as an infrastructure error on this worker.
+ */
+export function fingerprintKeyWarning(env: NodeJS.ProcessEnv = process.env) {
+  const key = env.MELLOW_FINGERPRINT_KEY
+  if (key && key.length >= 16) return undefined
+  return (
+    'MELLOW_FINGERPRINT_KEY is ' +
+    (key ? 'shorter than 16 characters' : 'not set') +
+    ': runs against environments with secret references will end as infrastructure errors on' +
+    ' this worker. Set it (16+ characters, the same on every worker of the project).'
+  )
+}
+
+/**
+ * Key for the in-process workers of `npm run cloud` when MELLOW_FINGERPRINT_KEY is not set: read
+ * from `file`, or generated once and written there (mode 0600), so fingerprints stay stable
+ * across restarts. Never stored in the database. Standalone and remote workers do not use this:
+ * workers that compare fingerprints must share one explicit key.
+ */
+export function localFingerprintKey(file: string): { key: string; created: boolean } {
+  try {
+    const key = readFileSync(file, 'utf8').trim()
+    if (key.length < 16)
+      throw new SecretError('Fingerprint key in ' + file + ' is shorter than 16 characters')
+    return { key, created: false }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  const key = randomBytes(32).toString('hex')
+  mkdirSync(dirname(file), { recursive: true })
+  try {
+    writeFileSync(file, key + '\n', { mode: 0o600, flag: 'wx' })
+  } catch (e) {
+    // Another process created it first: use that one.
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return localFingerprintKey(file)
+    throw e
+  }
+  return { key, created: true }
 }
 
 /**

@@ -54,8 +54,8 @@ export function setDisabled(s: Step, disabled: boolean): Step {
 }
 
 /** The part of a draft that undo restores. Service fields (ID, revision) always stay current. */
-export type Content = Pick<Test, 'name' | 'steps'>
-export const content = (t: Content): Content => ({ name: t.name, steps: t.steps })
+export type Content = Pick<Test, 'name' | 'steps' | 'cases'>
+export const content = (t: Content): Content => ({ name: t.name, steps: t.steps, ...(t.cases && {cases:t.cases}) })
 
 /**
  * Undo history for the editor. `past` ends with the most recent snapshot. Changes with the same

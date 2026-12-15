@@ -7,6 +7,8 @@ import {
   type InputChange,
   type StepOutcome,
 } from '../src/cloud.ts'
+import { redactTest } from '../server/redact.ts'
+import { HttpError } from './errors.ts'
 import { describeTarget, type Step } from '../src/definition.ts'
 import type { Queryable } from './db.ts'
 import { effectiveHosts } from './environments.ts'
@@ -21,6 +23,7 @@ import type { RunTarget } from './queue.ts'
 
 /** What an attempt ran with, values included. Never returned as is. */
 export type Inputs = {
+  caseInfo?: CloudRunItem['caseInfo']
   version: number
   runner: string | null
   environment: AttemptInputs['environment']
@@ -61,7 +64,7 @@ async function loadAttempts(db: Queryable, project: string, ids: string[]) {
  r.environment_revision AS "environmentRevision", er.name AS "environmentName",
  a.worker_pool AS pool,
  er.secret_refs AS "secretRefs", r.target, a.secret_fingerprints AS fingerprints, a.result,
- a.error, ${ms('a.created_at')} AS created, ${ms('a.finished_at')} AS finished, v.definition
+ i.case_info AS "caseInfo", a.error, ${ms('a.created_at')} AS created, ${ms('a.finished_at')} AS finished, coalesce(i.compiled,v.definition) AS definition
  FROM attempts a JOIN run_items i ON i.id = a.item_id JOIN runs r ON r.id = a.run_id
  LEFT JOIN tests t ON t.project_id = i.project_id AND t.id = i.test_id
  LEFT JOIN versions v ON v.project_id = i.project_id AND v.test_id = i.test_id
@@ -75,6 +78,7 @@ async function loadAttempts(db: Queryable, project: string, ids: string[]) {
 }
 
 const inputsOf = (r: Row): Inputs => ({
+  caseInfo: r.caseInfo,
   version: r.version,
   runner: r.runner,
   environment: r.environmentId
@@ -92,15 +96,15 @@ const where = (e: Inputs['environment']) =>
   e ? (e.name ?? 'Environment') + ' revision ' + e.revision : 'Ad-hoc target'
 
 function keyed(
-  input: 'variable' | 'secretRef',
+  input: 'variable' | 'secretRef' | 'caseInput',
   from: Record<string, string>,
   to: Record<string, string>,
 ): InputChange[] {
   const names = [...new Set([...Object.keys(from), ...Object.keys(to)])].sort()
   return names.flatMap((name): InputChange[] =>
-    !(name in to)
+    !Object.hasOwn(to, name)
       ? [{ input, name, change: 'removed' }]
-      : !(name in from)
+      : !Object.hasOwn(from, name)
         ? [{ input, name, change: 'added' }]
         : from[name] !== to[name]
           ? [{ input, name, change: 'changed' }]
@@ -137,6 +141,7 @@ export function diffInputs(from: Inputs, to: Inputs): InputChange[] {
   const hosts = (h: string[]) => [...h].sort().join(', ')
   if (hosts(from.allowedHosts) !== hosts(to.allowedHosts))
     out.push({ input: 'allowedHosts', from: hosts(from.allowedHosts), to: hosts(to.allowedHosts) })
+  out.push(...keyed('caseInput', from.caseInfo?.inputs ?? {}, to.caseInfo?.inputs ?? {}))
   out.push(...keyed('variable', from.variables, to.variables))
   out.push(...keyed('secretRef', from.secretRefs, to.secretRefs))
   // Same reference, different value: the HMAC fingerprints differ. A changed reference is listed
@@ -191,6 +196,7 @@ export async function annotateReruns(db: Queryable, project: string, items: Clou
 function view(r: Row): AttemptInputs {
   const i = inputsOf(r)
   return {
+    ...(r.caseInfo && { caseInfo: r.caseInfo }),
     attemptId: r.attemptId,
     runId: r.runId,
     itemId: r.itemId,
@@ -251,6 +257,15 @@ export async function compareAttempts(
   const ra = rows.get(a)
   const rb = rows.get(b)
   if (!ra || !rb) return undefined
+  if (
+    (ra.caseInfo || rb.caseInfo) &&
+    (ra.testId !== rb.testId || ra.caseInfo?.id !== rb.caseInfo?.id)
+  )
+    throw new HttpError(400, 'Choose attempts of the same test case')
+  for (const row of [ra, rb]) {
+    if (row.caseInfo && row.definition?.steps)
+      row.definition = redactTest({ steps: row.definition.steps }, [])
+  }
   const oa = outcomes(ra)
   const ob = outcomes(rb)
   // A step both versions have shows a's definition; b's too when b's version edited it.
@@ -264,11 +279,14 @@ export async function compareAttempts(
       const target = describeTarget(s.target)
       const other = inA.has(s.id) ? inB.get(s.id) : undefined
       const b = other && { action: other.action, target: describeTarget(other.target) }
+      // A step missing from one version, so a null outcome there means absent, not "did not run".
+      const onlyIn = !inA.has(s.id) ? 'b' : !inB.has(s.id) ? 'a' : undefined
       return {
         id: s.id,
         action: s.action,
         target,
         ...(b && (b.action !== s.action || b.target !== target) ? { inB: b } : {}),
+        ...(onlyIn ? { onlyIn } : {}),
         a: oa.get(s.id) ?? null,
         b: ob.get(s.id) ?? null,
       }
@@ -277,17 +295,24 @@ export async function compareAttempts(
 }
 
 /** Recent attempts of a test, newest first, to choose two for comparison. */
-export async function attemptsOf(db: Queryable, project: string, test: string, limit = 50) {
-  return db.query<AttemptChoice>(
+export async function attemptsOf(
+  db: Queryable,
+  project: string,
+  test: string,
+  limit = 50,
+  caseId?: string,
+) {
+  const rows = await db.query<AttemptChoice>(
     `SELECT a.id::text AS "attemptId", a.run_id::text AS "runId", a.number, a.state,
- a.test_version AS version,
+ i.case_info AS "caseInfo", a.test_version AS version,
  CASE WHEN r.environment_id IS NULL THEN NULL
  ELSE coalesce(er.name, 'Environment') || ' revision ' || r.environment_revision END AS environment,
  ${ms('a.created_at')} AS created
  FROM attempts a JOIN run_items i ON i.id = a.item_id JOIN runs r ON r.id = a.run_id
  LEFT JOIN environment_revisions er ON er.project_id = r.project_id
  AND er.environment_id::text = r.environment_id AND er.number = r.environment_revision
- WHERE a.project_id = $1 AND i.test_id = $2 ORDER BY a.created_at DESC, a.number DESC LIMIT $3`,
-    [project, test, limit],
+ WHERE a.project_id = $1 AND i.test_id = $2 AND ($4::text IS NULL OR i.case_info->>'id'=$4) ORDER BY a.created_at DESC, a.number DESC LIMIT $3`,
+    [project, test, limit, caseId ?? null],
   )
+  return rows.map(({ caseInfo, ...row }) => ({ ...row, ...(caseInfo && { caseInfo }) }))
 }

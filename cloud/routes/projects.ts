@@ -1,14 +1,21 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { roles, signIn as signInInput, type CloudMe } from '../../src/cloud.ts'
+import { adminSettingsInput, createApiTokenInput, signUpInput } from '../../src/integrations.ts'
 import type { CloudDeps } from '../app.ts'
 import {
   addMember,
   allow,
+  createNamedApiToken,
+  getAuthConfig,
   hashPassword,
   hashToken,
+  listApiTokens,
   listMembers,
+  revokeApiToken,
+  setAllowRegistration,
   signIn,
+  signUp,
   verifyPassword,
 } from '../auth.ts'
 import type { Queryable } from '../db.ts'
@@ -63,13 +70,14 @@ export const projectRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) 
     listMembers(db, req.project.id),
   )
 
-  /** Add a member by email, or change an existing member's role. */
+  /** Add a member by email (optionally creating a new account with a chosen password), or change an existing member's role. */
   app.post('/members', { preHandler: allow('admin') }, async (req, reply) => {
     const body = z
       .object({
         email: z.email().trim().toLowerCase(),
         name: z.string().trim().max(150).optional(),
         role,
+        password: z.string().min(12, 'Use at least 12 characters').max(200).optional(),
       })
       .strict()
       .parse(req.body)
@@ -77,7 +85,7 @@ export const projectRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) 
       await keepAnAdmin(tx, req.project.id, body.email, body.role)
       return addMember(tx, req.project.id, body)
     })
-    return reply.code(r.password ? 201 : 200).send(r)
+    return reply.code(r.created ? 201 : 200).send(r)
   })
 
   app.put('/members/:userId', { preHandler: allow('admin') }, async (req) => {
@@ -108,11 +116,42 @@ export const projectRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) 
       return { removed: true }
     })
   })
+
+  /** The signed-in member's own API tokens for this project. */
+  app.get('/tokens', async (req) => listApiTokens(db, req.project.id, req.user.id))
+
+  /** Create a named API token (e.g. for GitHub Actions or Azure Pipelines). Shown once. */
+  app.post('/tokens', async (req, reply) => {
+    const { name } = createApiTokenInput.parse(req.body)
+    return reply.code(201).send(await createNamedApiToken(db, req.project.id, req.user.id, name))
+  })
+
+  /** Revoke one of the signed-in member's API tokens for this project. */
+  app.delete('/tokens/:id', async (req) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params)
+    if (!(await revokeApiToken(db, req.project.id, req.user.id, id))) throw notFound('API token')
+    return { revoked: true }
+  })
+
+  /** Admin server settings (e.g. toggle public self-registration). */
+  app.get('/admin/settings', { preHandler: allow('admin') }, async () => getAuthConfig(db))
+
+  app.put('/admin/settings', { preHandler: allow('admin') }, async (req) => {
+    const { allowRegistration } = adminSettingsInput.parse(req.body)
+    return setAllowRegistration(db, allowRegistration)
+  })
 }
 
-/** Sign in with email and password; the one /v1 route without a token. */
+/** Unauthenticated auth routes: auth config, sign-in, and self-registration. */
 export const signInRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => {
+  app.get('/auth-config', async () => getAuthConfig(db))
   app.post('/sign-in', async (req) => signIn(db, signInInput.parse(req.body)))
+  app.post('/sign-up', async (req, reply) => {
+    const cfg = await getAuthConfig(db)
+    if (!cfg.allowRegistration)
+      throw new HttpError(403, 'Self-registration is disabled by an administrator')
+    return reply.code(201).send(await signUp(db, signUpInput.parse(req.body)))
+  })
 }
 
 /**

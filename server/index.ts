@@ -21,12 +21,16 @@ import {
   organise,
   parseDefinition,
   upgrade,
+  variablesIn,
   step,
   type Library,
   type Publication,
   type Step,
   type Test,
 } from '../src/definition.ts'
+import { expandCases, validateDataset } from '../src/cases.ts'
+import { datasetSchema } from '../src/caseSchema.ts'
+import type { Dataset } from '../src/caseTypes.ts'
 import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
 import {
   execute,
@@ -41,12 +45,20 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
-import { needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
+import { redactCaseInfo, needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
-import { browserInfo, configureBrowsers, installManaged, type BrowserSetup } from './browser.ts'
+import {
+  browserInfo,
+  browserOptions,
+  configureBrowsers,
+  installManaged,
+  preferBrowser,
+  type BrowserSetup,
+} from './browser.ts'
+import type { BrowserPreference } from '../src/browser.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
@@ -137,6 +149,18 @@ export async function start(
     db.prepare('delete from items where kind=? and id=?').run(kind, key)
   }
   const store = { put, get, all, remove, jobs }
+  // The browser and profile chosen in Settings, kept in the workspace.
+  const browserChoice = () => {
+    try {
+      return get<{ id: string; browser?: BrowserPreference['browser']; profile?: string }>(
+        'setting',
+        'browser',
+      )
+    } catch {
+      return { id: 'browser' }
+    }
+  }
+  preferBrowser(browserChoice())
   let tail = Promise.resolve()
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
@@ -209,6 +233,36 @@ export async function start(
       updated: Date.now(),
     })
   })
+  // Dataset IDs are client-generated, so keep their namespace separate from items.
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL)',
+  )
+  app.get('/api/datasets', async () =>
+    db
+      .prepare('SELECT data FROM datasets ORDER BY rowid DESC')
+      .all()
+      .map((row) => JSON.parse(String(row.data)) as Dataset),
+  )
+  app.put<{ Params: { id: string } }>('/api/datasets/:id', async (req, reply) => {
+    const dataset = datasetSchema.parse(req.body)
+    if (dataset.id !== req.params.id) throw Error('Dataset ID does not match the URL')
+    validateDataset(dataset)
+    const saved = { ...dataset, revision: dataset.revision + 1 }
+    const data = JSON.stringify(saved)
+    const result =
+      dataset.revision === 0
+        ? db
+            .prepare('INSERT OR IGNORE INTO datasets VALUES(?,?,?)')
+            .run(saved.id, saved.revision, data)
+        : db
+            .prepare('UPDATE datasets SET revision=?,data=? WHERE id=? AND revision=?')
+            .run(saved.revision, data, saved.id, dataset.revision)
+    if (!result.changes)
+      return reply
+        .code(409)
+        .send({ message: 'This dataset changed in another window. Reload it before saving.' })
+    return saved
+  })
   app.post('/api/envs', async (req) => {
     const body = req.body as Env
     if (builtIn.includes(body.id)) throw Error('Built-in environments are read only')
@@ -237,6 +291,8 @@ export async function start(
     test: z.string().optional(),
     env: z.string().optional(),
     parent: z.string().optional(),
+    caseIds: z.array(z.string().min(1)).min(1).optional(),
+    refreshDates: z.boolean().optional(),
     /** Run the unpublished draft instead of the latest published version. */
     draft: z.boolean().optional(),
   })
@@ -244,51 +300,94 @@ export async function start(
   function target(body: z.infer<typeof runTarget>) {
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const current = runnable(store, parent?.test.id ?? body.test ?? '')
-    // Reruns repeat exactly what the original executed; otherwise see versions.target.
-    const { test, published, draft } = parent
-      ? rerun(parent, current)
-      : versions.target(current, body.draft)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && builtIn.includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
-    return { parent, test, env, published, draft }
+    const { test, published, draft } = parent ?? versions.target(current, body.draft)
+    if (
+      parent &&
+      body.caseIds &&
+      (body.caseIds.length !== 1 || body.caseIds[0] !== parent.caseInfo?.id)
+    )
+      throw Error('A retry must use the original case')
+    if (!parent && body.caseIds && !test.cases)
+      throw Error('This test no longer has the selected cases')
+    const rows = parent
+      ? [rerun(parent, current, env, body.refreshDates)]
+      : expandCases(test, { ids: body.caseIds, at: Date.now(), timeZone: env.timeZone })
+    if (!rows.length) throw Error('Select at least one case')
+    return { parent, rows, env, published, draft }
   }
-  /** A rerun of `parent`: its snapshot is redacted, so the steps redaction changed (recorded in
-   * `redactedSteps`; older runs: those holding the placeholder) come from the published version
-   * it ran or, for a draft run, the draft only while it is the revision that ran
-   * (`test.version`). Otherwise the rerun is refused rather than run with other values. */
-  function rerun(parent: Run, current: Test) {
-    const ids = parent.redactedSteps
-    if (ids ? !ids.length : !parent.test.steps.some(needsRestore)) return parent
-    let source: Test['steps'] | undefined
-    if (!parent.published) {
-      if (current.version === parent.test.version) source = current.steps
-    } else
+  /** Restore only from the exact source revision. For a case, compile its assigned
+   * path before restoring steps so no template values can replace bound inputs. */
+  function rerun(parent: Run, current: Test, env: Env, refreshDates = false) {
+    const { test, caseInfo, redactedSteps: ids } = parent
+    const refresh = refreshDates && !!caseInfo
+    if (!refresh && (ids ? !ids.length : !test.steps.some(needsRestore))) return { test, caseInfo }
+    let source
+    if (parent.published) {
       try {
-        source = versions.version(parent.test.id, parent.published).steps
+        source = versions.version(test.id, parent.published)
       } catch {}
-    const steps = source && restoreSteps(parent.test.steps, source, ids)
-    if (!steps)
+    } else if (current.version === test.version) source = current
+    if (!source)
       throw Error(
-        parent.published
-          ? 'The original values of this run were redacted and its version is no longer available. Run the test instead.'
-          : 'The original values of this run were redacted and its draft has changed since. Run the current draft instead.',
+        refresh
+          ? 'The original case revision is no longer available to recalculate dates.'
+          : parent.published
+            ? 'The original values of this run were redacted and its version is no longer available. Run the test instead.'
+            : 'The original values of this run were redacted and its draft has changed since. Run the current draft instead.',
       )
-    return { ...parent, test: { ...parent.test, steps } }
+    let original = source.steps,
+      info = caseInfo
+    if (caseInfo) {
+      if (!source.cases) throw Error('The original case is no longer available')
+      const [row] = expandCases(
+        { ...test, ...parseDefinition(source) },
+        {
+          ids: [caseInfo.id],
+          at: refresh ? Date.now() : caseInfo.at,
+          timeZone: refresh ? env.timeZone : caseInfo.timeZone,
+        },
+      )
+      if (row?.caseInfo?.id !== caseInfo.id) throw Error('The original case is no longer available')
+      if (refresh) return row
+      original = row.test.steps
+      info = row.caseInfo
+    }
+    const steps = restoreSteps(test.steps, original, ids)
+    if (!steps) throw Error('The original steps are no longer available')
+    return { test: { ...test, steps }, caseInfo: info }
   }
   /** Recent runs of a test with step evidence, same environment first. */
-  function previous(test: string, env: string): Run[] {
+  function previous(test: string, env: string, caseId?: string): Run[] {
     return db
       .prepare(
         `SELECT data FROM items WHERE kind='run' AND json_extract(data,'$.test.id')=?
- AND json_array_length(data,'$.frames')>0
+ AND json_extract(data,'$.caseInfo.id') IS ? AND json_array_length(data,'$.frames')>0
  ORDER BY json_extract(data,'$.env.id')=? DESC, json_extract(data,'$.created') DESC LIMIT 10`,
       )
-      .all(test, env)
+      .all(test, caseId ?? null, env)
       .map((row) => JSON.parse(String(row.data)))
   }
   // The local browser and its version; the download is offered when none is found.
   app.get('/api/browser', async () => browserInfo())
+  // Choose the browser (or automatic) and one of its profiles (or a fresh one) for local runs.
+  app.put('/api/browser', async (req) => {
+    const body = z
+      .object({
+        browser: z.enum(['chrome', 'msedge', 'chromium', 'managed']).optional(),
+        profile: z.string().max(200).optional(),
+      })
+      .parse(req.body)
+    const option = browserOptions().find((o) => o.id === body.browser)
+    if (body.browser && !option) throw Error('That browser is not installed')
+    if (body.profile && !option?.profiles.some((p) => p.id === body.profile))
+      throw Error('That profile no longer exists')
+    put('setting', { id: 'browser', ...body })
+    preferBrowser(body)
+    return browserInfo()
+  })
   app.post('/api/browser/install', async () => {
     void installManaged()
     return browserInfo()
@@ -296,49 +395,90 @@ export async function start(
   // Run to here warning: steps up to the chosen one that may change data.
   app.post('/api/risks', async (req) => {
     const body = runTarget.extend({ through: z.string() }).parse(req.body)
-    const { test, env } = target(body)
-    return { risks: risks(test.steps, body.through, previous(test.id, env.id)) }
+    const { rows, env } = target(body)
+    if (rows.length !== 1) throw Error('Select one case to debug')
+    const [{ test, caseInfo }] = rows
+    return { risks: risks(test.steps, body.through, previous(test.id, env.id, caseInfo?.id)) }
   })
   app.post('/api/runs', async (req) => {
     const body = runTarget.extend(debugOptions.shape).parse(req.body)
-    const { parent, test, env, published, draft } = target(body)
-    const debugging = session(test, body, body.through ? previous(test.id, env.id) : undefined)
-    // Variable values stay in the environment. Runs resolve them when they start.
-    const { variables: _, ...snapshot } = env
-    if (jobs.size >= 100) throw Error('Queue full. Wait for existing runs to finish.')
-    const run: Run = {
-      id: id(),
-      test,
-      ...(published ? { published } : {}),
-      ...(draft ? { draft } : {}),
-      env: snapshot,
-      parent: parent?.id,
-      status: 'Queued',
-      created: Date.now(),
-      duration: 0,
-      frames: [],
-      requests: [],
-      ...(debugging ? { debug: debugging.debug } : {}),
+    const { parent, rows, env, published, draft } = target(body)
+    if (jobs.size + rows.length > 100) throw Error('Queue full. Wait for existing runs to finish.')
+    const groupId = rows[0].caseInfo ? id() : undefined
+    if (groupId) {
+      // Validate the selection before saving anything. Read values afresh at execution time.
+      const required = new Set<string>()
+      for (const { test } of rows)
+        for (const name of variablesIn(
+          ...test.steps.filter((s) => !s.disabled).map((s) => s.value),
+        ))
+          required.add(name)
+      if (required.size) {
+        const variables = get<Env>('env', env.id).variables ?? {}
+        const missing = [...required].filter((name) => !Object.hasOwn(variables, name))
+        if (missing.length) throw Error('Missing environment variables: ' + missing.join(', '))
+      }
     }
-    const ctrl: Control = { ...debugging?.control }
-    jobs.set(run.id, ctrl)
-    // Saved without URL queries or literal Fill values; execute rescrubs known secrets as they
-    // become known and shows literals typed into fields that are not sensitive.
-    const saved = savedTest(run.test, [])
-    const queued = put('run', { ...run, test: saved.test, redactedSteps: saved.redactedSteps })
-    tail = tail
-      .then(async () => {
-        if (ctrl.cancel) return
-        try {
-          ctrl.variables = get<Env>('env', snapshot.id).variables
-        } catch {}
-        await execute(run, ctrl, images, () => put('run', run))
-      })
-      .catch(console.error)
-      .finally(() => {
-        jobs.delete(run.id)
-      })
-    return queued
+    const { variables: _, ...snapshot } = env
+    const created = Date.now()
+    const entries = rows.map(({ test, caseInfo }) => {
+      const debugging = session(
+        test,
+        body,
+        body.through ? previous(test.id, env.id, caseInfo?.id) : undefined,
+        rows.length,
+      )
+      const run: Run = {
+        id: id(),
+        test,
+        ...(published ? { published } : {}),
+        ...(draft ? { draft } : {}),
+        env: snapshot,
+        ...(caseInfo ? { caseInfo, groupId, groupSize: rows.length } : {}),
+        parent: parent?.id,
+        status: 'Queued',
+        created,
+        duration: 0,
+        frames: [],
+        requests: [],
+        ...(debugging ? { debug: debugging.debug } : {}),
+      }
+      const ctrl: Control = { ...debugging?.control }
+      // Saved without URL queries or literal Fill values; execute rescrubs known secrets as they
+      // become known and shows literals typed into fields that are not sensitive.
+      const saved = savedTest(run.test, [])
+      const queued = {
+        ...run,
+        caseInfo: redactCaseInfo(caseInfo, test.steps, []),
+        test: saved.test,
+        redactedSteps: saved.redactedSteps,
+      }
+      return { run, ctrl, queued }
+    })
+    db.exec('BEGIN')
+    try {
+      for (const { queued } of entries) put('run', queued)
+      db.exec('COMMIT')
+    } catch (e) {
+      db.exec('ROLLBACK')
+      throw e
+    }
+    for (const { run, ctrl } of entries) {
+      jobs.set(run.id, ctrl)
+      tail = tail
+        .then(async () => {
+          if (ctrl.cancel) return
+          try {
+            ctrl.variables = get<Env>('env', snapshot.id).variables
+          } catch {}
+          await execute(run, ctrl, images, () => put('run', run))
+        })
+        .catch(console.error)
+        .finally(() => {
+          jobs.delete(run.id)
+        })
+    }
+    return entries[0].queued
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
@@ -371,7 +511,7 @@ export async function start(
     if (inspectorState) throw Error('Close the Show in browser window first')
     // Start from the test's Open path, or from the environment's base URL with a new Open step.
     const { env, path } = z.object({ env: z.string(), path: z.string().optional() }).parse(req.body)
-    const base = get<Env>('env', env).url
+    const { url: base, timeZone } = get<Env>('env', env)
     const url = address(base, path ?? '.')
     starting = true
     steps = path === undefined ? [createStep({ action: 'Open', target: '.', value: '' })] : []
@@ -385,6 +525,7 @@ export async function start(
         },
         false,
         recorder,
+        timeZone,
       )
       return { ok: true }
     } finally {
@@ -429,6 +570,7 @@ export async function start(
         },
         options.headless,
         env.variables,
+        env.timeZone,
       )
       return { ok: true }
     } catch (e) {
@@ -470,6 +612,7 @@ export async function start(
         },
         options.headless,
         env.variables,
+        env.timeZone,
       )
       state.status = 'ready'
       const s = body.steps[index]

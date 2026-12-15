@@ -8,7 +8,9 @@ import { storeFromEnv, storageDir } from './storage.ts'
 import { queueOptions, startWorkers } from './worker.ts'
 
 // `npm run cloud:worker` runs CLOUD_WORKERS (default 1) workers as their own process against
-// DATABASE_URL (dbBackend: database and object store reached directly).
+// DATABASE_URL (dbBackend: database and object store reached directly). Secret references need
+// MELLOW_FINGERPRINT_KEY, the same on every worker; unlike `npm run cloud` none is generated, and
+// startWorkers warns when it is missing.
 
 const databaseUrl = process.env.DATABASE_URL || undefined
 const db = await openDb({
