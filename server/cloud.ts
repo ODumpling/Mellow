@@ -209,6 +209,16 @@ export function cloudSync(
 ) {
   /** Who the saved token acts for, resolved from `/v1/me` once per token (e.g. after a restart). */
   let me: (CloudMe & { token: string }) | undefined
+  /** Credential writes run one at a time, so a compare-and-clear cannot interleave with a save. */
+  let writes = Promise.resolve()
+  function serial<T>(write: () => Promise<T>) {
+    const done = writes.then(write)
+    writes = done.then(
+      () => {},
+      () => {},
+    )
+    return done
+  }
   async function client() {
     const c = await store.load()
     if (!c) throw Error('Connect to the cloud first')
@@ -224,7 +234,10 @@ export function cloudSync(
         // A revoked or invalid token is signed out; an unreachable cloud keeps the connection.
         // Only if it is still the saved token: a sign-in may have replaced it meanwhile.
         if (e instanceof CloudError && e.status === 401) {
-          if ((await store.load())?.token === c.token) await store.clear()
+          const rejected = c.token
+          await serial(async () => {
+            if ((await store.load())?.token === rejected) await store.clear()
+          })
           c = await store.load()
         }
       }
@@ -256,7 +269,7 @@ export function cloudSync(
   app.post('/api/cloud', async (req) => {
     const c = settings.parse(req.body)
     me = { ...(await cloudClient(c).me()), token: c.token }
-    await store.save(c)
+    await serial(() => store.save(c))
     return status()
   })
   /** Sign in with email and password; the cloud issues a token, kept like a pasted one. A user of
@@ -269,7 +282,7 @@ export function cloudSync(
         'POST',
         body,
       )
-      await store.save({ url, token: r.token, session: true })
+      await serial(() => store.save({ url, token: r.token, session: true }))
       me = { user: r.user, project: r.project, role: r.role, token: r.token }
       return status()
     } catch (e) {
@@ -285,7 +298,7 @@ export function cloudSync(
       await cloudClient(c)
         .call('/sign-out', 'POST', {})
         .catch(() => {})
-    await store.clear()
+    await serial(() => store.clear())
     me = undefined
     return status()
   })

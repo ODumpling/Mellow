@@ -371,6 +371,42 @@ test('a restarted desktop app shows who the saved token acts for, or signs out',
   assert.equal(await saved.load(), undefined)
 })
 
+test('a stale 401 never clears credentials a concurrent connect just saved', async (t) => {
+  const cloud = await bootCloud()
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-stale-401-'))
+  const inner = memoryStore()
+  // Clearing waits until released, so a connect can land between the check and the clear.
+  let release = () => {}
+  let clearing: Promise<void> | undefined
+  const store: CredentialStore = {
+    ...inner,
+    clear: () => (clearing = new Promise<void>((r) => (release = r)).then(() => inner.clear())),
+  }
+  const local = await start(0, dir, { credentials: store })
+  t.after(async () => {
+    await local.app.close()
+    await cloud.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const url = cloud.url.replace(/\/$/, '')
+  const call = (method: string, body?: unknown) =>
+    fetch(local.origin + '/api/cloud', {
+      method,
+      headers: { 'x-mellow': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    }).then((r) => r.json() as Promise<CloudStatus>)
+  await inner.save({ url, token: 'revoked' })
+  const stale = call('GET')
+  while (!clearing) await new Promise((r) => setTimeout(r, 5))
+  const other = await cloud.project('Other')
+  const connected = call('POST', { url, token: other.token })
+  await new Promise((r) => setTimeout(r, 50))
+  release()
+  await stale
+  assert.equal((await connected).role, 'admin')
+  assert.equal((await inner.load())?.token, other.token)
+})
+
 test('credential stores: labelled fallbacks and the Electron bridge', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-credentials-'))
   try {
