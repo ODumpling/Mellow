@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify'
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
-import { copySteps, loadTest, organise, parseDefinition, type Test } from '../src/definition.ts'
+import { copyDefinition, validateCases } from '../src/cases.ts'
+import { loadTest, organise, parseDefinition, type Test } from '../src/definition.ts'
 import {
   changeSummary,
+  definitionKey,
   sameDefinition,
   type Conflict,
   type Listed,
@@ -100,9 +102,8 @@ export function publishing(
     if (!t.published) return { ...t, changed: true }
     try {
       const key = t.id + ':' + t.published
-      if (!heads.has(key))
-        heads.set(key, JSON.stringify(parseDefinition(version(t.id, t.published))))
-      return { ...t, changed: JSON.stringify(parseDefinition(t)) !== heads.get(key) }
+      if (!heads.has(key)) heads.set(key, definitionKey(version(t.id, t.published)))
+      return { ...t, changed: definitionKey(t) !== heads.get(key) }
     } catch {
       return { ...t, changed: true }
     }
@@ -117,7 +118,14 @@ export function publishing(
     if (draft || !n) return { test: loadTest(t), draft: true }
     const v = version(t.id, n)
     return {
-      test: loadTest({ ...t, ...parseDefinition(v), version: v.revision, published: n, base: n }),
+      test: loadTest({
+        ...t,
+        cases: undefined,
+        ...parseDefinition(v),
+        version: v.revision,
+        published: n,
+        base: n,
+      }),
       published: n,
     }
   }
@@ -138,7 +146,7 @@ export function publishing(
       for (const t of store.all<Test>('test')) {
         if (t.published || latest(t.id)) continue
         try {
-          parseDefinition(t)
+          validateCases(parseDefinition(t))
         } catch {
           continue
         }
@@ -192,7 +200,7 @@ export function publishing(
       )
     if (head && sameDefinition(t, version(t.id, head)))
       throw Error('Nothing to publish. The draft matches v' + head + '.')
-    loadTest(t)
+    validateCases(loadTest(t))
     const { v, next } = transaction(() => {
       const v = add(t, body.summary)
       const next = put<Test>('test', {
@@ -216,9 +224,8 @@ export function publishing(
     } catch {}
     return describe(
       put<Test>('test', {
-        ...draft,
+        ...copyDefinition(draft),
         name: (draft.name + ' copy').slice(0, 150),
-        steps: copySteps(draft.steps),
         ...organise(original ?? {}),
         id: id(),
         version: 1,
@@ -240,6 +247,7 @@ export function publishing(
     return describe(
       put<Test>('test', {
         ...t,
+        cases: undefined,
         ...parseDefinition(version(t.id, head)),
         published: head,
         base: head,
@@ -257,6 +265,7 @@ export function publishing(
    */
   function pull(v: Version) {
     const def = parseDefinition(v)
+    validateCases(def)
     const pulled: Version = {
       ...def,
       test: v.test,
@@ -288,6 +297,7 @@ export function publishing(
             clean
               ? {
                   ...t,
+                  cases: undefined,
                   ...def,
                   published: v.number,
                   base: v.number,

@@ -87,6 +87,7 @@ export async function resolveJobTarget(
     : { values: {}, fingerprints: {} }
   return {
     baseUrl: snapshot.baseUrl,
+    ...(snapshot.timeZone && { timeZone: snapshot.timeZone }),
     variables: { ...snapshot.variables, ...resolved.values },
     allowedHosts: snapshot.allowedHosts,
     secretFingerprints: resolved.fingerprints,
@@ -96,6 +97,7 @@ export async function resolveJobTarget(
 /** Compact per-step outcome stored on the attempt. */
 export function summary(run: Run) {
   return {
+    ...(run.caseInfo && { caseInfo: run.caseInfo }),
     duration: run.duration,
     requests: run.requests.length,
     ...(run.truncated ? { truncated: true } : {}),
@@ -287,6 +289,7 @@ export function startWorker(options: WorkerOptions) {
       await checkCancel()
       const definition = await backend.loadTest(job)
       if (!definition) throw Error('Version ' + job.version + ' of this test no longer exists')
+      if (definition.cases) throw Error('Case definition was not expanded before queueing')
       const target = await deps.resolveTarget(job)
       if (target.secretFingerprints && Object.keys(target.secretFingerprints).length)
         await backend.fingerprints(job, target.secretFingerprints)
@@ -297,9 +300,15 @@ export function startWorker(options: WorkerOptions) {
       }
       const run: Run = {
         id: job.attemptId,
+        ...(job.caseInfo && { caseInfo: job.caseInfo }),
         test: { ...definition, id: job.testId, version: definition.revision, updated: Date.now() },
         published: job.version,
-        env: { id: job.environmentKey, name: job.environmentKey, url: target.baseUrl },
+        env: {
+          id: job.environmentKey,
+          name: job.environmentKey,
+          url: target.baseUrl,
+          timeZone: target.timeZone ?? 'UTC',
+        },
         status: 'Queued',
         created: Date.now(),
         duration: 0,

@@ -1,0 +1,234 @@
+﻿.case-flow {
+  --route: var(--badge-blue-ink);
+  container-type: inline-size;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  padding: 16px;
+  background-color: var(--surface-subtle);
+  background-image: radial-gradient(var(--border) 0.8px, transparent 1px);
+  background-size: 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+.case-flow :is(button, select, input) {
+  font-size: 12.5px;
+  line-height: 18px;
+  padding: 5px 8px;
+  min-height: 30px;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+}
+.case-flow button {
+  white-space: normal;
+}
+.case-flow input {
+  flex: 1 1 110px;
+  font-weight: 600;
+}
+.case-flow label {
+  color: var(--ink-secondary);
+  margin: 0;
+  min-width: 0;
+}
+.cf-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.cf-start,
+.cf-shared,
+.cf-fork,
+.cf-path {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+  position: relative;
+}
+.cf-start,
+.cf-shared {
+  width: min(100%, 720px);
+  justify-self: center;
+}
+.cf-start {
+  padding: 10px 12px;
+  gap: 10px;
+}
+.cf-start > svg,
+.cf-title svg,
+.cf-index,
+.cf-active {
+  color: var(--route);
+}
+.cf-start strong {
+  margin-right: auto;
+  color: var(--ink);
+}
+.cf-start select,
+.cf-assign select {
+  max-width: min(200px, 65cqi);
+  margin-left: 4px;
+}
+.cf-shared::before,
+.cf-fork::before {
+  content: '';
+  position: absolute;
+  height: 22px;
+  border-left: 2px solid var(--focus-ring);
+  bottom: 100%;
+  left: calc(50% - 1px);
+}
+.cf-shared summary {
+  padding: 9px 14px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+.cf-shared summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+.cf-step {
+  border-top: 1px solid var(--border);
+  padding: 9px 12px;
+}
+.cf-index,
+.cf-value,
+.cf-active {
+  border-radius: var(--radius-sm);
+  padding: 3px 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--route);
+  background: var(--badge-blue-bg);
+  font-variant-numeric: tabular-nums;
+}
+.cf-value {
+  white-space: pre-wrap;
+  min-width: 0;
+}
+.case-flow .cf-edit,
+.case-flow .cf-members {
+  border: 0;
+  box-shadow: none;
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+  padding: 4px;
+  flex: 1 1 120px;
+  font-size: 13px;
+}
+.cf-edit svg:first-child {
+  color: var(--badge-emerald-ink);
+}
+.cf-edit svg:last-child {
+  margin-left: auto;
+  color: var(--ink-muted);
+  width: 14px;
+}
+.cf-controls:not(:empty) {
+  margin: 5px 0 0 32px;
+}
+.cf-controls select {
+  color: var(--ink-secondary);
+}
+.cf-fork {
+  padding: 12px;
+}
+.cf-title {
+  gap: 9px;
+}
+.cf-title input {
+  max-width: 360px;
+}
+.cf-assign {
+  margin-top: 10px;
+}
+.cf-branches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 14px;
+  margin: 16px 0 0;
+  border-block: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+}
+.cf-path {
+  margin-block: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+.cf-path::before,
+.cf-path::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  height: 17px;
+  border-left: 2px solid var(--border-strong);
+}
+.cf-path::before {
+  bottom: 100%;
+}
+.cf-path::after {
+  top: 100%;
+}
+.cf-current {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+.cf-current::before,
+.cf-current::after {
+  border-color: var(--focus-ring);
+}
+.case-flow .cf-members {
+  flex: none;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.cf-members span {
+  font-weight: 400;
+  flex: 1 1 90px;
+  max-height: 72px;
+  overflow: auto;
+}
+.cf-path .cf-step {
+  padding: 7px 0 0;
+}
+.cf-path .cf-controls {
+  margin-left: 0;
+}
+.cf-path > select {
+  margin-top: auto;
+}
+.cf-note {
+  padding: 10px 4px 0;
+  font-size: 12px;
+}
+.case-flow .cf-warning {
+  color: var(--badge-amber-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+@container (max-width:540px) {
+  .cf-start label {
+    order: 1;
+    width: 100%;
+  }
+  .cf-controls:not(:empty) {
+    margin-left: 0;
+  }
+  .cf-fork {
+    padding: 8px;
+  }
+  .cf-branches {
+    gap: 0;
+  }
+}

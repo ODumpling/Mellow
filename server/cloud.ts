@@ -218,12 +218,18 @@ export function cloudClient({ url, token }: Credentials) {
     tests: () => call<CloudTest[]>('/tests'),
     version: (test: string, n: number) =>
       call<Version>('/tests/' + encodeURIComponent(test) + '/versions/' + n),
-    upload: (v: Version) =>
-      call<{ status: 'uploaded' | 'exists'; version: VersionInfo }>(
+    upload: async (v: Version) => {
+      const result = await call<{ status: 'uploaded' | 'exists'; version: VersionInfo }>(
         '/tests/' + encodeURIComponent(v.test) + '/versions/' + v.number,
         'PUT',
         v,
-      ),
+      )
+      if (v.cases && (!result.version.cases || result.version.schema !== v.schema))
+        throw new CloudError(
+          'The cloud service did not confirm this case table. Update the service before running it.',
+        )
+      return result
+    },
   }
 }
 

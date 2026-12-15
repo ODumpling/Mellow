@@ -33,7 +33,7 @@ export function dbBackend({ db, queue, store }: DbBackendOptions): WorkerBackend
     states: (ids) => queue.states(ids),
     cancelRequested: (job) => cancelRequested(db, job.attemptId),
     notifications: () => runNotifications(db),
-    loadTest: (job) => findVersion(db, job.projectId, job.testId, job.version),
+    loadTest: (job) => findVersion(db, job.projectId, job.testId, job.version, job.itemId),
     loadRevision: (job) =>
       loadRevision(db, job.projectId, job.environmentId!, job.environmentRevision ?? undefined),
     ...(store && { uploadEvidence: (job, upload) => storeBundle({ db, store }, job, upload) }),

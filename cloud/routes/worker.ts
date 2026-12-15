@@ -106,6 +106,7 @@ const objectName = {
 
 /** What the server knows about an attempt claimed by the requesting worker. */
 type Claimed = {
+  itemId: string
   id: string
   runId: string
   testId: string
@@ -149,7 +150,7 @@ export const workerRoutes: FastifyPluginAsync<CloudDeps> = async (app, deps) => 
   async function claimed(req: FastifyRequest): Promise<Claimed> {
     const { id } = attemptParams.parse(req.params)
     const [row] = await db.query<Claimed>(
-      `SELECT a.id::text, a.run_id::text AS "runId", i.test_id AS "testId",
+      `SELECT a.id::text, i.id::text AS "itemId", a.run_id::text AS "runId", i.test_id AS "testId",
  a.test_version AS version, r.environment_id::text AS "environmentId",
  r.environment_revision AS "environmentRevision", j.id::text AS "jobId",
  a.cancel_requested_at IS NOT NULL AS "cancelRequested"
@@ -224,7 +225,10 @@ export const workerRoutes: FastifyPluginAsync<CloudDeps> = async (app, deps) => 
   /** The attempt's pinned published version; null when it no longer exists. */
   app.get('/attempts/:id/test', async (req) => {
     const a = await claimed(req)
-    return { version: (await findVersion(db, req.workerPool.project, a.testId, a.version)) ?? null }
+    return {
+      version:
+        (await findVersion(db, req.workerPool.project, a.testId, a.version, a.itemId)) ?? null,
+    }
   })
 
   /** The attempt's pinned environment revision, secret references unresolved. */

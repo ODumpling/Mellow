@@ -1,3 +1,4 @@
+import type { CaseInfo } from '../src/caseTypes.ts'
 import type { AttemptState } from './attempts.ts'
 import type { BundleIndex, EvidenceReason, EvidenceUpload, Omitted } from './bundle.ts'
 import { pgCode, type Db, type Queryable } from './db.ts'
@@ -122,12 +123,22 @@ export async function evidenceManifest(
   store: ObjectStore,
   q: { project: string; run: string; attempt: string; origin: string },
 ) {
-  const [attempt] = await db.query<{ state: AttemptState; result: unknown }>(
-    'SELECT state, result FROM attempts WHERE id = $1 AND run_id = $2 AND project_id = $3',
+  const [attempt] = await db.query<{
+    caseInfo: CaseInfo | null
+    state: AttemptState
+    result: unknown
+  }>(
+    `SELECT a.state, a.result, coalesce(a.result->'caseInfo',i.case_info) AS "caseInfo" FROM attempts a JOIN run_items i ON i.id=a.item_id WHERE a.id = $1 AND a.run_id = $2 AND a.project_id = $3`,
     [q.attempt, q.run, q.project],
   )
   if (!attempt) return undefined
-  const head = { runId: q.run, attemptId: q.attempt, state: attempt.state, summary: attempt.result }
+  const head = {
+    ...(attempt.caseInfo && { caseInfo: attempt.caseInfo }),
+    runId: q.run,
+    attemptId: q.attempt,
+    state: attempt.state,
+    summary: attempt.result,
+  }
   const [bundle] = await db.query<{
     reason: EvidenceReason
     prefix: string

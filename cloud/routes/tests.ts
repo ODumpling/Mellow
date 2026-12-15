@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
-import { parseDefinition } from '../../src/definition.ts'
+import { validateCases } from '../../src/cases.ts'
+import { parseDefinition, upgrade } from '../../src/definition.ts'
 import { sameDefinition, type Version, type VersionInfo } from '../../src/publishing.ts'
 import { uploadedVersion, type CloudTest } from '../../src/cloud.ts'
 import type { CloudDeps } from '../app.ts'
@@ -29,11 +30,17 @@ const toVersion = ({ definition, base, ...r }: Row): Version => ({
 const toInfo = ({ steps, ...v }: Version): VersionInfo => ({ ...v, steps: steps.length })
 
 /** One published version of a project's test. */
-export async function findVersion(db: Queryable, project: string, test: string, n: number) {
+export async function findVersion(
+  db: Queryable,
+  project: string,
+  test: string,
+  n: number,
+  itemId?: string,
+) {
   const [row] = await db.query<Row>(
-    `SELECT ${columns}, definition FROM versions
+    `SELECT ${columns}, coalesce((SELECT compiled FROM run_items WHERE project_id = $1 AND test_id = $2 AND version = $3 AND id = $4), definition) AS definition FROM versions
  WHERE project_id = $1 AND test_id = $2 AND number = $3`,
-    [project, test, n],
+    [project, test, n, itemId ?? null],
   )
   return row && toVersion(row)
 }
@@ -107,10 +114,21 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
 
   app.put('/tests/:id/versions/:n', { preHandler: allow('tester') }, async (req, reply) => {
     const { id, n } = params.parse(req.params)
-    const body = uploadedVersion.parse(req.body)
+    // Keep ordinary uploads from schema 3 clients working after the case format bump.
+    const raw = req.body
+    const body = uploadedVersion.parse(
+      raw && typeof raw === 'object' && 'schema' in raw && raw.schema === 3 && !('cases' in raw)
+        ? upgrade(raw)
+        : raw,
+    )
     if (body.test !== id || body.number !== n)
       throw new HttpError(400, 'The version does not match its URL')
     const definition = parseDefinition(body)
+    try {
+      validateCases(definition)
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message)
+    }
     const project = req.project.id
     const result = await db.transaction(async (tx) => {
       // Upserting the test row first also locks it, serialising uploads of the same test.

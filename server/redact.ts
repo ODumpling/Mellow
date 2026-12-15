@@ -10,6 +10,7 @@
 //   and cookie values, `key=value` pairs with sensitive names, and every known secret value.
 // - Known secret values: resolved cloud secrets and values typed into sensitive fields.
 
+import type { CaseInfo } from '../src/caseTypes.ts'
 import { hasLiteral } from '../src/definition.ts'
 
 export const redacted = '[redacted]'
@@ -99,6 +100,32 @@ export function excerpt(
 }
 
 type SavedStep = { id?: string; action: string; target: string | { value: string }; value: string }
+
+/** A numeric or date input may itself be a sensitive Fill. Apply the same
+ * disclosure rule to case metadata as to the corresponding step snapshot. */
+export function redactCaseInfo(
+  info: CaseInfo | undefined,
+  steps: SavedStep[],
+  secrets: Iterable<string>,
+  shown: ReadonlySet<string> = new Set(),
+) {
+  if (!info) return undefined
+  const known = [...secrets]
+  const withheld = new Set(
+    steps
+      .filter((s) => s.action === 'Fill' && hasLiteral(s.value) && !(s.id && shown.has(s.id)))
+      .map((s) => s.value),
+  )
+  return {
+    ...info,
+    inputs: Object.fromEntries(
+      Object.entries(info.inputs).map(([key, value]) => [
+        key,
+        withheld.has(value) ? redacted : redactText(value, known),
+      ]),
+    ),
+  }
+}
 
 /**
  * A test definition as saved with a run (its snapshot): known secrets scrubbed from every step's

@@ -9,7 +9,15 @@ import {
   type RunScope,
   type RunState,
 } from '../src/cloud.ts'
-import { describeTarget, type Step } from '../src/definition.ts'
+import { redactTest } from '../server/redact.ts'
+import { expandCases } from '../src/cases.ts'
+import {
+  describeTarget,
+  parseDefinition,
+  variablesIn,
+  type Definition,
+  type Step,
+} from '../src/definition.ts'
 import type { Queryable } from './db.ts'
 import { effectiveHosts, loadRevision, resolveDestination } from './environments.ts'
 import { HttpError, notFound } from './errors.ts'
@@ -28,10 +36,11 @@ import { annotateReruns, currentRunner, diffInputs, sourceInputs } from './rerun
 /** A scope request, already validated (see routes/runs.ts). */
 export type ScopeInput = {
   testId?: string
+  caseIds?: string[]
   version?: number
   suiteId?: string
   failures?: { runId: string; itemIds?: string[] }
-  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest' }
+  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest'; today?: boolean }
   environment?: { id: string; revision?: number }
   target?: RunTarget
   concurrency?: number
@@ -140,6 +149,7 @@ export async function resolveScope(
     items = failed.map((i) => ({
       test: i.testId,
       version: i.version,
+      caseInfo: i.caseInfo,
       sourceItem: i.id,
       sourceAttempt: i.attempts.at(-1)?.id ?? null,
       runner: i.attempts.at(-1)?.runnerVersion ?? null,
@@ -173,6 +183,7 @@ export async function resolveScope(
       return {
         test: i.testId,
         version: useLatest ? l : i.version,
+        caseInfo: i.caseInfo,
         sourceItem: i.id,
         sourceAttempt: i.attempts.at(-1)?.id ?? null,
         runner: i.attempts.at(-1)?.runnerVersion ?? null,
@@ -192,6 +203,7 @@ export async function resolveScope(
     if (!other) destination = await sameDestination(db, project, source)
   } else throw new HttpError(400, 'Choose a test, a suite or failed tests of a run')
 
+  let secretNames: string[] = []
   let target = destination.target
   let environmentRevision: number | null = null
   let workerPool: string | null = null
@@ -206,8 +218,10 @@ export async function resolveScope(
     )
     environmentRevision = snapshot.revision
     workerPool = snapshot.workerPool
+    secretNames = Object.keys(snapshot.secretRefs)
     target = {
       baseUrl: snapshot.baseUrl,
+      ...(snapshot.timeZone && { timeZone: snapshot.timeZone }),
       variables: snapshot.variables,
       allowedHosts: snapshot.allowedHosts,
     }
@@ -218,13 +232,108 @@ export async function resolveScope(
   target = { ...target, allowedHosts: effectiveHosts(target.baseUrl, target.allowedHosts ?? []) }
   return {
     scope,
-    items,
+    items: await expandItems(db, project, items, body, target, secretNames),
     sourceRun,
     target,
     environmentId: destination.environment?.id ?? null,
     environmentRevision,
     workerPool,
   }
+}
+
+/** Compile each version once per run. Original retries reuse frozen unresolved steps,
+ * so edits, time passing and even changes to the compiler cannot change them. */
+async function expandItems(
+  db: Queryable,
+  project: string,
+  items: ResolvedItem[],
+  body: ScopeInput,
+  target: RunTarget,
+  secretNames: string[],
+) {
+  const at = Date.now()
+  const timeZone = target.timeZone ?? 'UTC'
+  const original =
+    body.failures || (body.rerun && body.rerun.version !== 'latest' && !body.rerun.today)
+  const available = new Set([...Object.keys(target.variables ?? {}), ...secretNames])
+  const missing = new Set<string>()
+  let result: ResolvedItem[]
+
+  if (original) {
+    const sources = items.flatMap((i) => (i.caseInfo && i.sourceItem ? [i.sourceItem] : []))
+    const rows = sources.length
+      ? await db.query<{ id: string; compiled: Definition }>(
+          'SELECT id::text, compiled FROM run_items WHERE project_id=$1 AND id=ANY($2::uuid[])',
+          [project, sources],
+        )
+      : []
+    const frozen = new Map(rows.map((r) => [r.id, r.compiled]))
+    result = items.map((item) => {
+      if (!item.caseInfo) return item
+      const compiled = frozen.get(item.sourceItem!)
+      if (!compiled) throw new HttpError(400, 'Original case snapshot is unavailable')
+      return { ...item, compiled }
+    })
+  } else {
+    const versions = await db.query<{ test: string; version: number; definition: Definition }>(
+      `SELECT test_id AS test, number AS version, definition FROM versions
+       WHERE project_id=$1 AND (test_id, number) IN (SELECT * FROM unnest($2::text[], $3::int[]))`,
+      [project, items.map((i) => i.test), items.map((i) => i.version)],
+    )
+    const key = (v: { test: string; version: number }) => v.test + ':' + v.version
+    const definitions = new Map(versions.map((v) => [key(v), parseDefinition(v.definition)]))
+    const selections = new Map<string, Set<string>>()
+    for (const item of items) {
+      const prior = item.caseInfo
+      if (!prior) continue
+      const table = definitions.get(key(item))?.cases
+      if (!table?.dataset.rows.some((row) => row.id === prior.id))
+        throw new HttpError(
+          400,
+          'Case ' + prior.label + ' no longer exists in ' + item.name + ' v' + item.version,
+        )
+      if (table.included && !table.included.includes(prior.id))
+        throw new HttpError(
+          400,
+          'Case ' + prior.label + ' is no longer included in ' + item.name + ' v' + item.version,
+        )
+      const ids = selections.get(key(item)) ?? new Set<string>()
+      ids.add(prior.id)
+      selections.set(key(item), ids)
+    }
+    const expanded = new Map<string, ReturnType<typeof expandCases<Definition>>>()
+    result = items.flatMap((item): ResolvedItem[] => {
+      const id = key(item)
+      const definition = definitions.get(id)
+      if (!definition) throw notFound('Published version')
+      const prior = item.caseInfo
+      if (!definition.cases && !body.caseIds) return [item]
+      let rows = expanded.get(id)
+      if (!rows) {
+        try {
+          rows = expandCases(definition, {
+            ids: prior ? [...selections.get(id)!] : body.caseIds,
+            at: prior && !body.rerun?.today ? prior.at : at,
+            timeZone: prior && !body.rerun?.today ? prior.timeZone : timeZone,
+          })
+        } catch (error) {
+          throw new HttpError(400, item.name + ': ' + (error as Error).message)
+        }
+        expanded.set(id, rows)
+      }
+      // Preserve source order and attempt links when the latest version reorders rows.
+      const chosen = prior ? rows.filter((row) => row.caseInfo?.id === prior.id) : rows
+      return chosen.map(({ test, caseInfo }) => ({ ...item, compiled: test, caseInfo }))
+    })
+  }
+  for (const { compiled } of result) {
+    if (!compiled) continue
+    const names = variablesIn(...compiled.steps.filter((s) => !s.disabled).map((s) => s.value))
+    for (const name of names) if (!available.has(name)) missing.add(name)
+  }
+  if (missing.size)
+    throw new HttpError(400, 'Missing environment references: ' + [...missing].join(', '))
+  return result
 }
 
 /** The earlier run's destination: its environment revision, or its stored target. */
@@ -281,6 +390,7 @@ export async function previewRun(
     scope: r.scope,
     items: r.items.map((i) => ({
       testId: i.test,
+      ...(i.caseInfo && { caseInfo: i.caseInfo }),
       name: i.name,
       version: i.version,
       latest: i.latest,
@@ -294,6 +404,7 @@ export async function previewRun(
     workerPool: r.workerPool,
     target: {
       baseUrl: r.target.baseUrl,
+      ...(r.target.timeZone && { timeZone: r.target.timeZone }),
       allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
       variables: Object.keys(r.target.variables ?? {}).sort(),
     },
@@ -323,6 +434,7 @@ async function previewChanges(
     const from = i.sourceAttempt && sources.get(i.sourceAttempt)
     if (!from) continue
     const changes = diffInputs(from, {
+      caseInfo: i.caseInfo,
       version: i.version,
       runner,
       environment: environment
@@ -384,7 +496,7 @@ export async function loadRun(
   const items = await db.query<ItemRow>(
     `SELECT i.id::text, i.position, i.test_id AS "testId", coalesce(t.name, i.test_id) AS name,
  i.version, i.source_item_id::text AS "sourceItemId",
- i.source_attempt_id::text AS "sourceAttemptId", i.requested_runner AS "requestedRunner", v.definition
+ i.source_attempt_id::text AS "sourceAttemptId", i.requested_runner AS "requestedRunner", i.case_info AS "caseInfo", coalesce(i.compiled,v.definition) AS definition
  FROM run_items i LEFT JOIN tests t ON t.project_id = i.project_id AND t.id = i.test_id
  LEFT JOIN versions v ON v.project_id = i.project_id AND v.test_id = i.test_id
  AND v.number = i.version
@@ -409,15 +521,17 @@ export async function loadRun(
     [project, id],
   )
   const aheadOf = new Map(ahead.map((a) => [a.attempt, a.ahead]))
-  const shaped: CloudRunItem[] = items.map(({ definition, ...i }) => {
+  const shaped: CloudRunItem[] = items.map(({ definition, caseInfo, ...i }) => {
+    const steps = definition?.steps ?? []
     const own = attempts.filter((a) => a.itemId === i.id)
     const last = own.at(-1)
     const status: RunState = last?.state ?? 'queued'
     return {
       ...i,
+      ...(caseInfo && { caseInfo }),
       status,
       ...(last && aheadOf.has(last.id) ? { queueAhead: aheadOf.get(last.id) } : {}),
-      steps: (definition?.steps ?? []).map((s) => ({
+      steps: (caseInfo ? redactTest({ steps }, []).steps : steps).map((s) => ({
         id: s.id,
         action: s.action,
         target: describeTarget(s.target),
@@ -432,6 +546,7 @@ export async function loadRun(
     // Variable values never leave the service; their names show what the run resolves.
     target: {
       baseUrl: target.baseUrl,
+      ...(target.timeZone && { timeZone: target.timeZone }),
       ...(target.allowedHosts ? { allowedHosts: target.allowedHosts } : {}),
       variables: Object.keys(target.variables ?? {}),
     },
@@ -458,7 +573,7 @@ export async function listRuns(db: Queryable, project: string, limit = 25) {
   )
   if (!runs.length) return []
   const items = await db.query<{ runId: string; name: string; status: RunState | null }>(
-    `SELECT i.run_id::text AS "runId", coalesce(t.name, i.test_id) AS name,
+    `SELECT i.run_id::text AS "runId", coalesce(t.name, i.test_id) || coalesce(' / ' || (i.case_info->>'label'),'') AS name,
  (SELECT state FROM attempts a WHERE a.item_id = i.id ORDER BY number DESC LIMIT 1) AS status
  FROM run_items i LEFT JOIN tests t ON t.project_id = i.project_id AND t.id = i.test_id
  WHERE i.project_id = $1 AND i.run_id = ANY($2::uuid[]) ORDER BY i.position`,

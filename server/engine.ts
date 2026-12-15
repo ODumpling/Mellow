@@ -32,7 +32,14 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
-import { excerpt, minSecretLength, redactText, redactUrl, snapshot } from './redact.ts'
+import {
+  redactCaseInfo,
+  excerpt,
+  minSecretLength,
+  redactText,
+  redactUrl,
+  snapshot,
+} from './redact.ts'
 import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
@@ -401,6 +408,11 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
   const seen = new Set<string>()
   // Everything recorded below is redacted as it is recorded (server/redact.ts).
   const secrets = new Set(ctrl.secrets?.filter(Boolean))
+  const caseInfo = r.caseInfo
+  if (caseInfo && ctrl.variables)
+    for (const name of variablesIn(...r.test.steps.filter((s) => !s.disabled).map((s) => s.value)))
+      if (Object.hasOwn(ctrl.variables, name) && ctrl.variables[name])
+        secrets.add(ctrl.variables[name])
   const clean = (text: string) => redactText(text, secrets)
   // Steps execute from `test`; the run saves only a redacted snapshot of it, rescrubbed on every
   // save as secrets become known, with the IDs of the steps redaction changed. Literal Fill values
@@ -409,6 +421,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
   const shown = new Set<string>()
   const save = () => {
     const saved = snapshot(test, secrets, shown)
+    if (caseInfo) r.caseInfo = redactCaseInfo(caseInfo, test.steps, secrets, shown)
     r.test = saved.test
     r.redactedSteps = saved.redactedSteps
     persist()
@@ -431,6 +444,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       // Requests a service worker serves bypass routing, so shared (cloud) workers block them to
       // keep the host allow list complete.
       ...(ctrl.shared ? { serviceWorkers: 'block' as const } : {}),
+      timezoneId: caseInfo?.timeZone ?? r.env.timeZone,
       ...ctrl.contextOptions,
     }))
     await ctrl.prepare?.(context)
@@ -630,10 +644,11 @@ export async function record(
   done: () => void,
   headless = false,
   ctrl: Recorder = {},
+  timezoneId?: string,
 ) {
   const browser = await launchBrowser({ headless })
   try {
-    const p = await browser.newPage()
+    const p = await browser.newPage({ timezoneId })
     // Navigating while paused leaves the page somewhere the recorded steps never went:
     // the first step after resuming opens that page so the test replays from there.
     let moved = false
@@ -700,8 +715,9 @@ async function replay(
   index: number,
   what: string,
   vars?: Record<string, string>,
+  timezoneId?: string,
 ) {
-  const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+  const p = await browser.newPage({ timezoneId, viewport: { width: 1100, height: 680 } })
   p.setDefaultTimeout(timeouts.step)
   if (steps[0]?.action !== 'Open')
     await p.goto(address(base, '.'), {
@@ -735,13 +751,14 @@ export async function openPicker(
   done: () => void,
   headless = false,
   vars?: Record<string, string>,
+  timezoneId?: string,
 ) {
   const s = steps[index]
   if (index !== steps.length && (!s || isPageStep(s)))
     throw Error('Choose a step that targets an element')
   const browser = await launchBrowser({ headless })
   try {
-    const p = await replay(browser, base, steps, index, 'the picker opened', vars)
+    const p = await replay(browser, base, steps, index, 'the picker opened', vars, timezoneId)
     let latest = 0
     await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown, sample: unknown) => {
       if (frame !== p.mainFrame() || !Array.isArray(raw)) return
@@ -792,11 +809,12 @@ export async function openInspector(
   done: () => void,
   headless = false,
   vars?: Record<string, string>,
+  timezoneId?: string,
 ) {
   if (!steps[index]) throw Error('Choose a step')
   const browser = await launchBrowser({ headless })
   try {
-    const p = await replay(browser, base, steps, index, 'the browser opened', vars)
+    const p = await replay(browser, base, steps, index, 'the browser opened', vars, timezoneId)
     await pageScripts(p, ['highlight.js'])
     await p.evaluate(() =>
       (

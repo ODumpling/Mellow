@@ -16,6 +16,7 @@ export type EnvironmentSnapshot = {
   revision: number
   name: string
   baseUrl: string
+  timeZone?: string
   /** Effective allow list: the base URL's host first, then the configured hosts. */
   allowedHosts: string[]
   variables: Record<string, string>
@@ -31,6 +32,7 @@ type Row = {
   current: number
   name: string
   base_url: string
+  time_zone: string | null
   allowed_hosts: string[]
   variables: Record<string, string>
   secret_refs: Record<string, string>
@@ -39,7 +41,7 @@ type Row = {
   created: number
 }
 
-const select = `SELECT e.id::text, r.number AS revision, e.revision AS current, r.name, r.base_url,
+const select = `SELECT e.id::text, r.number AS revision, e.revision AS current, r.name, r.base_url, r.time_zone,
  r.allowed_hosts, r.variables, r.secret_refs, r.test_data, r.worker_pool,
  round(extract(epoch FROM r.created_at) * 1000)::float8 AS created
  FROM environments e JOIN environment_revisions r ON r.environment_id = e.id`
@@ -52,6 +54,7 @@ export const effectiveHosts = (baseUrl: string, allowed: string[]) => [
 const toRevision = (r: Row): EnvironmentRevision => ({
   name: r.name,
   baseUrl: r.base_url,
+  ...(r.time_zone && { timeZone: r.time_zone }),
   allowedHosts: r.allowed_hosts,
   variables: r.variables,
   secrets: r.secret_refs,
@@ -110,6 +113,7 @@ export async function loadRevision(
     revision: r.revision,
     name: r.name,
     baseUrl: r.base_url,
+    ...(r.time_zone && { timeZone: r.time_zone }),
     allowedHosts: effectiveHosts(r.base_url, r.allowed_hosts),
     variables: r.variables,
     secretRefs: r.secret_refs,
@@ -132,6 +136,7 @@ export async function resolveDestination(
     revision: row.revision,
     current: row.revision === row.current,
     baseUrl: row.base_url,
+    ...(row.time_zone && { timeZone: row.time_zone }),
     allowedHosts: effectiveHosts(row.base_url, row.allowed_hosts),
     variables: Object.keys(row.variables).sort(),
     secrets: Object.entries(row.secret_refs)
@@ -152,9 +157,9 @@ export async function insertRevision(
 ) {
   await db.query(
     `INSERT INTO environment_revisions (environment_id, project_id, number, name, base_url,
- allowed_hosts, variables, secret_refs, test_data, worker_pool)
+ allowed_hosts, variables, secret_refs, test_data, worker_pool, time_zone)
  VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8::text::jsonb, $9::text::jsonb,
- $10)`,
+ $10, $11)`,
     [
       id,
       project,
@@ -166,6 +171,7 @@ export async function insertRevision(
       JSON.stringify(e.secrets),
       e.testData === null ? null : JSON.stringify(e.testData),
       e.workerPool,
+      e.timeZone ?? null,
     ],
   )
 }
