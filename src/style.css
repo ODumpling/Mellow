@@ -1452,3 +1452,10 @@ kbd {
 .report-cloud .filters {
   margin: 16px 22px 0;
 }
+.mismatch {
+  color: #8a5200;
+  font-weight: 560;
+}
+.mismatch.major {
+  color: #c93841;
+}

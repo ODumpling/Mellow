@@ -45,6 +45,7 @@ import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
+import { browserInfo, configureBrowsers, installManaged, type BrowserSetup } from './browser.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
@@ -52,13 +53,15 @@ const builtIn = ['demo', 'fixed', 'changed']
 /**
  * `headless` runs the repair picker and the Show in browser inspector without a window (tests).
  * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
- * plain file in the workspace is used and labelled as such.
+ * plain file in the workspace is used and labelled as such. `browser` replaces where the browser
+ * is looked for (tests); by default an installed Chrome or Chromium, else Playwright's Chromium.
  */
 export async function start(
   port = 4173,
   root = resolve('.mellow'),
-  options: { headless?: boolean; credentials?: CredentialStore } = {},
+  options: { headless?: boolean; credentials?: CredentialStore; browser?: BrowserSetup } = {},
 ) {
+  if (options.browser) configureBrowsers(options.browser)
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
@@ -258,6 +261,12 @@ export async function start(
       .all(test, env)
       .map((row) => JSON.parse(String(row.data)))
   }
+  // The local browser and its version; the download is offered when none is found.
+  app.get('/api/browser', async () => browserInfo())
+  app.post('/api/browser/install', async () => {
+    void installManaged()
+    return browserInfo()
+  })
   // Run to here warning: steps up to the chosen one that may change data.
   app.post('/api/risks', async (req) => {
     const body = runTarget.extend({ through: z.string() }).parse(req.body)

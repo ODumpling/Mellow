@@ -1,5 +1,4 @@
 import {
-  chromium,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
@@ -10,6 +9,7 @@ import {
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { describeBrowser, launchBrowser } from './browser.ts'
 import {
   address,
   type Candidate,
@@ -346,7 +346,9 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     // The runner consumes the same validated definition the editor saves.
     const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
     const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
-    const browser = ctrl.shared ?? (ctrl.browser = await chromium.launch())
+    const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser())
+    const { name, version } = describeBrowser(browser)
+    r.browser = { name, version }
     if (ctrl.cancel) return
     const context = (ctrl.context = await browser.newContext({
       viewport: { width: 1100, height: 680 },
@@ -530,7 +532,7 @@ export async function record(
   headless = false,
   ctrl: Recorder = {},
 ) {
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await browser.newPage()
     // Navigating while paused leaves the page somewhere the recorded steps never went:
@@ -638,7 +640,7 @@ export async function openPicker(
   const s = steps[index]
   if (index !== steps.length && (!s || isPageStep(s)))
     throw Error('Choose a step that targets an element')
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await replay(browser, base, steps, index, 'the picker opened', vars)
     let latest = 0
@@ -693,7 +695,7 @@ export async function openInspector(
   vars?: Record<string, string>,
 ) {
   if (!steps[index]) throw Error('Choose a step')
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await replay(browser, base, steps, index, 'the browser opened', vars)
     await pageScripts(p, ['highlight.js'])

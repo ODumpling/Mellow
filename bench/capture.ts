@@ -8,6 +8,7 @@ import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
+import { configureBrowsers } from '../server/browser.ts'
 import { execute } from '../server/engine.ts'
 import { journey, reference } from '../server/reference.ts'
 import type { Run } from '../src/model.ts'
@@ -170,6 +171,8 @@ export async function bench({
   const app = Fastify()
   await app.register(reference)
   const origin = await app.listen({ port: 0, host: '127.0.0.1' })
+  // Measure Playwright's Chromium, as recorded results do, never an installed Chrome.
+  configureBrowsers({ override: 'managed' })
   const probe = await chromium.launch()
   const machine = {
     cpu: cpus()[0]?.model ?? 'unknown',

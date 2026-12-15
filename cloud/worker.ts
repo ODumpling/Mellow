@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext } from 'playwright'
+import type { Browser, BrowserContext } from 'playwright'
 import {
   mkdirSync,
   readdirSync,
@@ -11,6 +11,7 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Run } from '../src/model.ts'
+import { launchBrowser } from '../server/browser.ts'
 import { execute, type Control } from '../server/engine.ts'
 import { redactText } from '../server/redact.ts'
 import { attemptEvidence, type Outcome } from './bundle.ts'
@@ -397,9 +398,11 @@ export function startWorker(options: WorkerOptions) {
         if (await backend.reap()) await sweepNow()
         if (!browser?.isConnected())
           // WebRTC UDP would bypass the per-attempt egress proxy.
-          browser = await chromium.launch({
-            args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
-          })
+          // The managed Chromium unless MELLOW_BROWSER names another, never a host's own Chrome.
+          browser = await launchBrowser(
+            { args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] },
+            { installed: false },
+          )
         const claimedAt = Date.now()
         const job = await backend.claim({
           worker: name,
