@@ -55,7 +55,11 @@ export function setDisabled(s: Step, disabled: boolean): Step {
 
 /** The part of a draft that undo restores. Service fields (ID, revision) always stay current. */
 export type Content = Pick<Test, 'name' | 'steps' | 'cases'>
-export const content = (t: Content): Content => ({ name: t.name, steps: t.steps, ...(t.cases && {cases:t.cases}) })
+export const content = (t: Content): Content => ({
+  name: t.name,
+  steps: t.steps,
+  ...(t.cases && { cases: t.cases }),
+})
 
 /**
  * Undo history for the editor. `past` ends with the most recent snapshot. Changes with the same
@@ -90,4 +94,23 @@ export function redo(h: History, current: Content) {
     restore,
     history: { past: [...h.past, current], future: h.future.slice(0, -1) } as History,
   }
+}
+
+/**
+ * Where recorded steps go: after the step they were recorded from, before the step whose replay
+ * failed (recording from there), or at the end when neither is set.
+ */
+export type RecordPlace = { after?: string; before?: string }
+/** A replay before recording that stopped at a failing step. The recorder window stays open. */
+export type ReplayFailure = { step: string; index: number; error: string }
+
+/**
+ * The steps with `recorded` inserted at `place`. Existing steps keep their IDs and order. A place
+ * whose step is no longer in the test appends.
+ */
+export function insertRecorded(steps: Step[], recorded: Step[], place: RecordPlace = {}): Step[] {
+  const before = place.before ? steps.findIndex((s) => s.id === place.before) : -1
+  const after = place.after ? steps.findIndex((s) => s.id === place.after) : -1
+  const at = before >= 0 ? before : after >= 0 ? after + 1 : steps.length
+  return [...steps.slice(0, at), ...recorded, ...steps.slice(at)]
 }
