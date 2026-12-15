@@ -91,3 +91,46 @@ export function excerpt(
   const text = redactText(body.slice(0, limit * 2 + 200), secrets)
   return text.length > limit ? text.slice(0, limit) + '…' : text
 }
+
+type SavedStep = { id?: string; action: string; target: string | { value: string }; value: string }
+
+/**
+ * A test definition as saved with a run (its snapshot): known secrets scrubbed from every step's
+ * target and value, URL queries removed from page and request targets, and values redacted as
+ * free text. The runner executes the original; only this copy is persisted or bundled.
+ */
+export function redactTest<T extends { steps: SavedStep[] }>(
+  test: T,
+  secrets: Iterable<string>,
+): T {
+  const known = [...secrets]
+  const path = (t: string) => {
+    const text = redactText(t, known)
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : text.replace(/[?#].*$/s, '?' + redacted)
+  }
+  if (!Array.isArray(test.steps)) return test
+  return {
+    ...test,
+    steps: test.steps.map((s) => ({
+      ...s,
+      target:
+        typeof s.target === 'string'
+          ? path(s.target)
+          : { ...s.target, value: scrub(s.target.value, known) },
+      // Counts and statuses are numbers, never secrets, and must stay valid.
+      value: ['Check count', 'Check request'].includes(s.action)
+        ? s.value
+        : redactText(s.value, known),
+    })),
+  }
+}
+
+/**
+ * The steps a rerun executes: the parent's snapshot, with every step that redaction changed taken
+ * whole from `source` (the published version it ran, or the current draft) by step ID.
+ */
+export function restoreSteps<S extends SavedStep>(snapshot: S[], source: readonly S[]): S[] {
+  return snapshot.map((s) =>
+    JSON.stringify(s).includes(redacted) ? (source.find((o) => o.id === s.id) ?? s) : s,
+  )
+}

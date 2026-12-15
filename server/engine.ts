@@ -32,7 +32,7 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
-import { excerpt, minSecretLength, redactText, redactUrl } from './redact.ts'
+import { excerpt, minSecretLength, redactTest, redactText, redactUrl } from './redact.ts'
 import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
@@ -114,7 +114,8 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
  * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
  * `vars`. Check request steps read the requests captured so far in `requests`. A value typed into
- * a sensitive field is added to `secrets`, so evidence recorded from then on redacts it.
+ * a sensitive field (a literal Fill value, or one with variables) is added to `secrets`, so
+ * evidence recorded from then on redacts it.
  */
 export async function perform(
   p: Page,
@@ -186,7 +187,12 @@ export async function perform(
       })
     throw e
   }
-  if (secrets && ['Fill', 'Select', 'Press'].includes(s.action) && variablesIn(s.value).length)
+  // Typed literals count too; literal options and keys (e.g. Enter) are not secrets.
+  const typed =
+    s.action === 'Fill'
+      ? !!s.value
+      : ['Select', 'Press'].includes(s.action) && variablesIn(s.value).length > 0
+  if (secrets && typed)
     if (await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true)) {
       secrets.add(value())
       for (const name of variablesIn(s.value)) if (vars?.[name]) secrets.add(vars[name])
@@ -339,7 +345,7 @@ async function masks(p: Page, secrets: Set<string>) {
   }
   return list
 }
-export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
+export async function execute(r: Run, ctrl: Control, dir: string, persist: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
   let i = -1,
     bytes = 0,
@@ -360,14 +366,21 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
   // Everything recorded below is redacted as it is recorded (server/redact.ts).
   const secrets = new Set(ctrl.secrets?.filter(Boolean))
   const clean = (text: string) => redactText(text, secrets)
+  // Steps execute from `test`; the run saves only a redacted snapshot of it, rescrubbed on every
+  // save as secrets become known.
+  let test = r.test
+  const save = () => {
+    r.test = redactTest(test, secrets)
+    persist()
+  }
   const excerpts: Promise<void>[] = []
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
   try {
+    // The runner consumes the same validated definition the editor saves.
+    const { steps } = (test = { ...test, ...parseDefinition(test) })
     r.status = 'Running'
     save()
-    // The runner consumes the same validated definition the editor saves.
-    const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
     const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
     const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser({ args: runArgs }))
     const { name, version } = describeBrowser(browser)
