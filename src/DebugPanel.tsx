@@ -1,12 +1,12 @@
 import { Check, TriangleAlert, X } from 'lucide-react'
-import type { Step } from './definition'
+import { describeTarget, type Step } from './definition'
 import type { Risk } from './debugger'
 import type { ReportIndex } from './report'
 
 /** A pending Run to here that needs the tester to confirm steps that may change data. */
 export type Confirmation = { steps: Step[]; through: number; risks: Risk[]; run: () => void }
 
-const describe = (s: Step) => s.action + ' ' + s.target
+const describe = (s: Step) => s.action + ' ' + describeTarget(s.target)
 
 /** Warning shown before Run to here executes steps that may change application data. */
 export function RunToHereDialog({ ask, cancel }: { ask: Confirmation; cancel: () => void }) {

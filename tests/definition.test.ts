@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   SCHEMA_VERSION,
   createStep,
+  describeTarget,
+  legacyTarget,
   loadTest,
   literal,
   parseDefinition,
@@ -37,13 +39,55 @@ test('unversioned definitions upgrade with deterministic step IDs and no data lo
   assert.deepEqual(t, {
     ...legacy,
     schema: SCHEMA_VERSION,
-    steps: legacy.steps.map((s, i) => ({ id: 'step-' + (i + 1), ...s })),
+    steps: [
+      { id: 'step-1', action: 'Open', target: '.', value: '' },
+      {
+        id: 'step-2',
+        action: 'Fill',
+        target: { by: 'any', value: 'Search products' },
+        value: 'Notebook',
+      },
+      { id: 'step-3', action: 'Check text', target: { by: 'css', value: '#count' }, value: '1' },
+    ],
   })
   // Same input, same IDs: run snapshots and their test upgrade consistently.
   assert.deepEqual(loadTest(legacy), t)
   // Upgrading never mutates its input, and current data passes through unchanged.
   assert.equal('schema' in legacy, false)
   assert.deepEqual(upgrade(t), t)
+})
+
+test('schema 1 string targets become structured targets with the same meaning', () => {
+  const v1 = (action: string, target: string) => ({
+    schema: 1,
+    name: 'x',
+    steps: [{ id: 'a', action, target, value: '' }],
+  })
+  const target = (action: string, raw: string) =>
+    (upgrade(v1(action, raw)).steps as Step[])[0].target
+  // Page targets stay paths; selectors keep their selector; other text keeps the any-of lookup.
+  assert.equal(target('Open', '#/route'), '#/route')
+  assert.equal(target('Check URL', 'basket'), 'basket')
+  assert.deepEqual(target('Click', 'css=main > button'), { by: 'css', value: 'main > button' })
+  for (const selector of ['#count', '.card', '[name=q]', '//main/button'])
+    assert.deepEqual(target('Click', selector), { by: 'css', value: selector })
+  assert.deepEqual(target('Click', ' Add to basket '), { by: 'any', value: 'Add to basket' })
+  assert.deepEqual(legacyTarget('Search products'), { by: 'any', value: 'Search products' })
+  // Current definitions pass through unchanged.
+  const current = parseDefinition(v1('Click', 'Search'))
+  assert.equal(current.schema, SCHEMA_VERSION)
+  assert.deepEqual(upgrade(current), current)
+  assert.deepEqual(
+    [
+      { by: 'role', role: 'button', value: 'Add' },
+      { by: 'testid', value: 'add' },
+      { by: 'label', value: 'Search' },
+      { by: 'text', value: 'Linen' },
+      { by: 'css', value: '#count' },
+      { by: 'any', value: 'Add' },
+    ].map((t) => describeTarget(t as never)),
+    ['button “Add”', 'test ID “add”', 'field “Search”', 'text “Linen”', '#count', 'Add'],
+  )
 })
 
 test('upgrade keeps existing unique IDs and fills the rest', () => {
@@ -70,7 +114,21 @@ test('validation rejects invalid definitions with a readable message', () => {
   const bad = (raw: unknown, message: RegExp) => assert.throws(() => parseDefinition(raw), message)
   bad({ ...ok, name: ' ' }, /Name your test/)
   bad({ ...ok, steps: [] }, /at least one step/)
-  bad({ ...ok, steps: [steps[0], { ...steps[1], target: '  ' }] }, /^Error: Step 2: Enter a target/)
+  bad(
+    { ...ok, steps: [steps[0], { ...steps[1], target: { by: 'text', value: '  ' } }] },
+    /^Error: Step 2: Enter a target/,
+  )
+  bad(
+    { ...ok, steps: [steps[0], { ...steps[1], target: { by: 'role', value: 'Go' } }] },
+    /Choose a role/,
+  )
+  bad(
+    { ...ok, steps: [steps[0], { ...steps[1], target: { by: 'xpath', value: '//a' } }] },
+    /Step 2/,
+  )
+  // Element steps need a structured target at the current version; page steps need a path.
+  bad({ ...ok, steps: [steps[0], { ...steps[1], target: 'Search' }] }, /Step 2/)
+  bad({ ...ok, steps: [{ ...steps[0], target: { by: 'css', value: 'a' } }] }, /Step 1/)
   bad({ ...ok, steps: [steps[0], { ...steps[1], action: 'Hover' }] }, /Step 2/)
   bad({ ...ok, steps: [steps[0], { ...steps[1], id: steps[0].id }] }, /Step 2: Step IDs must be/)
   bad({ ...ok, steps: [{ ...steps[0], id: undefined }] }, /Step 1/)
@@ -82,13 +140,16 @@ test('validation rejects invalid definitions with a readable message', () => {
 test('step IDs survive edits and reorders', () => {
   const steps = [
     createStep({ action: 'Open', target: '.', value: '' }),
-    createStep({ action: 'Click', target: 'Add', value: '' }),
+    createStep({ action: 'Click', target: { by: 'text', value: 'Add' }, value: '' }),
   ]
   assert.notEqual(steps[0].id, steps[1].id)
   const edited = parseDefinition({
-    schema: 1,
+    schema: SCHEMA_VERSION,
     name: 'Edited',
-    steps: [{ ...steps[1], target: 'Add to basket' }, steps[0]],
+    steps: [
+      { ...steps[1], target: { by: 'role', role: 'button', value: 'Add to basket' } },
+      steps[0],
+    ],
   })
   assert.deepEqual(
     edited.steps.map((s) => s.id),
@@ -155,7 +216,7 @@ test('values reference variables; schema 1 text that looks like one stays litera
     ],
   }
   const d = parseDefinition(v1)
-  assert.equal(d.schema, 2)
+  assert.equal(d.schema, SCHEMA_VERSION)
   assert.equal(d.steps[1].action, 'Select')
   assert.deepEqual(variablesIn(d.steps[0].value), [])
   assert.equal(resolve(d.steps[0].value), v1.steps[0].value)
@@ -167,6 +228,45 @@ test('values reference variables; schema 1 text that looks like one stays litera
   assert.equal(resolve(value, { user: 'Ada', pass: '$1' }), 'Hi Ada, $1 {{user}}')
   assert.throws(() => resolve(value, { user: 'Ada' }), /Variable “pass” is not set/)
   assert.equal(parseDefinition({ ...d, steps: [{ ...d.steps[0], value }] }).steps[0].value, value)
+})
+
+test('schema chain: v1 escapes values then structures targets; both earlier schema 2 forms upgrade', () => {
+  const expected = [
+    { id: 'a', action: 'Fill', target: { by: 'css', value: '#q' }, value: 'Hi \\{{name}}' },
+    { id: 'b', action: 'Click', target: { by: 'any', value: 'Add to basket' }, value: '' },
+    { id: 'c', action: 'Check URL', target: 'basket', value: '' },
+  ]
+  const v1 = {
+    schema: 1,
+    name: 'Chain',
+    steps: [
+      { id: 'a', action: 'Fill', target: '#q', value: 'Hi {{name}}' },
+      { id: 'b', action: 'Click', target: 'Add to basket', value: '' },
+      { id: 'c', action: 'Check URL', target: 'basket', value: '' },
+    ],
+  }
+  const v3 = parseDefinition(v1)
+  assert.equal(v3.schema, 3)
+  assert.deepEqual(v3.steps, expected)
+  // The text typed in schema 1 is still what runs: no variable is referenced.
+  assert.equal(resolve(v3.steps[0].value), 'Hi {{name}}')
+  // Schema 2 with variable references and string targets (recorder build): values are kept.
+  const recorder = {
+    ...v1,
+    schema: 2,
+    steps: [{ ...v1.steps[0], value: 'Hi \\{{name}}' }, v1.steps[1], v1.steps[2]],
+  }
+  assert.deepEqual(parseDefinition(recorder).steps, expected)
+  // Schema 2 with structured targets but unescaped values (locator build): values get escaped.
+  const locator = {
+    ...v1,
+    schema: 2,
+    steps: expected.map((s, i) => ({ ...s, value: v1.steps[i].value })),
+  }
+  assert.deepEqual(parseDefinition(locator).steps, expected)
+  // Unversioned data that already uses structured targets is escaped once, not twice.
+  const { schema: _, ...unversioned } = locator
+  assert.deepEqual(parseDefinition(unversioned).steps, expected)
 })
 
 test('resumed recordings open pages relative to the environment', () => {

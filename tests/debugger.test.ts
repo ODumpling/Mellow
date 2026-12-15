@@ -8,9 +8,17 @@ import type { Run } from '../src/model.ts'
 
 const steps: Step[] = [
   createStep({ action: 'Open', target: '.', value: '' }),
-  createStep({ action: 'Check visible', target: 'Add to basket', value: '' }),
-  createStep({ action: 'Click', target: 'Add to basket', value: '' }),
-  createStep({ action: 'Check text', target: '#count', value: '1' }),
+  createStep({
+    action: 'Check visible',
+    target: { by: 'role', role: 'button', value: 'Add to basket' },
+    value: '',
+  }),
+  createStep({
+    action: 'Click',
+    target: { by: 'role', role: 'button', value: 'Add to basket' },
+    value: '',
+  }),
+  createStep({ action: 'Check text', target: { by: 'css', value: '#count' }, value: '1' }),
 ]
 const stored = { ...parseDefinition({ name: 'Basket', steps }), id: 't', version: 1, updated: 0 }
 
@@ -42,7 +50,7 @@ test('a step that sent a non-GET request in an earlier run may change data', () 
 
 test('every interaction action is flagged and unknown steps are refused', () => {
   for (const action of ['Click', 'Fill', 'Select', 'Press'] as const) {
-    const s = createStep({ action, target: 'x', value: 'y' })
+    const s = createStep({ action, target: { by: 'any', value: 'x' }, value: 'y' })
     assert.equal(risks([s], s.id).length, 1, action)
   }
   assert.throws(() => risks(steps, 'missing'), /not in this test/)

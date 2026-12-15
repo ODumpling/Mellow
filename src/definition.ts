@@ -6,14 +6,15 @@ import { z } from 'zod'
 // Evolving the format:
 // - Optional, additive fields (e.g. a step `disabled` flag or `timeout`) can be added to the step
 //   schema without a version bump: older definitions simply lack them.
-// - Changing the shape or meaning of existing fields (e.g. a structured target, variable references
-//   in values, checks with typed expectations) bumps SCHEMA_VERSION and adds a migration from the
-//   previous version to `migrations`. Stored tests and run snapshots upgrade on service start.
+// - Changing the shape or meaning of existing fields (e.g. checks with typed expectations) bumps
+//   SCHEMA_VERSION and adds a migration from the previous version to `migrations`. Stored tests
+//   and run snapshots upgrade on service start.
 //
 // Versions: 0 unversioned. 1 stable step IDs. 2 variable references (`{{name}}`) in step values.
+// 3 structured element targets instead of target strings.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -33,17 +34,60 @@ export const stepId = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,64}$/, 'Step IDs use 1-64 letters, digits, - or _')
 
-const stepFields = {
-  action: z.enum(actions),
-  /** Open/Check URL: path or URL. Others: exact text, label, button name, #id or css=… */
+/** Actions whose target is a path or URL. Every other action targets an element. */
+export const pageActions = ['Open', 'Check URL'] as const
+const elementActions = ['Click', 'Fill', 'Select', 'Press', 'Check text', 'Check visible'] as const
+export const isPageAction = (a: Action) => (pageActions as readonly Action[]).includes(a)
+
+/**
+ * How an element target is found, in the recorder's order of preference: accessible role and
+ * name, stable test ID (`data-testid`), field label, exact visible text, then CSS selector.
+ * `any` is the schema 1 behaviour for plain text: a field label, exact text or button name.
+ */
+export const locatorKinds = ['role', 'testid', 'label', 'text', 'css', 'any'] as const
+export type LocatorKind = (typeof locatorKinds)[number]
+export const target = z
+  .object({
+    by: z.enum(locatorKinds),
+    /** ARIA role such as button or textbox. Required with `by: 'role'`, absent otherwise. */
+    role: z
+      .string()
+      .regex(/^[a-z]{2,30}$/, 'Use an ARIA role such as button')
+      .optional(),
+    /** Accessible name, test ID, label, exact text, CSS selector or plain text, per `by`. */
+    value: z.string().trim().min(1, 'Enter a target for every step').max(2000),
+  })
+  .superRefine((t, ctx) => {
+    if ((t.by === 'role') !== (t.role !== undefined))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['role'],
+        message: t.by === 'role' ? 'Choose a role' : 'Only role targets have a role',
+      })
+  })
+export type Target = z.infer<typeof target>
+
+const value = z.string().max(4000)
+const pageStep = {
+  action: z.enum(pageActions),
+  /** Path or URL, resolved against the environment. */
   target: z.string().trim().min(1, 'Enter a target for every step').max(2000),
+  /** Unused. Empty. */
+  value,
+}
+const elementStep = {
+  action: z.enum(elementActions),
+  target,
   /** Fill text, Select option(s), Press key or expected text for Check text. Empty otherwise.
    * May contain variable references, see `resolve`. */
-  value: z.string().max(4000),
+  value,
 }
-export const step = z.object({ id: stepId, ...stepFields })
+export const step = z.discriminatedUnion('action', [
+  z.object({ id: stepId, ...pageStep }),
+  z.object({ id: stepId, ...elementStep }),
+])
 /** A step before it has an ID, as sent by the recorder. */
-export const stepDraft = z.object(stepFields)
+export const stepDraft = z.discriminatedUnion('action', [z.object(pageStep), z.object(elementStep)])
 
 export const definition = z.object({
   schema: z.literal(SCHEMA_VERSION),
@@ -78,6 +122,10 @@ export const storedTest = definition.extend({
 
 export type Step = z.infer<typeof step>
 export type StepDraft = z.infer<typeof stepDraft>
+/** Narrows a step to one whose target is a path or URL. */
+export const isPageStep = <T extends StepDraft>(
+  s: T,
+): s is Extract<T, { action: (typeof pageActions)[number] }> => isPageAction(s.action)
 export type Definition = z.infer<typeof definition>
 export type Test = z.infer<typeof storedTest>
 export type Library = z.infer<typeof library>
@@ -137,6 +185,35 @@ export function resolve(value: string, vars: Record<string, string> = {}) {
   })
 }
 
+/**
+ * Reads a schema 1 string target. `css=…`, `#id`, `.class`, `[attr]` and `//xpath` are selectors.
+ * Other text keeps its original meaning: a field label, exact visible text or button name.
+ */
+export function legacyTarget(text: string): Target {
+  const t = text.trim()
+  if (t.startsWith('css=')) return { by: 'css', value: t.slice(4) }
+  if (/^(#|\.|\[|\/\/)/.test(t)) return { by: 'css', value: t }
+  return { by: 'any', value: t }
+}
+
+/** Plain-language description of a target, e.g. button “Add to basket”. */
+export function describeTarget(t: Step['target']): string {
+  if (typeof t === 'string') return t
+  const quoted = '“' + t.value + '”'
+  switch (t.by) {
+    case 'role':
+      return t.role + ' ' + quoted
+    case 'testid':
+      return 'test ID ' + quoted
+    case 'label':
+      return 'field ' + quoted
+    case 'text':
+      return 'text ' + quoted
+    default:
+      return t.value
+  }
+}
+
 type Raw = Record<string, unknown>
 
 /** Keep existing unique string IDs; give the rest deterministic IDs (`step-1`, …) by position. */
@@ -157,21 +234,30 @@ function assignIds(steps: unknown): unknown {
   })
 }
 
+/** Apply `f` to every object step, leaving anything else for validation to report. */
+const mapSteps = (steps: unknown, f: (s: Raw) => Raw) =>
+  Array.isArray(steps)
+    ? steps.map((s: unknown) => (s && typeof s === 'object' ? f(s as Raw) : s))
+    : steps
+
+const escapeValue = (s: Raw) =>
+  typeof s.value === 'string' ? { ...s, value: literal(s.value) } : s
+
 /** Upgrades a definition from version `key` to `key + 1`. Never drops data. */
 const migrations: Record<number, (d: Raw) => Raw> = {
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
   // 1: values become templates. Escape text that would now read as a variable reference.
-  1: (d) => ({
+  1: (d) => ({ ...d, schema: 2, steps: mapSteps(d.steps, escapeValue) }),
+  // 2: string targets. Element targets become structured target descriptions with the same meaning.
+  2: (d) => ({
     ...d,
-    schema: 2,
-    steps: Array.isArray(d.steps)
-      ? d.steps.map((s) =>
-          s && typeof s === 'object' && typeof (s as Raw).value === 'string'
-            ? { ...(s as Raw), value: literal((s as Raw).value as string) }
-            : s,
-        )
-      : d.steps,
+    schema: 3,
+    steps: mapSteps(d.steps, (s) =>
+      typeof s.target !== 'string' || isPageAction(s.action as Action)
+        ? s
+        : { ...s, target: legacyTarget(s.target) },
+    ),
   }),
 }
 
@@ -188,6 +274,14 @@ export function upgrade<T extends object>(raw: T): T & { schema: number } {
     v = schemaOf(d)
   if (!Number.isInteger(v) || v < 0) throw Error('Unknown test definition version')
   if (v > SCHEMA_VERSION) throw Error('This test was saved by a newer version of Mellow')
+  // Two unreleased builds each saved a different schema 2. The locator build already stored
+  // structured (object) targets but never escaped values; give those values the 1 -> 2 escaping.
+  if (
+    v === 2 &&
+    Array.isArray(d.steps) &&
+    d.steps.some((s) => !!s?.target && typeof s.target === 'object')
+  )
+    d = { ...d, steps: mapSteps(d.steps, escapeValue) }
   for (; v < SCHEMA_VERSION; v++) d = migrations[v](d)
   return d as T & { schema: number }
 }
