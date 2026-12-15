@@ -11,7 +11,7 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Run } from '../src/model.ts'
-import { launchBrowser } from '../server/browser.ts'
+import { launchBrowser, runArgs } from '../server/browser.ts'
 import { execute, type Control } from '../server/engine.ts'
 import { redactText } from '../server/redact.ts'
 import { attemptEvidence, type Outcome } from './bundle.ts'
@@ -400,7 +400,7 @@ export function startWorker(options: WorkerOptions) {
           // WebRTC UDP would bypass the per-attempt egress proxy.
           // The managed Chromium unless MELLOW_BROWSER names another, never a host's own Chrome.
           browser = await launchBrowser(
-            { args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] },
+            { args: [...runArgs, '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] },
             { installed: false },
           )
         const claimedAt = Date.now()

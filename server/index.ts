@@ -522,6 +522,6 @@ export async function start(
   return { origin, app, picker: () => picker?.page, inspector: () => inspector?.page }
 }
 if (process.argv[1]?.endsWith('index.ts'))
-  start(Number(process.env.PORT || 4173)).then(({ origin }) =>
-    console.log('Mellow ready at ' + origin),
+  start(Number(process.env.PORT || 4173), process.env.MELLOW_WORKSPACE || undefined).then(
+    ({ origin }) => console.log('Mellow ready at ' + origin),
   )

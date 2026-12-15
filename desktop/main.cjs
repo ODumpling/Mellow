@@ -89,7 +89,8 @@ app
       return openWorkspace('http://127.0.0.1:' + port)
     }
     if (smoke) temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mellow-electron-'))
-    const dir = temp || app.getPath('userData')
+    // MELLOW_WORKSPACE keeps a separate workspace, e.g. for the app benchmark (bench/report.ts).
+    const dir = temp || process.env.MELLOW_WORKSPACE || app.getPath('userData')
     worker = utilityProcess.fork(
       path.join(__dirname, 'worker.cjs'),
       [dir, credentialStoreLabel()],

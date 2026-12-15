@@ -9,7 +9,7 @@ import {
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describeBrowser, launchBrowser } from './browser.ts'
+import { describeBrowser, launchBrowser, runArgs } from './browser.ts'
 import {
   address,
   type Candidate,
@@ -369,7 +369,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     // The runner consumes the same validated definition the editor saves.
     const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
     const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
-    const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser())
+    const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser({ args: runArgs }))
     const { name, version } = describeBrowser(browser)
     r.browser = { name, version }
     if (ctrl.cancel) return
