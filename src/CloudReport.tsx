@@ -23,9 +23,15 @@ type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 type ScopeEvidence = {
   requests: number
   objects: { requests?: string; image?: string }
-  omitted?: ('requests' | 'image')[]
+  omitted?: ('requests' | 'image' | 'excerpts')[]
 }
-type Omitted = { images: number; requestChunks: number; requests: number; capture?: boolean }
+type Omitted = {
+  images: number
+  requestChunks: number
+  requests: number
+  excerpts?: number
+  capture?: boolean
+}
 /** The attempt's evidence manifest as the desktop service serves it. */
 export type AttemptEvidence = {
   runId: string
@@ -248,7 +254,9 @@ export function CloudReport({
   const image = ev?.objects.image && images[ev.objects.image]
   const interrupted = index.frames.findIndex((f) => f.interrupted)
   const notRunCount = defined.length - executed
-  const o = index.omitted
+  // Left out by the runner while capturing (index.dropped) and when the bundle was built.
+  const o = index.omitted,
+    d = index.dropped
   const scoped = (s: 'setup' | 'teardown') => ({
     count: s === 'setup' ? index.setup : index.teardown,
     list: requests[s],
@@ -276,26 +284,6 @@ export function CloudReport({
         </div>
       )}
       {index.error && <div className="error">{index.error}</div>}
-      {(o.images > 0 || o.requestChunks > 0 || o.capture) && (
-        <p className="note">
-          Some evidence was left out to stay under the size limit:{' '}
-          {[
-            o.images && o.images + ' screenshot' + (o.images > 1 ? 's' : ''),
-            o.requestChunks &&
-              o.requests +
-                ' request' +
-                (o.requests !== 1 ? 's' : '') +
-                ' in ' +
-                o.requestChunks +
-                ' step' +
-                (o.requestChunks > 1 ? 's' : ''),
-            o.capture && 'screenshots the runner could not capture',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          .
-        </p>
-      )}
       <ReportPanes
         steps={defined.map((s, i) => {
           const f = index.frames[i]
@@ -328,9 +316,6 @@ export function CloudReport({
                   </em>
                 )}
                 {i === index.failed && <em className="Failed">First failure</em>}
-                {index.evidence[String(i)]?.omitted?.length ? (
-                  <em className="Skipped">Evidence left out</em>
-                ) : null}
               </>
             ),
           }
@@ -348,10 +333,15 @@ export function CloudReport({
                 ? 'Step ' + (at + 1) + ' is disabled and was skipped'
                 : frame.interrupted
                   ? 'No screenshot: the step was interrupted before it finished'
-                  : ev?.omitted?.includes('image')
-                    ? 'Screenshot left out to stay under the size limit'
-                    : 'Snapshot unavailable'
+                  : 'Snapshot unavailable'
         }
+        omitted={{
+          images: o.images + (d?.images ?? 0),
+          requests: o.requests + (d?.requests ?? 0),
+          excerpts: (o.excerpts ?? 0) + (d?.excerpts ?? 0),
+          capture: o.capture,
+        }}
+        missing={(i) => index.evidence[String(i)]?.omitted}
         note={' Cloud attempt' + (m.created ? ', uploaded ' + date(m.created) : '') + '.'}
         networkNote={
           ev?.omitted?.includes('requests') && (

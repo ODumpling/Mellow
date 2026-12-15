@@ -1604,7 +1604,6 @@ function Report({
       </p>
       <Milestones r={r} jump={seek} />
       {r.error && <div className="error">{r.error}</div>}
-      {r.truncated && <p>Some evidence was unavailable or exceeded the capture limit.</p>}
       <ReportPanes
         steps={r.test.steps.map((s, i) => {
           const f = r.frames[i],
@@ -1657,6 +1656,7 @@ function Report({
               : 'Snapshot unavailable'
         }
         live={live}
+        omitted={{ ...r.dropped, capture: r.truncated }}
         network={{
           requests,
           unavailable,

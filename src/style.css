@@ -1203,6 +1203,14 @@ p.targetWarning {
 .runs .attempts .link.selected {
   text-decoration: underline;
 }
+.line em.Missing {
+  color: #8a5a00;
+  background: #fdf3e1;
+}
+.line em.Missing.withheld {
+  color: #55536a;
+  background: #ecebf6;
+}
 .line em.Interrupted {
   color: #8a3a74;
   background: #fbeaf6;

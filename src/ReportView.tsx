@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Camera, History, Pause, Play, SkipBack, SkipForward, Square } from 'lucide-react'
 import type { Frame } from './model'
+import { evidenceCap } from './evidence'
 import { outcome } from './checks'
 import { filtering, noFilter, requestMatches, stepMatches, type ReportFilter } from './lifecycle'
 import { RequestPanel, type RequestPanelProps } from './RequestPanel'
@@ -17,6 +18,37 @@ export type PaneStep = {
   icon: ReactNode
   content: ReactNode
   end?: ReactNode
+}
+
+/** Evidence a step is missing: left out under the size cap, or a screenshot withheld because a
+ * secret could not be masked safely. */
+export type Missing = 'image' | 'withheld' | 'requests' | 'excerpts'
+const missingLabel: Record<Missing, [string, string]> = {
+  withheld: ['Screenshot withheld', 'A secret on the page could not be masked safely'],
+  image: ['Screenshot left out', 'Left out to keep the attempt under its evidence size limit'],
+  requests: ['Requests left out', 'Left out to keep the attempt under its evidence size limit'],
+  excerpts: ['Excerpts left out', 'Left out to keep the attempt under its evidence size limit'],
+}
+/** Evidence counted as left out of the attempt, shown above the panes. */
+export type LeftOut = {
+  images?: number
+  excerpts?: number
+  requests?: number
+  /** Something could not be captured and nothing more specific is known. */
+  capture?: boolean
+}
+const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's')
+const mb = Math.round(evidenceCap / 1024 / 1024) + ' MB'
+
+/** What a step's frame records as missing, plus anything the caller knows (e.g. a cloud bundle). */
+function missingFor(f: Frame | undefined, extra: Missing[] = []): Missing[] {
+  if (!f) return []
+  const all = new Set(extra)
+  if (f.imageWithheld) all.add('withheld')
+  if (f.imageOmitted) all.add('image')
+  if (f.requestsOmitted) all.add('requests')
+  if (f.excerptsOmitted) all.add('excerpts')
+  return (['withheld', 'image', 'requests', 'excerpts'] as const).filter((m) => all.has(m))
 }
 
 export const SPEEDS = [0.5, 1, 2, 4]
@@ -51,6 +83,8 @@ export function ReportPanes({
   network,
   networkNote,
   live = false,
+  omitted,
+  missing,
 }: {
   steps: PaneStep[]
   /** Executed step boundaries; frames[i] belongs to steps[i]. */
@@ -68,6 +102,10 @@ export function ReportPanes({
   networkNote?: ReactNode
   /** Run still executing (local live runs). */
   live?: boolean
+  /** Evidence left out of the attempt, counted in a note above the panes. */
+  omitted?: LeftOut
+  /** Evidence of step `i` the caller knows is missing, beyond what its frame records. */
+  missing?: (i: number) => Missing[] | undefined
 }) {
   const [playing, play] = useState(false),
     [speed, setSpeed] = useState(1),
@@ -137,8 +175,36 @@ export function ReportPanes({
   const set = (patch: Partial<ReportFilter>) => setFilter((f) => ({ ...f, ...patch }))
   const visible = steps.filter((s, i) => !narrowed || stepMatches(s.name, frames[i], filter))
   const failedSteps = frames.filter((f) => f.error).length
+  const gaps = (i: number) => missingFor(frames[i], missing?.(i))
+  const here = gaps(index)
+  const withheld = frames.filter((f) => f.imageWithheld).length
+  const counts = [
+    omitted?.images && plural(omitted.images, 'screenshot'),
+    omitted?.requests && plural(omitted.requests, 'request'),
+    omitted?.excerpts && plural(omitted.excerpts, 'body excerpt'),
+  ].filter(Boolean)
   return (
     <div className="panes" ref={panes} tabIndex={-1} onKeyDown={keys} aria-label="Report">
+      {(counts.length > 0 || withheld > 0 || omitted?.capture) && (
+        <p className="note missing-note" role="note" aria-label="Missing evidence">
+          {counts.length > 0 && (
+            <span>
+              Left out to keep this attempt under the {mb} evidence limit: {counts.join(' · ')}. The
+              failed step's evidence is always kept.{' '}
+            </span>
+          )}
+          {withheld > 0 && (
+            <span>
+              {plural(withheld, 'screenshot')} withheld because a secret could not be masked
+              safely.{' '}
+            </span>
+          )}
+          {omitted?.capture && !counts.length && (
+            <span>Some screenshots could not be captured. </span>
+          )}
+          <span>Steps with missing evidence are marked.</span>
+        </p>
+      )}
       <div className="row filters" role="search" aria-label="Report filters">
         <input
           type="search"
@@ -199,7 +265,14 @@ export function ReportPanes({
                 onClick={() => go(i)}
               >
                 {s.icon}
-                <div className="grow">{s.content}</div>
+                <div className="grow">
+                  {s.content}
+                  {gaps(i).map((m) => (
+                    <em key={m} className={'Missing ' + m} title={missingLabel[m][1]}>
+                      {missingLabel[m][0]}
+                    </em>
+                  ))}
+                </div>
                 {s.end}
               </button>
             ),
@@ -220,7 +293,12 @@ export function ReportPanes({
               <img src={image} alt={'After step ' + (index + 1)} />
             ) : (
               <span>
-                <Camera aria-hidden /> {placeholder}
+                <Camera aria-hidden />{' '}
+                {here.includes('withheld')
+                  ? 'Screenshot withheld: a secret on the page could not be masked safely'
+                  : here.includes('image')
+                    ? 'Screenshot left out to keep the attempt under the ' + mb + ' evidence limit'
+                    : placeholder}
               </span>
             )}
           </div>
