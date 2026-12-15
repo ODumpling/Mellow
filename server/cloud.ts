@@ -207,14 +207,27 @@ export function cloudSync(
   versions: Versions,
   exists: (test: string) => boolean,
 ) {
-  let me: CloudMe | undefined
+  /** Who the saved token acts for, resolved from `/v1/me` once per token (e.g. after a restart). */
+  let me: (CloudMe & { token: string }) | undefined
   async function client() {
     const c = await store.load()
     if (!c) throw Error('Connect to the cloud first')
     return cloudClient(c)
   }
   async function status(): Promise<CloudStatus> {
-    const c = await store.load()
+    let c = await store.load()
+    if (c && me?.token !== c.token) {
+      me = undefined
+      try {
+        me = { ...(await cloudClient(c).me()), token: c.token }
+      } catch (e) {
+        // A revoked or invalid token is signed out; an unreachable cloud keeps the connection.
+        if (e instanceof CloudError && e.status === 401) {
+          await store.clear()
+          c = undefined
+        }
+      }
+    }
     return {
       url: c?.url,
       ...(c && me
@@ -241,7 +254,7 @@ export function cloudSync(
   /** Verify the URL and token against the API, then store them. */
   app.post('/api/cloud', async (req) => {
     const c = settings.parse(req.body)
-    me = await cloudClient(c).me()
+    me = { ...(await cloudClient(c).me()), token: c.token }
     await store.save(c)
     return status()
   })
@@ -256,7 +269,7 @@ export function cloudSync(
         body,
       )
       await store.save({ url, token: r.token, session: true })
-      me = { user: r.user, project: r.project, role: r.role }
+      me = { user: r.user, project: r.project, role: r.role, token: r.token }
       return status()
     } catch (e) {
       if (e instanceof CloudError && e.status)

@@ -342,6 +342,35 @@ test('desktop publishing uploads to the cloud; another workspace lists and pulls
   })
 })
 
+test('a restarted desktop app shows who the saved token acts for, or signs out', async (t) => {
+  const cloud = await bootCloud()
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-restart-'))
+  t.after(async () => {
+    await cloud.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const status = async () => {
+    // Each call is a fresh service on the same workspace, like the app after a restart.
+    const local = await start(0, dir)
+    try {
+      const r = await fetch(local.origin + '/api/cloud', { headers: { 'x-mellow': '1' } })
+      return (await r.json()) as CloudStatus
+    } finally {
+      await local.app.close()
+    }
+  }
+  const saved = fileStore(join(dir, 'cloud-credentials.json'))
+  const url = cloud.url.replace(/\/$/, '')
+  await saved.save({ url, token: cloud.token })
+  const restarted = await status()
+  assert.deepEqual([restarted.url, restarted.role, restarted.user], [url, 'admin', 'Project owner'])
+
+  // A revoked token is signed out and forgotten.
+  await cloud.db.query('UPDATE api_tokens SET revoked_at = now()')
+  assert.deepEqual(await status(), { store: saved.label, secure: false })
+  assert.equal(await saved.load(), undefined)
+})
+
 test('credential stores: labelled fallbacks and the Electron bridge', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-credentials-'))
   try {
