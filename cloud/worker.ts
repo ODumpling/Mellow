@@ -359,6 +359,7 @@ export function startWorker(options: WorkerOptions) {
     } finally {
       clearInterval(beat)
       clearTimeout(deadline)
+      lost = true // a heartbeat answered after this must not re-arm the deadline
       unsubscribe?.()
       await proxy?.close().catch(() => {})
       current = undefined
