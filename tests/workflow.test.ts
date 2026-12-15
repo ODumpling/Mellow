@@ -31,6 +31,23 @@ test('Mellow workspace', async (t) => {
     assert.equal(r.status, 200)
     return r.json() as Promise<any>
   }
+  // Report evidence calls for one run, in request order: '/index', '/steps/2', '' (full run)...
+  const evidence = (run: string) => {
+    const seen: string[] = []
+    const prefix = '/api/runs/' + run
+    p.on('request', (r) => {
+      const path = new URL(r.url()).pathname
+      if (path.startsWith(prefix)) seen.push(path.slice(prefix.length))
+    })
+    return seen
+  }
+  const finished = async (run: string) => {
+    for (let i = 0; i < 100; i++) {
+      const { status } = await api('runs/' + run + '/index')
+      if (!['Queued', 'Running', 'Paused'].includes(status)) return status
+      await new Promise((resolve) => setTimeout(resolve, 150))
+    }
+  }
   await t.test('author, update and delete', async () => {
     await p.goto(origin)
     await btn('New test').click()
@@ -60,6 +77,17 @@ test('Mellow workspace', async (t) => {
       .click()
     await p.getByText('Failed', { exact: true }).waitFor({ timeout: 14000 })
     await p.getByText(/Expected “1”/).waitFor()
+    // Reopen the finished report cold: index, failed step 3, then only its neighbour step 2.
+    await p.goto(origin)
+    await p.getByRole('button', { name: 'Runs' }).click()
+    const basket = (await api('state')).runs[0].id
+    const calls = evidence(basket)
+    const neighbour = p.waitForResponse((r) => r.url().endsWith(basket + '/steps/1'))
+    await p.locator('.tr').filter({ hasText: 'Add a notebook' }).click()
+    await p.getByText(/Expected “1”/).waitFor()
+    await neighbour
+    await p.waitForTimeout(300)
+    assert.deepEqual(calls, ['/index', '/steps/2', '/steps/1'])
     await p.getByTitle('Previous step').click()
     await p.getByText('500 POST').waitFor()
     await p.waitForFunction(() => document.querySelector('img')?.naturalWidth === 1100)
@@ -77,6 +105,61 @@ test('Mellow workspace', async (t) => {
     await p.getByTitle('Delete report').click()
     await p.getByText('Test runs', { exact: true }).waitFor()
     assert.equal((await api('state')).runs.length, 1)
+  })
+  await t.test('report loads failed step first and prefetches neighbours', async () => {
+    const steps: Step[] = [
+      { action: 'Open', target: '.', value: '' },
+      ...Array.from({ length: 6 }, () => ({
+        action: 'Check text' as const,
+        target: '#count',
+        value: '0',
+      })),
+      { action: 'Check text', target: '#count', value: '5' },
+    ]
+    const saved = await api('tests', { name: 'Long journey', steps })
+    const run = (await api('runs', { env: 'demo', test: saved.id })).id
+    assert.equal(await finished(run), 'Failed')
+    const index = await api('runs/' + run + '/index')
+    assert.equal(index.failed, 7)
+    assert.equal(index.frames.length, 8)
+    assert.equal(index.requests, undefined)
+    assert.equal(typeof index.frames[0].requests, 'number')
+    await p.goto(origin)
+    await p.getByRole('button', { name: 'Runs' }).click()
+    const calls = evidence(run)
+    const images: string[] = []
+    p.on('request', (r) => {
+      if (r.url().includes('/images/')) images.push(new URL(r.url()).pathname.slice(8))
+    })
+    // Hold the failed step's evidence: the report must not render until it arrives.
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await p.route('**/steps/7', async (route) => {
+      await held
+      await route.continue()
+    })
+    const failedStep = p.waitForRequest((r) => r.url().endsWith('/steps/7'))
+    const neighbour = p.waitForResponse((r) => r.url().endsWith(run + '/steps/6'))
+    await p.locator('.tr').filter({ hasText: 'Long journey' }).click()
+    await failedStep
+    await p.waitForTimeout(200)
+    assert.equal(await p.locator('.reportTitle').count(), 0)
+    release()
+    await p.getByText(/Expected “5”/).waitFor()
+    await p.unroute('**/steps/7')
+    await neighbour
+    await p.waitForTimeout(300)
+    assert.deepEqual(calls, ['/index', '/steps/7', '/steps/6'])
+    const wanted = new Set([index.frames[6].image, index.frames[7].image])
+    assert.ok(images.length && images.every((i) => wanted.has(i)), images.join())
+    // Other steps load on demand with their neighbours; revisits use the cache.
+    await p.locator('.line').nth(2).click()
+    await p.waitForResponse((r) => r.url().endsWith(run + '/steps/3'))
+    await p.waitForTimeout(300)
+    await p.locator('.line').nth(7).click()
+    await p.locator('.line').nth(2).click()
+    await p.waitForTimeout(300)
+    assert.deepEqual(calls, ['/index', '/steps/7', '/steps/6', '/steps/2', '/steps/1', '/steps/3'])
   })
   await t.test('record and replay', async () => {
     const steps: Step[] = [{ action: 'Open', target: '.', value: '' }]

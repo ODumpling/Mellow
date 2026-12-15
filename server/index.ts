@@ -15,6 +15,7 @@ import {
   type Run,
   type Step,
 } from '../src/model.ts'
+import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
 import { execute, record, type Control } from './engine.ts'
 import { examples, demo } from './demo.ts'
 
@@ -161,6 +162,12 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
   )
+  app.get<{ Params: { id: string } }>('/api/runs/:id/index', async (req) =>
+    reportIndex(get<Run>('run', req.params.id)),
+  )
+  app.get<{ Params: { id: string; scope: string } }>('/api/runs/:id/steps/:scope', async (req) =>
+    stepEvidence(get<Run>('run', req.params.id), parseScope(req.params.scope)),
+  )
   app.post<{ Params: { id: string; action: string } }>('/api/runs/:id/:action', async (req) => {
     const { id: key, action } = req.params,
       ctrl = jobs.get(key)
@@ -196,7 +203,14 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     return steps
   })
   await app.register(files, { root: resolve('dist') })
-  await app.register(files, { root: images, prefix: '/images/', decorateReply: false })
+  // Images are content-addressed, so a prefetched image is reused when its step is shown.
+  await app.register(files, {
+    root: images,
+    prefix: '/images/',
+    decorateReply: false,
+    maxAge: '365d',
+    immutable: true,
+  })
   app.addHook('onClose', async () => {
     for (const c of jobs.values()) {
       c.cancel = true
