@@ -363,6 +363,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       if (ctrl.cancel) break
       await ctrl.beforeStep?.(s)
+      if (ctrl.cancel) break
       i = r.frames.length
       const frame: Frame = { step: s.id, start: now(), end: 0 }
       r.frames.push(frame)

@@ -147,6 +147,14 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       [jobId, worker],
     )
     if (!job) return false
+    // An attempt asked to cancel (cloud/cancel.ts) ends cancelled however it stopped, and is
+    // never retried. The row lock orders this against a concurrent cancel request.
+    const [flag] = await tx.query<{ requested: boolean }>(
+      `SELECT cancel_requested_at IS NOT NULL AS requested FROM attempts WHERE id = $1 FOR UPDATE`,
+      [job.attempt_id],
+    )
+    if (flag?.requested && (state === 'interrupted' || state === 'infrastructure_error'))
+      state = 'cancelled'
     const moved = await transition(tx, job.attempt_id, state, fields)
     if (!moved) return false
     const retry =
@@ -321,6 +329,16 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
         [attemptIds],
       )
       return new Set(rows.map((r) => r.id))
+    },
+
+    /** States of the attempts among the given IDs that this database knows. */
+    async states(attemptIds: string[]) {
+      if (!attemptIds.length) return new Map<string, AttemptState>()
+      const rows = await db.query<{ id: string; state: AttemptState }>(
+        `SELECT id::text, state FROM attempts WHERE id::text = ANY($1::text[])`,
+        [attemptIds],
+      )
+      return new Map(rows.map((r) => [r.id, r.state]))
     },
   }
 }

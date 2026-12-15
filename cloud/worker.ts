@@ -1,5 +1,13 @@
 import { chromium, type Browser, type BrowserContext } from 'playwright'
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Run } from '../src/model.ts'
@@ -11,6 +19,8 @@ import { findVersion } from './routes/tests.ts'
 import { loadRevision } from './environments.ts'
 import { guardHosts } from './hostguard.ts'
 import { envSecrets, resolveSecrets, type SecretProvider } from './secrets.ts'
+import { cancelRequested } from './cancel.ts'
+import { runNotifications } from './events.ts'
 
 // A browser worker: polls the queue, claims one job at a time, heartbeats while executing it and
 // reports the outcome. One Chromium per worker; every attempt gets a fresh BrowserContext (cookies,
@@ -142,21 +152,37 @@ function progressWriter(queue: Queue, attemptId: string, ms = 150) {
   }
 }
 
+/** Unknown temp directories older than this are removed by the sweep. Default 24 h. */
+export const sweepAgeMs = 24 * 60 * 60 * 1000
+
 /**
- * Recovery sweep: delete attempt temp directories under `root` whose attempt is no longer running
- * (finished, interrupted by the reaper, or unknown). Directories of running attempts belong to
- * live workers and stay.
+ * Recovery sweep: delete attempt temp directories under `root` whose attempt this database knows
+ * and is no longer running (finished, or interrupted by the reaper). Directories of running
+ * attempts belong to live workers and stay. Directories of attempts this database does not know
+ * may belong to another cloud instance sharing the temp root (another database), so they are only
+ * removed once untouched for `maxAgeMs`.
  */
-export async function sweep(queue: Queue, root: string) {
+export async function sweep(queue: Queue, root: string, maxAgeMs = sweepAgeMs) {
   const dirs: { attempt: string; path: string }[] = []
   for (const project of readdirSync(root, { withFileTypes: true }))
     if (project.isDirectory())
       for (const attempt of readdirSync(join(root, project.name)))
         dirs.push({ attempt, path: join(root, project.name, attempt) })
-  const live = await queue.running(dirs.map((d) => d.attempt))
-  for (const d of dirs) if (!live.has(d.attempt)) rmSync(d.path, { recursive: true, force: true })
+  const states = await queue.states(dirs.map((d) => d.attempt))
+  const now = Date.now()
+  for (const d of dirs) {
+    const state = states.get(d.attempt)
+    if (state === 'running') continue
+    if (!state) {
+      const touched = statSync(d.path, { throwIfNoEntry: false })?.mtimeMs
+      if (touched === undefined || now - touched < maxAgeMs) continue
+    }
+    rmSync(d.path, { recursive: true, force: true })
+  }
   for (const project of readdirSync(root))
-    if (!readdirSync(join(root, project)).length) rmSync(join(root, project), { recursive: true })
+    try {
+      rmdirSync(join(root, project)) // only when empty
+    } catch {}
 }
 
 export function startWorker(options: WorkerOptions) {
@@ -170,6 +196,8 @@ export function startWorker(options: WorkerOptions) {
   let browser: Browser | undefined
   let stopping = false
   let current: { job: Job; ctrl: Control } | undefined
+  // Run notifications tell a running attempt promptly that a cancel was requested.
+  const notifications = runNotifications(db)
   let wake = () => {}
   const nap = (ms: number) =>
     new Promise<void>((done) => {
@@ -184,10 +212,28 @@ export function startWorker(options: WorkerOptions) {
     current = { job, ctrl }
     let started = false
     let lost = false
+    // A cancel was requested (cloud/cancel.ts): stop before the next step and close the context.
+    let cancelled = false
+    let checking: Promise<boolean> | undefined
+    const checkCancel = () =>
+      (checking ??= cancelRequested(db, job.attemptId)
+        .then(
+          (requested) => {
+            if (requested && !cancelled && !lost) {
+              cancelled = ctrl.cancel = true
+              void ctrl.context?.close().catch(() => {})
+            }
+            return requested
+          },
+          () => false,
+        )
+        .finally(() => (checking = undefined)))
+    const unsubscribe = notifications.subscribe(job.runId, () => void checkCancel())
     const beat = setInterval(() => {
       queue.heartbeat(job.id, name).then(
         (held) => {
-          if (held || lost) return
+          if (held) return void checkCancel()
+          if (lost) return
           // The reaper interrupted this attempt: stop executing it.
           lost = ctrl.cancel = true
           void ctrl.context?.close().catch(() => {})
@@ -196,6 +242,7 @@ export function startWorker(options: WorkerOptions) {
       )
     }, heartbeatMs)
     try {
+      await checkCancel()
       const definition = await findVersion(db, job.projectId, job.testId, job.version)
       if (!definition) throw Error('Version ' + job.version + ' of this test no longer exists')
       const target = await deps.resolveTarget(job)
@@ -217,6 +264,8 @@ export function startWorker(options: WorkerOptions) {
           await deps.prepareContext?.(context, job, target)
         },
         async beforeStep() {
+          // Every step boundary checks for a cancel request, so none starts after one.
+          if (await checkCancel()) return
           if (started) return
           await queue.stepStarted(job.attemptId)
           started = true
@@ -236,7 +285,7 @@ export function startWorker(options: WorkerOptions) {
         : run.status === 'Passed'
           ? 'passed'
           : run.status === 'Cancelled'
-            ? stopping
+            ? stopping && !cancelled
               ? undefined
               : 'cancelled'
             : !started || !b.isConnected()
@@ -254,6 +303,7 @@ export function startWorker(options: WorkerOptions) {
         await queue.finish(job, name, 'infrastructure_error', { error: (e as Error).message })
     } finally {
       clearInterval(beat)
+      unsubscribe()
       current = undefined
       rmSync(dir, { recursive: true, force: true })
       try {
@@ -283,6 +333,7 @@ export function startWorker(options: WorkerOptions) {
       }
     }
     await browser?.close().catch(() => {})
+    await notifications.close().catch(() => {})
   }
 
   const done = loop()

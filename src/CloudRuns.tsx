@@ -4,10 +4,12 @@ import {
   CircleCheck,
   CircleX,
   Clock,
+  FileText,
   LoaderCircle,
   Play,
   RotateCcw,
   ServerCrash,
+  Square,
   Unplug,
 } from 'lucide-react'
 import {
@@ -25,6 +27,7 @@ import {
   type Suite,
 } from './cloud'
 import { Destination } from './CloudEnvironments'
+import { CloudReport } from './CloudReport'
 import { date } from './ui'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -205,6 +208,13 @@ export function CloudRuns({
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
   const [open, setOpen] = useState<string>()
+  // The attempt whose report is shown, within the open run.
+  const [report, setReport] = useState<string>()
+  useEffect(() => setReport(undefined), [open])
+  const cancel = (id: string, itemIds?: string[]) =>
+    guard(async () => {
+      await api('cloud/runs/' + id + '/cancel', itemIds ? { itemIds } : {})
+    })
   const loadRuns = () => api<CloudRunSummary[]>('cloud/runs?limit=20').then(setRuns)
   const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}))
   // Keep the recent list in step with the live run's status.
@@ -509,6 +519,11 @@ export function CloudRuns({
                     · {run.target.baseUrl} · {date(run.created)} · {countLine(run.counts)}
                   </label>
                 </div>
+                {['queued', 'running'].includes(run.status) && (
+                  <button className="stop" onClick={() => cancel(run.id)}>
+                    <Square /> Cancel run
+                  </button>
+                )}
                 {!['queued', 'running'].includes(run.status) &&
                   run.items.some((i) => failedStates.includes(i.status)) && (
                     <button
@@ -518,25 +533,84 @@ export function CloudRuns({
                     </button>
                   )}
               </div>
-              {run.items.map((i) => (
-                <div className="row env item" key={i.id}>
-                  <StateBadge state={i.status} />
-                  <div className="grow">
-                    {i.name} <b>v{i.version}</b>
-                    {i.attempts.length > 1 && (
-                      <span className="chip">attempt {i.attempts.length}</span>
-                    )}
-                    <StepProgress item={i} />
-                    {i.attempts.at(-1)?.error && (
-                      <label className="stop">{i.attempts.at(-1)!.error}</label>
+              {['queued', 'running'].includes(run.status) && (
+                <p className="note" role="note">
+                  Cancelling stops each test before its next step and keeps the evidence collected
+                  so far. Anything already sent to the application, such as a submitted form or a
+                  request in flight, may still complete there.
+                </p>
+              )}
+              {run.items.map((i) => {
+                const last = i.attempts.at(-1)
+                const active = i.status === 'queued' || i.status === 'running'
+                return (
+                  <div className="row env item" key={i.id}>
+                    <StateBadge state={i.status} />
+                    <div className="grow">
+                      {i.name} <b>v{i.version}</b>
+                      {i.attempts.length > 1 && (
+                        <span className="chip">attempt {i.attempts.length}</span>
+                      )}
+                      <StepProgress item={i} />
+                      {last?.state === 'running' && last.cancelRequested ? (
+                        <label>Cancelling · stopping before the next step…</label>
+                      ) : (
+                        last?.error && <label className="stop">{last.error}</label>
+                      )}
+                      {i.attempts.some((a) => !['queued', 'running'].includes(a.state)) && (
+                        <div className="row attempts">
+                          {i.attempts
+                            .filter((a) => !['queued', 'running'].includes(a.state))
+                            .map((a) => (
+                              <button
+                                key={a.id}
+                                className={'link' + (report === a.id ? ' selected' : '')}
+                                aria-pressed={report === a.id}
+                                onClick={() => setReport(report === a.id ? undefined : a.id)}
+                              >
+                                <FileText aria-hidden />
+                                {i.attempts.length > 1
+                                  ? 'Attempt ' + a.number + ' report'
+                                  : 'Report'}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                    {active && run.items.length > 1 && !last?.cancelRequested && (
+                      <button title={'Cancel ' + i.name} onClick={() => cancel(run.id, [i.id])}>
+                        <Square /> Cancel
+                      </button>
                     )}
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </>
           )}
         </div>
       )}
+
+      {run &&
+        report &&
+        run.id === open &&
+        (() => {
+          const item = run.items.find((i) => i.attempts.some((a) => a.id === report))
+          const attempt = item?.attempts.find((a) => a.id === report)
+          return (
+            item &&
+            attempt && (
+              <CloudReport
+                key={attempt.id}
+                api={api}
+                runId={run.id}
+                attempt={attempt}
+                name={item.name}
+                steps={item.steps}
+                onClose={() => setReport(undefined)}
+              />
+            )
+          )
+        })()}
 
       <div className="table cloud runs">
         <div className="tr th">

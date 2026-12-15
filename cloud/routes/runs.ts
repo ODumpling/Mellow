@@ -2,8 +2,9 @@ import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { environment } from '../../src/model.ts'
 import type { CloudDeps } from '../app.ts'
-import { notFound } from '../errors.ts'
+import { HttpError, notFound } from '../errors.ts'
 import { runNotifications, streamRun } from '../events.ts'
+import { cancelRun } from '../cancel.ts'
 import { listRuns, loadRun, previewRun, resolveScope } from '../runs.ts'
 
 // Runs: one test, a suite or failures selected from an earlier run, against a cloud environment
@@ -93,6 +94,22 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
   }
 
   app.get('/runs/:id', async (req) => find(req.project.id, req.params))
+
+  /**
+   * Cancel a run, or some of its items: queued attempts are cancelled at once, running ones stop
+   * before their next step and keep the evidence collected so far (cloud/cancel.ts). Finished
+   * items are left as they are. Returns the run and what was cancelled.
+   */
+  app.post('/runs/:id/cancel', async (req) => {
+    const run = await find(req.project.id, req.params)
+    const { itemIds } = z
+      .object({ itemIds: z.array(z.uuid()).min(1).max(500).optional() })
+      .parse(req.body ?? {})
+    const ids = new Set(run.items.map((i) => i.id))
+    if (itemIds?.some((i) => !ids.has(i))) throw new HttpError(400, 'Choose tests of this run')
+    const result = await cancelRun(db, req.project.id, run.id, itemIds)
+    return { ...result, run: await loadRun(db, req.project.id, run.id) }
+  })
 
   /** Live progress as server-sent events until the run is final. See cloud/events.ts. */
   app.get('/runs/:id/events', async (req, reply) => {

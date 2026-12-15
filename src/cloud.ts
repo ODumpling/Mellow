@@ -181,6 +181,8 @@ export type CloudAttempt = {
   created: number
   stepStarted: number | null
   finished: number | null
+  /** When a cancel was requested while it ran; it stops before its next step. */
+  cancelRequested: number | null
 }
 
 export type CloudRunItem = {

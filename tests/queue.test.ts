@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootCloud } from '../cloud/testing.ts'
@@ -354,6 +362,10 @@ test('worker recovery removes leftover temp dirs and runs the retried attempt', 
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'a.jpg'), 'x')
   }
+  // Unknown to this database and untouched for over a day (younger ones may be another
+  // instance's sharing the temp root; see the sweep test in cancel.test.ts).
+  const old = (Date.now() - 25 * 60 * 60 * 1000) / 1000
+  utimesSync(stale, old, old)
   // The stored target is unreachable; resolveTarget (#19) supplies the real one at execution.
   worker({ deps: { resolveTarget: () => ({ baseUrl: app.url }) } })
   await until(() => !existsSync(stale))
