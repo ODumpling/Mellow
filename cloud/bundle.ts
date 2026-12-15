@@ -193,7 +193,11 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
   if (size(candidates) > maxBytes) strip(false)
   if (size(candidates.filter((c) => c.required)) > maxBytes) strip(true)
 
-  candidates.sort((a, b) => Number(b.required) - Number(a.required) || a.rank - b.rank)
+  // The failure screenshot is packed before the failed step's requests, so a tight cap keeps it.
+  const image = (c: Candidate) => Number(c.required && c.kind === 'image')
+  candidates.sort(
+    (a, b) => Number(b.required) - Number(a.required) || image(b) - image(a) || a.rank - b.rank,
+  )
   const kept: Candidate[] = []
   const dropped: Candidate[] = []
   let bytes = 0

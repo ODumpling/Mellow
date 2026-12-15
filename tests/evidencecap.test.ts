@@ -266,3 +266,27 @@ test('a configured cap above the hard cap is clamped to it', (t) => {
   assert.ok(bundle.bytes <= defaultMaxBytes, bundle.bytes + ' > ' + defaultMaxBytes)
   assert.equal(bundle.omitted.images, 1)
 })
+
+test('a tight cap keeps the failure screenshot before the failed step’s requests', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-cap-focus-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const image = Buffer.alloc(20_000, 7)
+  const name = '0'.repeat(64) + '.jpg'
+  writeFileSync(join(dir, name), image)
+  const run = {
+    ...newRun('http://x/', []),
+    frames: [{ step: 's0', start: 0, end: 9, image: name, error: 'Boom' }],
+    requests: Array.from({ length: 20 }, (_, i) => ({
+      id: i,
+      method: 'GET',
+      url: 'http://x/api/' + i,
+      start: 0,
+      end: 1,
+      status: 500,
+      origin: 0,
+    })),
+  } as unknown as Run
+  const bundle = buildBundle(run, dir, image.length + 10)
+  assert.ok(bundle.index.evidence['0'].objects.image, 'the failure screenshot is kept')
+  assert.deepEqual(bundle.index.evidence['0'].omitted, ['requests'])
+})

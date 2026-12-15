@@ -222,9 +222,10 @@ export function cloudSync(
         me = { ...(await cloudClient(c).me()), token: c.token }
       } catch (e) {
         // A revoked or invalid token is signed out; an unreachable cloud keeps the connection.
+        // Only if it is still the saved token: a sign-in may have replaced it meanwhile.
         if (e instanceof CloudError && e.status === 401) {
-          await store.clear()
-          c = undefined
+          if ((await store.load())?.token === c.token) await store.clear()
+          c = await store.load()
         }
       }
     }
