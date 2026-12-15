@@ -1,0 +1,216 @@
+import type { FastifyInstance } from 'fastify'
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { z } from 'zod'
+import type { Version, VersionInfo } from '../src/publishing.ts'
+import type { CloudListing, CloudStatus, CloudTest, Upload } from '../src/cloud.ts'
+
+// Sync with the cloud API (cloud/): upload published versions, list cloud versions and pull them.
+// Drafts never leave the workspace. The API token is kept by an injectable credential store:
+// Electron passes one backed by the OS credential store; `npm run dev` and tests use the
+// clearly labelled file and memory fallbacks below.
+
+export type Credentials = { url: string; token: string }
+
+export interface CredentialStore {
+  /** Shown in the UI, e.g. "macOS Keychain (Electron safeStorage)". */
+  readonly label: string
+  /** True only when backed by the operating system's credential store. */
+  readonly secure: boolean
+  load(): Promise<Credentials | undefined>
+  save(c: Credentials): Promise<void>
+  clear(): Promise<void>
+}
+
+/** In-memory credentials, forgotten on restart. For tests. */
+export function memoryStore(): CredentialStore {
+  let c: Credentials | undefined
+  return {
+    label: 'Memory (not the OS credential store)',
+    secure: false,
+    load: async () => c,
+    save: async (next) => void (c = next),
+    clear: async () => void (c = undefined),
+  }
+}
+
+/** Plain-text JSON file readable only by the current user. Fallback outside Electron. */
+export function fileStore(path: string): CredentialStore {
+  return {
+    label: 'Plain file in the workspace (not the OS credential store)',
+    secure: false,
+    load: async () => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined),
+    async save(c) {
+      writeFileSync(path, JSON.stringify(c), { mode: 0o600 })
+      chmodSync(path, 0o600)
+    },
+    clear: async () => rmSync(path, { force: true }),
+  }
+}
+
+type Port = {
+  postMessage(message: unknown): void
+  on(event: 'message', listener: (e: { data: any }) => void): void
+}
+/**
+ * Credentials kept by the Electron main process, which encrypts them with safeStorage (the macOS
+ * Keychain, Windows DPAPI or the Linux secret service). Used by the utility process that runs this
+ * service, which cannot reach safeStorage itself.
+ */
+export function electronStore(port: Port, label: string): CredentialStore {
+  let next = 0
+  const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
+  port.on('message', ({ data }) => {
+    const reply = data?.credentials
+    const w = reply && waiting.get(reply.id)
+    if (!w) return
+    waiting.delete(reply.id)
+    if (reply.error) w.reject(Error(reply.error))
+    else w.resolve(reply.value ?? undefined)
+  })
+  const ask = (op: 'load' | 'save' | 'clear', value?: Credentials) =>
+    new Promise<any>((resolve, reject) => {
+      const id = ++next
+      waiting.set(id, { resolve, reject })
+      port.postMessage({ credentials: { id, op, value } })
+    })
+  return {
+    label,
+    secure: true,
+    load: () => ask('load'),
+    save: (c) => ask('save', c),
+    clear: () => ask('clear'),
+  }
+}
+
+const settings = z.object({
+  url: z
+    .url({ protocol: /^https?$/, message: 'Enter the cloud API URL, e.g. http://127.0.0.1:4180' })
+    .transform((u) => u.replace(/\/+$/, '')),
+  token: z.string().trim().min(1, 'Enter an API token'),
+})
+
+/** Error from the cloud API, with its HTTP status (0 when unreachable). */
+export class CloudError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message)
+  }
+}
+
+/** Minimal client for the cloud API. */
+export function cloudClient({ url, token }: Credentials) {
+  async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(url + '/v1' + path, {
+        method,
+        headers: {
+          authorization: 'Bearer ' + token,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (e) {
+      throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+    }
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok)
+      throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
+    return data as T
+  }
+  return {
+    project: () => call<{ id: string; name: string }>('/project'),
+    tests: () => call<CloudTest[]>('/tests'),
+    version: (test: string, n: number) =>
+      call<Version>('/tests/' + encodeURIComponent(test) + '/versions/' + n),
+    upload: (v: Version) =>
+      call<{ status: 'uploaded' | 'exists'; version: VersionInfo }>(
+        '/tests/' + encodeURIComponent(v.test) + '/versions/' + v.number,
+        'PUT',
+        v,
+      ),
+  }
+}
+
+type Versions = {
+  all: (test: string) => Version[]
+  held: (test: string) => number[]
+  latest: (test: string) => number | undefined
+  pull: (v: Version) => { test: unknown; added: boolean }
+}
+
+/** Local routes for the cloud connection, plus `upload` for the publish route. */
+export function cloudSync(
+  app: FastifyInstance,
+  store: CredentialStore,
+  versions: Versions,
+  exists: (test: string) => boolean,
+) {
+  let project: string | undefined
+  async function client() {
+    const c = await store.load()
+    if (!c) throw Error('Connect to the cloud first')
+    return cloudClient(c)
+  }
+  async function status(): Promise<CloudStatus> {
+    const c = await store.load()
+    return {
+      url: c?.url,
+      project: c ? project : undefined,
+      store: store.label,
+      secure: store.secure,
+    }
+  }
+
+  /** Upload a version after publishing. Undefined when not connected; never throws. */
+  async function upload(v: Version): Promise<Upload | undefined> {
+    const c = await store.load().catch(() => undefined)
+    if (!c) return undefined
+    try {
+      const r = await cloudClient(c).upload(v)
+      return { ok: true, status: r.status }
+    } catch (e) {
+      return { ok: false, message: (e as Error).message }
+    }
+  }
+
+  app.get('/api/cloud', status)
+  /** Verify the URL and token against the API, then store them. */
+  app.post('/api/cloud', async (req) => {
+    const c = settings.parse(req.body)
+    project = (await cloudClient(c).project()).name
+    await store.save(c)
+    return status()
+  })
+  app.delete('/api/cloud', async () => {
+    await store.clear()
+    project = undefined
+    return status()
+  })
+  /** Cloud tests and versions, with which of them this workspace holds. */
+  app.get('/api/cloud/tests', async () =>
+    (await (await client()).tests()).map((t): CloudListing => ({
+      ...t,
+      local: exists(t.id) ? (versions.latest(t.id) ?? 0) : undefined,
+      pulled: versions.held(t.id),
+    })),
+  )
+  app.post('/api/cloud/pull', async (req) => {
+    const { test, number } = z
+      .object({ test: z.string().min(1), number: z.number().int().min(1) })
+      .parse(req.body)
+    return versions.pull(await (await client()).version(test, number))
+  })
+  /** Upload every local version of a test, e.g. after a failed upload. Already uploaded ones match. */
+  app.post('/api/cloud/push', async (req) => {
+    const { test } = z.object({ test: z.string().min(1) }).parse(req.body)
+    const c = await client()
+    const out = { uploaded: 0, exists: 0 }
+    for (const v of versions.all(test).reverse()) out[(await c.upload(v)).status]++
+    return out
+  })
+  return { upload }
+}

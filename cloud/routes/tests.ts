@@ -1,0 +1,124 @@
+import type { FastifyPluginAsync } from 'fastify'
+import { z } from 'zod'
+import { parseDefinition } from '../../src/definition.ts'
+import { sameDefinition, type Version, type VersionInfo } from '../../src/publishing.ts'
+import { uploadedVersion, type CloudTest } from '../../src/cloud.ts'
+import type { CloudDeps } from '../app.ts'
+import type { Queryable } from '../db.ts'
+import { HttpError, notFound } from '../errors.ts'
+
+// Tests and their immutable published versions. Uploading is idempotent: resending a version the
+// cloud already has with the same content succeeds; a different version under the same number is
+// refused (409), so two desktops that published diverging histories never overwrite each other.
+
+const columns = `test_id AS test, number, summary, revision, base,
+ round(extract(epoch FROM published_at) * 1000)::float8 AS created`
+type Row = Omit<VersionInfo, 'steps' | 'base' | 'schema' | 'name'> & {
+  base: number | null
+  definition: Version
+}
+
+const toVersion = ({ definition, base, ...r }: Row): Version => ({
+  ...parseDefinition(definition),
+  ...r,
+  ...(base ? { base } : {}),
+})
+const toInfo = ({ steps, ...v }: Version): VersionInfo => ({ ...v, steps: steps.length })
+
+/** One published version of a project's test. */
+export async function findVersion(db: Queryable, project: string, test: string, n: number) {
+  const [row] = await db.query<Row>(
+    `SELECT ${columns}, definition FROM versions
+ WHERE project_id = $1 AND test_id = $2 AND number = $3`,
+    [project, test, n],
+  )
+  return row && toVersion(row)
+}
+
+const params = z.object({ id: z.string().min(1).max(100), n: z.coerce.number().int().min(1) })
+
+export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => {
+  async function versions(project: string, test?: string) {
+    const rows = await db.query<Row>(
+      `SELECT ${columns}, definition FROM versions WHERE project_id = $1
+ AND ($2::text IS NULL OR test_id = $2) ORDER BY test_id, number DESC`,
+      [project, test ?? null],
+    )
+    return rows.map((r) => toInfo(toVersion(r)))
+  }
+
+  /** Every test in the project with its versions, newest first. */
+  app.get('/tests', async (req) => {
+    const tests = await db.query<{ id: string; name: string }>(
+      'SELECT id, name FROM tests WHERE project_id = $1 ORDER BY lower(name), id',
+      [req.project.id],
+    )
+    const all = await versions(req.project.id)
+    return tests.map((t): CloudTest => {
+      const list = all.filter((v) => v.test === t.id)
+      return { ...t, latest: list[0]?.number ?? 0, versions: list }
+    })
+  })
+
+  app.get<{ Params: { id: string } }>('/tests/:id/versions', async (req) =>
+    versions(req.project.id, req.params.id),
+  )
+
+  app.get('/tests/:id/versions/:n', async (req) => {
+    const { id, n } = params.parse(req.params)
+    const v = await findVersion(db, req.project.id, id, n)
+    if (!v) throw notFound('Version ' + n)
+    return v
+  })
+
+  app.put('/tests/:id/versions/:n', async (req, reply) => {
+    const { id, n } = params.parse(req.params)
+    const body = uploadedVersion.parse(req.body)
+    if (body.test !== id || body.number !== n)
+      throw new HttpError(400, 'The version does not match its URL')
+    const definition = parseDefinition(body)
+    const project = req.project.id
+    const result = await db.transaction(async (tx) => {
+      // Upserting the test row first also locks it, serialising uploads of the same test.
+      await tx.query(
+        `INSERT INTO tests (project_id, id, name) VALUES ($1, $2, $3)
+ ON CONFLICT (project_id, id) DO UPDATE SET updated_at = now()`,
+        [project, id, definition.name],
+      )
+      const existing = await findVersion(tx, project, id, n)
+      if (existing) {
+        if (existing.summary === body.summary && sameDefinition(existing, definition))
+          return { status: 'exists' as const, version: existing }
+        throw new HttpError(
+          409,
+          'The cloud already has a different v' + n + ' of this test. Pull it first.',
+        )
+      }
+      await tx.query(
+        `INSERT INTO versions (project_id, test_id, number, summary, revision, base, published_at,
+ definition) VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::float8 / 1000), $8::text::jsonb)`,
+        [
+          project,
+          id,
+          n,
+          body.summary,
+          body.revision,
+          body.base ?? null,
+          body.created,
+          JSON.stringify(definition),
+        ],
+      )
+      // The test takes the name of its latest version.
+      await tx.query(
+        `UPDATE tests t SET name = v.definition->>'name' FROM versions v
+ WHERE t.project_id = $1 AND t.id = $2 AND v.project_id = t.project_id AND v.test_id = t.id
+ AND v.number = (SELECT max(number) FROM versions WHERE project_id = $1 AND test_id = $2)`,
+        [project, id],
+      )
+      return { status: 'uploaded' as const, version: (await findVersion(tx, project, id, n))! }
+    })
+    return reply
+      .code(result.status === 'uploaded' ? 201 : 200)
+      .send({ status: result.status, version: toInfo(result.version) })
+  })
+}

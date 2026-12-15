@@ -1011,3 +1011,16 @@ p.targetWarning {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.cloud + .cloud,
+.cloud + p {
+  margin-top: 18px;
+}
+.cloud form.row {
+  align-items: flex-end;
+}
+.cloud form p {
+  margin: 0 0 6px;
+}
+.cloud input {
+  width: 100%;
+}

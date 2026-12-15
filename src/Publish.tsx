@@ -11,6 +11,7 @@ import {
   type VersionInfo,
 } from './publishing'
 import { date } from './ui'
+import type { Upload as UploadResult } from './cloud'
 
 export type ApiError = Error & { status?: number; body?: { conflict?: { latest?: number } } }
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -149,6 +150,9 @@ export function DraftBar({
 }) {
   const [dialog, show] = useState<Dialog>()
   const [note, setNote] = useState('')
+  /** Outcome of the last publish's cloud upload. A failure offers a retry. */
+  const [upload, setUpload] = useState<{ ok: boolean; text: string }>()
+  useEffect(() => setUpload(undefined), [draft.id])
   const { state } = autosave
   const latest = (id: string) =>
     api<VersionInfo[]>('tests/' + id + '/versions').then((list) =>
@@ -171,6 +175,7 @@ export function DraftBar({
   }, [state.kind])
   async function open() {
     setNote('')
+    setUpload(undefined)
     if (state.kind === 'conflict') return conflicted('draft', state.message)
     const t = await autosave.flush()
     if (!t) throw Error(parseDefinitionMessage(draft) ?? 'Make a change before publishing')
@@ -191,11 +196,14 @@ export function DraftBar({
     try {
       const t = await autosave.flush()
       if (!t) return
-      const r = await api<{ test: Listed; version: VersionInfo }>('tests/' + t.id + '/publish', {
-        summary: dialog.summary,
-        version: t.version,
-        base: base ?? t.base,
-      })
+      const r = await api<{ test: Listed; version: VersionInfo; cloud?: UploadResult }>(
+        'tests/' + t.id + '/publish',
+        {
+          summary: dialog.summary,
+          version: t.version,
+          base: base ?? t.base,
+        },
+      )
       edit((p) =>
         p && p.id === t.id
           ? ({ ...p, published: r.test.published, base: r.test.base, changed: false } as Test)
@@ -203,6 +211,16 @@ export function DraftBar({
       )
       show(undefined)
       setNote('Published v' + r.version.number)
+      setUpload(
+        r.cloud &&
+          (r.cloud.ok
+            ? {
+                ok: true,
+                text:
+                  r.cloud.status === 'uploaded' ? 'Uploaded to the cloud' : 'Already in the cloud',
+              }
+            : { ok: false, text: 'Cloud upload failed: ' + r.cloud.message }),
+      )
       await refresh()
     } catch (e) {
       const err = e as ApiError
@@ -264,6 +282,24 @@ export function DraftBar({
           <span className={['invalid', 'conflict', 'error'].includes(state.kind) ? 'stop' : ''}>
             {status}
           </span>
+        )}
+        {upload && (
+          <span className={upload.ok ? '' : 'stop'} role="status">
+            {upload.text}
+          </span>
+        )}
+        {upload && !upload.ok && (
+          <button
+            disabled={lock}
+            onClick={() =>
+              guard(async () => {
+                await api('cloud/push', { test: draft.id })
+                setUpload({ ok: true, text: 'Uploaded to the cloud' })
+              })
+            }
+          >
+            <RefreshCw /> Retry upload
+          </button>
         )}
       </span>
       <div className="grow" />

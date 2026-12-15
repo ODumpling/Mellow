@@ -135,8 +135,30 @@ Each step reads as a plain-language sentence above its fields, for example Click
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves its run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values other than variable references are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
-- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
+- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. The cloud API (see [Cloud](#cloud)) syncs published versions only; it does not run tests yet. No hosted service or infrastructure is provisioned.
 - See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
+
+## Cloud
+
+The cloud API stores projects, tests, published versions and suites in PostgreSQL. Drafts stay in the local workspace; only published versions sync.
+
+```sh
+npm run cloud                      # serve the API at http://127.0.0.1:4180
+npm run cloud -- token "My team"   # create a project and print its API token
+```
+
+| Variable            | Default         | Purpose                                                            |
+| ------------------- | --------------- | ------------------------------------------------------------------ |
+| `DATABASE_URL`      | none            | PostgreSQL connection string. Without it, embedded PGlite is used. |
+| `MELLOW_CLOUD_DATA` | `.mellow-cloud` | PGlite data directory when `DATABASE_URL` is not set.              |
+| `CLOUD_PORT`        | `4180`          | API port.                                                          |
+| `CLOUD_HOST`        | `127.0.0.1`     | API bind address.                                                  |
+
+The first start with an empty database creates **Default project** and prints its API token once. Tokens are project scoped, sent as `Authorization: Bearer <token>`, and stored only as SHA-256 hashes. `GET /health` needs no token; everything under `/v1` does.
+
+Open **Cloud** in the app, enter the API URL and token, and choose **Connect**. The token is checked against the API before it is kept. Electron keeps it encrypted with `safeStorage`, whose key lives in the macOS Keychain (Windows DPAPI, Linux secret service). `npm run dev` has no OS credential store and keeps it in `.mellow/cloud-credentials.json` (mode 600), which the Cloud page labels as such. While connected, **Publish** also uploads the new version and reports whether the upload succeeded. Publishing never fails because of the cloud: **Retry upload** sends every local version of the test again. The Cloud page lists each cloud test's versions and **Pull** adds one to the workspace. A pulled newest version replaces the draft only when the draft has no unpublished changes; otherwise publishing that draft reports that a newer version exists. Version numbers are immutable on both sides: a different version under an existing number is refused, never overwritten.
+
+Migrations live in [cloud/migrations](cloud/migrations) as `NNNN_slug.sql`, where `NNNN` is the GitHub issue number times ten plus a sequence digit (`0180_core.sql` is the first migration of #18, `0190_…` the first of #19). Parallel branches therefore never collide, and a duplicate number stops the API from starting. Migrations apply in order at start, once each, and are never edited after merging.
 
 ## Verify
 
