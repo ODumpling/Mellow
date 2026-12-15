@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   FlaskConical,
@@ -10,8 +10,12 @@ import {
   ChevronDown,
   ArrowLeft,
   Trash2,
-  ArrowUp,
-  ArrowDown,
+  GripVertical,
+  Eye,
+  EyeOff,
+  Undo2,
+  Redo2,
+  PowerOff,
   Disc,
   Square,
   Pause,
@@ -37,7 +41,14 @@ import {
   TriangleAlert,
   Crosshair,
 } from 'lucide-react'
-import { active, type Run, type Env, type PickerState, type Summary } from './model'
+import {
+  active,
+  type Run,
+  type Env,
+  type InspectorState,
+  type PickerState,
+  type Summary,
+} from './model'
 import {
   SCHEMA_VERSION,
   actions,
@@ -65,6 +76,8 @@ import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
 import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
+import { describeStep, moveStep, setDisabled } from './editor'
+import { useUndo } from './useUndo'
 import './style.css'
 type State = {
   tests: Listed[]
@@ -74,6 +87,7 @@ type State = {
   paused: boolean
   steps: Step[]
   picker?: PickerState
+  inspector?: InspectorState
 }
 async function api<T = any>(
   url: string,
@@ -275,6 +289,49 @@ function App() {
     return next
   }
   const autosave = useAutosave(draft, edit, api)
+  const changes = useUndo(draft, edit, !!draft && !busy)
+  /** Track a freshly loaded test as saved, with a fresh undo history. */
+  const loaded = (t?: Test) => {
+    changes.clear()
+    autosave.reset(t)
+  }
+  // Selected step: highlighted in the open browser (Show in browser or the recorder window).
+  const [focused, select] = useState<string>(),
+    [shown, setShown] = useState<{ open: boolean; step?: string; matches?: number }>()
+  // Reordering: the step being dragged and the row under it, then focus back on the moved handle.
+  const [moving, setMoving] = useState<{ from: number; over?: number }>(),
+    [announcement, announce] = useState(''),
+    [refocus, setRefocus] = useState<string>()
+  const handles = useRef(new Map<string, HTMLButtonElement>())
+  useEffect(() => {
+    if (!refocus) return
+    handles.current.get(refocus)?.focus()
+    setRefocus(undefined)
+  }, [refocus])
+  function reorder(from: number, to: number) {
+    if (!draft) return
+    const next = moveStep(draft.steps, from, to)
+    if (next === draft.steps) return
+    changes.change({ steps: next })
+    announce('Step ' + (from + 1) + ' moved to position ' + (next.indexOf(draft.steps[from]) + 1))
+  }
+  const inspecting = !!state.inspector
+  const chosen = draft ? draft.steps.findIndex((s) => s.id === focused) : -1
+  const chosenStep = chosen >= 0 ? draft!.steps[chosen] : undefined
+  // Re-highlight when the selection, its position or its target changes while a browser is open.
+  const showKey =
+    chosenStep && (inspecting || state.recording)
+      ? JSON.stringify([chosen, chosenStep.id, chosenStep.action, chosenStep.target])
+      : ''
+  useEffect(() => {
+    if (!showKey || !chosenStep) return
+    const timer = setTimeout(
+      () =>
+        api<typeof shown>('inspect', { step: chosenStep, index: chosen }).then(setShown, () => {}),
+      200,
+    )
+    return () => clearTimeout(timer)
+  }, [showKey])
   const guard = async (fn: () => Promise<void>) => {
     warn('')
     try {
@@ -301,7 +358,7 @@ function App() {
       if (!closed)
         timer = window.setTimeout(
           tick,
-          running || rec || picking || (run && active(run)) ? 450 : 4000,
+          running || rec || picking || inspecting || (run && active(run)) ? 450 : 4000,
         )
     }
     tick()
@@ -309,7 +366,7 @@ function App() {
       closed = true
       clearTimeout(timer)
     }
-  }, [run?.id, running, rec, picking, page])
+  }, [run?.id, running, rec, picking, inspecting, page])
   async function navigate(name: string) {
     if (rec || busy) return
     // Drafts autosave. Leaving saves pending edits first.
@@ -329,8 +386,9 @@ function App() {
       updated: 0,
       steps: [createStep(blank('Open'))],
     }
-    autosave.reset(next)
+    loaded(next)
     edit(next)
+    select(undefined)
     warn('')
   }
   /** Autosave the draft now. Breakpoints of a new test move to its saved ID. */
@@ -458,6 +516,8 @@ function App() {
       parseDefinition(next)
       const saved = await api<Test>('tests', next)
       await api('picker/close', {})
+      // The repair is one undo level, like any other edit.
+      changes.remember(draft)
       autosave.reset(saved)
       edit(saved)
       await refresh()
@@ -546,7 +606,7 @@ function App() {
                   api={api}
                   draft={draft}
                   edit={edit}
-                  autosave={autosave}
+                  autosave={{ ...autosave, reset: loaded }}
                   lock={lock}
                   guard={guard}
                   refresh={async () => {
@@ -576,14 +636,70 @@ function App() {
                 placeholder="Name your test"
                 aria-label="Test name"
                 value={draft.name}
-                onChange={(e) => edit({ ...draft, name: e.target.value })}
+                onChange={(e) => changes.change({ name: e.target.value }, 'name')}
               />
               <div className="row">
                 <h3>Test steps</h3>
                 <span className="count">{draft.steps.length}</span>
                 <div className="grow" />
                 <button
-                  disabled={busy || picking}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                  disabled={lock || !changes.canUndo}
+                  onClick={changes.undo}
+                >
+                  <Undo2 />
+                </button>
+                <button
+                  title="Redo (Ctrl+Shift+Z)"
+                  aria-label="Redo"
+                  disabled={lock || !changes.canRedo}
+                  onClick={changes.redo}
+                >
+                  <Redo2 />
+                </button>
+                <button
+                  disabled={busy || picking || rec}
+                  title="Open a browser at the selected step and highlight its target"
+                  onClick={() =>
+                    guard(async () => {
+                      if (!selected) throw Error('Create an environment first')
+                      const at =
+                        chosenStep ?? draft.steps.find((s) => !isPageStep(s)) ?? draft.steps[0]
+                      wait(true)
+                      try {
+                        select(at.id)
+                        const opened = await api<InspectorState>('inspect/open', {
+                          env: selected.id,
+                          steps: draft.steps,
+                          step: at.id,
+                        })
+                        setShown({ open: true, step: opened.step, matches: opened.matches })
+                        await refresh()
+                      } finally {
+                        wait(false)
+                      }
+                    })
+                  }
+                >
+                  <Eye />
+                  {inspecting && chosen >= 0 ? 'Replay to step ' + (chosen + 1) : 'Show in browser'}
+                </button>
+                {inspecting && (
+                  <button
+                    onClick={() =>
+                      guard(async () => {
+                        await api('inspect/close', {})
+                        setShown(undefined)
+                        await refresh()
+                      })
+                    }
+                  >
+                    <EyeOff /> Close browser
+                  </button>
+                )}
+                <button
+                  disabled={busy || picking || inspecting}
                   className={rec ? 'stop' : ''}
                   onClick={() =>
                     guard(async () => {
@@ -591,7 +707,7 @@ function App() {
                       try {
                         if (rec) {
                           const extra = await api<Step[]>('finish', {})
-                          edit({ ...draft, steps: [...draft.steps, ...extra] })
+                          if (extra.length) changes.change({ steps: [...draft.steps, ...extra] })
                           setRec(false)
                         } else {
                           if (!selected) throw Error('Create an environment first')
@@ -647,6 +763,28 @@ function App() {
                       .join(', ') +
                     '.'}
               </p>
+              <p>
+                Drag a step by its handle, or focus the handle and press the Up and Down arrow keys,
+                to reorder. Disabled steps stay in the test and are skipped when it runs. Show in
+                browser replays the steps before the selected step, then highlights its target;
+                select another step to highlight it there.
+              </p>
+              {(inspecting || rec) && chosenStep && shown?.open && shown.step === chosenStep.id && (
+                <p className="shown" role="status">
+                  <Crosshair />
+                  {isPageStep(chosenStep)
+                    ? 'Step ' + (chosen + 1) + ' has no element to highlight.'
+                    : !shown.matches
+                      ? 'Step ' +
+                        (chosen + 1) +
+                        ' matches nothing on the browser’s current page.' +
+                        (inspecting ? ' Replay to step ' + (chosen + 1) + ' to reach it.' : '')
+                      : 'Step ' +
+                        (chosen + 1) +
+                        ' is highlighted in the browser · ' +
+                        (shown.matches === 1 ? '1 match' : shown.matches + ' matches')}
+                </p>
+              )}
               {state.picker && (
                 <RepairPanel
                   picker={state.picker}
@@ -662,25 +800,98 @@ function App() {
                 />
               )}
               <fieldset disabled={lock}>
+                <span className="sr-only" role="status">
+                  {announcement}
+                </span>
                 {draft.steps.map((s, i) => {
-                  const change = (steps: Step[]) => edit({ ...draft, steps })
-                  const patch = (update: Partial<Step>) =>
-                    change(draft.steps.map((v, j) => (j === i ? ({ ...v, ...update } as Step) : v)))
-                  const move = (by: number) => {
-                    const a = [...draft.steps]
-                    a.splice(i, 1)
-                    a.splice(i + by, 0, s)
-                    change(a)
-                  }
+                  const change = (steps: Step[]) => changes.change({ steps })
+                  // Typing into one field of one step is a single undo level.
+                  const patch = (update: Partial<Step>, typing?: string) =>
+                    changes.change(
+                      {
+                        steps: draft.steps.map((v, j) =>
+                          j === i ? ({ ...v, ...update } as Step) : v,
+                        ),
+                      },
+                      typing && s.id + ':' + typing,
+                    )
                   const finding = findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
                   const flagged =
                     finding && finding.target === JSON.stringify(s.target) ? finding : undefined
                   return (
                     <Fragment key={s.id}>
-                      <div className="step row">
+                      <div
+                        className={
+                          'step row' +
+                          (s.id === focused ? ' selected' : '') +
+                          (s.disabled ? ' off' : '') +
+                          (moving && moving.over === i && moving.from !== i
+                            ? moving.from < i
+                              ? ' dropAfter'
+                              : ' dropBefore'
+                            : '')
+                        }
+                        role="group"
+                        aria-label={'Step ' + (i + 1)}
+                        onFocus={() => select(s.id)}
+                        onClick={() => select(s.id)}
+                        onDragOver={(e) => {
+                          if (!moving) return
+                          e.preventDefault()
+                          if (moving.over !== i) setMoving({ ...moving, over: i })
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          if (moving) reorder(moving.from, i)
+                          setMoving(undefined)
+                        }}
+                      >
+                        <p className="sentence">
+                          {s.disabled && <span className="chip">Disabled · skipped</span>}
+                          <span>{describeStep(s)}</span>
+                        </p>
+                        <button
+                          className="handle"
+                          draggable
+                          aria-label={'Reorder step ' + (i + 1)}
+                          title="Drag, or press the Up and Down arrow keys, to reorder"
+                          ref={(el) => {
+                            if (el) handles.current.set(s.id, el)
+                            else handles.current.delete(s.id)
+                          }}
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move'
+                            e.dataTransfer.setData('text/plain', s.id)
+                            const row = e.currentTarget.closest('.step')
+                            if (row) e.dataTransfer.setDragImage(row, 16, 16)
+                            setMoving({ from: i })
+                          }}
+                          onDragEnd={() => setMoving(undefined)}
+                          onKeyDown={(e) => {
+                            const to = (
+                              {
+                                ArrowUp: i - 1,
+                                ArrowDown: i + 1,
+                                Home: 0,
+                                End: draft.steps.length - 1,
+                              } as Record<string, number>
+                            )[e.key]
+                            if (to === undefined) return
+                            e.preventDefault()
+                            reorder(i, to)
+                            setRefocus(s.id)
+                          }}
+                        >
+                          <GripVertical />
+                        </button>
                         <button
                           className={'gutter' + (breakpoints(draft.id).includes(s.id) ? ' on' : '')}
-                          title={'Pause before step ' + (i + 1)}
+                          title={
+                            s.disabled
+                              ? 'Disabled steps are skipped and never pause'
+                              : 'Pause before step ' + (i + 1)
+                          }
+                          disabled={s.disabled}
                           aria-pressed={breakpoints(draft.id).includes(s.id)}
                           onClick={() => {
                             const marks = breakpoints(draft.id)
@@ -717,7 +928,7 @@ function App() {
                             className="grow"
                             placeholder="Path or URL"
                             value={s.target}
-                            onChange={(e) => patch({ target: e.target.value })}
+                            onChange={(e) => patch({ target: e.target.value }, 'target')}
                           />
                         ) : (
                           <>
@@ -760,7 +971,7 @@ function App() {
                               placeholder={hints[s.target.by]}
                               value={s.target.value}
                               onChange={(e) =>
-                                patch({ target: { ...s.target, value: e.target.value } })
+                                patch({ target: { ...s.target, value: e.target.value } }, 'target')
                               }
                             />
                           </>
@@ -777,7 +988,7 @@ function App() {
                                     : 'Value'
                               }
                               value={s.value}
-                              onChange={(e) => patch({ value: e.target.value })}
+                              onChange={(e) => patch({ value: e.target.value }, 'value')}
                             />
                             <button
                               title="Use variable"
@@ -824,15 +1035,19 @@ function App() {
                         >
                           <ArrowRightToLine />
                         </button>
-                        <button title="Move up" disabled={!i} onClick={() => move(-1)}>
-                          <ArrowUp />
-                        </button>
                         <button
-                          title="Move down"
-                          disabled={i === draft.steps.length - 1}
-                          onClick={() => move(1)}
+                          title="Disable step"
+                          aria-pressed={!!s.disabled}
+                          className={s.disabled ? 'on' : ''}
+                          onClick={() =>
+                            change(
+                              draft.steps.map((v, j) =>
+                                j === i ? setDisabled(v, !v.disabled) : v,
+                              ),
+                            )
+                          }
                         >
-                          <ArrowDown />
+                          <PowerOff />
                         </button>
                         <button
                           title="Delete step"
@@ -861,7 +1076,7 @@ function App() {
                   )
                 })}
                 <button
-                  onClick={() => edit({ ...draft, steps: [...draft.steps, createStep(blank())] })}
+                  onClick={() => changes.change({ steps: [...draft.steps, createStep(blank())] })}
                 >
                   <Plus />
                   Add step
@@ -1317,6 +1532,7 @@ function Report({
                   {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
                   {i + 1}. {s.action}
                   <label>{describeTarget(s.target)}</label>
+                  {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
                   {i === r.passed && <em className="Passed">Last success</em>}
                   {i === r.failed && <em className="Failed">First failure</em>}
                   {i === next && <em className="Paused">Paused before this step</em>}
@@ -1337,7 +1553,12 @@ function Report({
               <img src={'/images/' + frame.image} alt={'After step ' + (index + 1)} />
             ) : (
               <span>
-                <Camera /> {live ? 'Capturing…' : 'Snapshot unavailable'}
+                <Camera />{' '}
+                {frame?.skipped
+                  ? 'Step ' + (index + 1) + ' is disabled and was skipped'
+                  : live
+                    ? 'Capturing…'
+                    : 'Snapshot unavailable'}
               </span>
             )}
           </div>

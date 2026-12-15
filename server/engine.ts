@@ -199,6 +199,19 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
         p.removeAllListeners(e)
     for (const s of steps) {
+      // Disabled steps are reported as skipped, keeping one frame per step, and never pause.
+      if (s.disabled) {
+        if (ctrl.cancel) break
+        i = r.frames.length
+        r.frames.push({ step: s.id, start: now(), end: now(), skipped: true })
+        save()
+        // Run to here a disabled step: pause after it. Step continues to the next enabled step.
+        if (s.id === ctrl.through) {
+          ctrl.once = false
+          ctrl.paused = true
+        }
+        continue
+      }
       // Breakpoint: pause before this step. Step or resume then executes it.
       if (ctrl.breakpoints?.has(s.id)) ctrl.paused = true
       if (ctrl.paused) {
@@ -318,13 +331,61 @@ export async function record(
   }
 }
 
-/** Highlights every element the target matches in the picker page. */
-export async function preview(p: Page, t: Target) {
-  return locate(p, t).evaluateAll((els) =>
-    (
-      window as unknown as { mellowPicker: { highlight(e: Element[]): number } }
-    ).mellowPicker.highlight(els),
+/** In-page scripts. highlight.js draws target overlays; picker.js and capture.js need locator.js. */
+async function pageScripts(p: Page, names: string[]) {
+  for (const name of names) {
+    await p.addInitScript({ path: script(name) })
+    await p.evaluate(readFileSync(script(name), 'utf8'))
+  }
+}
+
+type Overlay = { mellowHighlight?: { highlight(e: Element[], name?: string): number } }
+/**
+ * Highlights every element the target matches in an open browser page and returns the count,
+ * labelled with `name` (e.g. `Step 3`). No target clears the highlight. Adds the overlay script
+ * first when the page does not have it yet (e.g. the recorder window).
+ */
+export async function showTarget(p: Page, t: Target | undefined, name?: string) {
+  if (!(await p.evaluate(() => !!(window as Overlay).mellowHighlight)))
+    await pageScripts(p, ['highlight.js'])
+  if (!t) return p.evaluate(() => (window as Overlay).mellowHighlight!.highlight([]))
+  return locate(p, t).evaluateAll(
+    (els, text) => (window as Overlay).mellowHighlight!.highlight(els, text),
+    name,
   )
+}
+/** Highlights every element the target matches in the picker page. */
+export const preview = (p: Page, t: Target) => showTarget(p, t)
+
+/**
+ * Opens a page at the state before `steps[index]`: the environment start page when the test does
+ * not begin with Open, then every earlier enabled step. Earlier steps may change application data.
+ */
+async function replay(
+  browser: Browser,
+  base: string,
+  steps: Step[],
+  index: number,
+  what: string,
+  vars?: Record<string, string>,
+) {
+  const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+  p.setDefaultTimeout(timeouts.step)
+  if (steps[0]?.action !== 'Open')
+    await p.goto(address(base, '.'), {
+      waitUntil: 'domcontentloaded',
+      timeout: timeouts.navigation,
+    })
+  for (const [i, earlier] of steps.slice(0, index).entries())
+    if (!earlier.disabled)
+      try {
+        await perform(p, earlier, base, undefined, vars)
+      } catch (e) {
+        throw Error(
+          'Step ' + (i + 1) + ' failed before ' + what + ': ' + (e as Error).message.split('\n')[0],
+        )
+      }
+  return p
 }
 
 /**
@@ -345,24 +406,7 @@ export async function openPicker(
   if (!s || isPageStep(s)) throw Error('Choose a step that targets an element')
   const browser = await chromium.launch({ headless })
   try {
-    const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
-    p.setDefaultTimeout(timeouts.step)
-    if (steps[0]?.action !== 'Open')
-      await p.goto(address(base, '.'), {
-        waitUntil: 'domcontentloaded',
-        timeout: timeouts.navigation,
-      })
-    for (const [i, earlier] of steps.slice(0, index).entries())
-      try {
-        await perform(p, earlier, base, undefined, vars)
-      } catch (e) {
-        throw Error(
-          'Step ' +
-            (i + 1) +
-            ' failed before the picker opened: ' +
-            (e as Error).message.split('\n')[0],
-        )
-      }
+    const p = await replay(browser, base, steps, index, 'the picker opened', vars)
     let latest = 0
     await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown) => {
       if (frame !== p.mainFrame() || !Array.isArray(raw)) return
@@ -382,13 +426,41 @@ export async function openPicker(
       Object.assign(state, { status: 'picked', candidates, choice: Math.max(0, unique) })
       await preview(p, candidates[state.choice!]).catch(() => {})
     })
-    for (const name of ['locator.js', 'picker.js']) {
-      await p.addInitScript({ path: script(name) })
-      await p.evaluate(readFileSync(script(name), 'utf8'))
-    }
+    await pageScripts(p, ['locator.js', 'highlight.js', 'picker.js'])
     p.on('close', () => void browser.close())
     browser.on('disconnected', done)
     state.status = 'ready'
+    return { browser, page: p }
+  } catch (e) {
+    await browser.close()
+    throw e
+  }
+}
+
+/**
+ * Editor "Show in browser": a browser at the state before `steps[index]`, replayed like the picker,
+ * where the editor highlights the selected step's target. Nothing is picked or saved.
+ */
+export async function openInspector(
+  base: string,
+  steps: Step[],
+  index: number,
+  done: () => void,
+  headless = false,
+  vars?: Record<string, string>,
+) {
+  if (!steps[index]) throw Error('Choose a step')
+  const browser = await chromium.launch({ headless })
+  try {
+    const p = await replay(browser, base, steps, index, 'the browser opened', vars)
+    await pageScripts(p, ['highlight.js'])
+    await p.evaluate(() =>
+      (
+        window as unknown as { mellowHighlight: { message(t: string): void } }
+      ).mellowHighlight.message('Mellow · Select a step in the editor to show its target here'),
+    )
+    p.on('close', () => void browser.close())
+    browser.on('disconnected', done)
     return { browser, page: p }
   } catch (e) {
     await browser.close()

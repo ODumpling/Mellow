@@ -43,6 +43,8 @@ export type Frame = {
   interrupted?: boolean
   /** Elements the step's target matched. 0 means not found; more than 1 is ambiguous. */
   matches?: number
+  /** The step is disabled in the definition and was not executed. */
+  skipped?: boolean
 }
 /** Local debugger session for a run. Not part of the test definition. */
 export type Debug = {
@@ -80,6 +82,14 @@ export function address(base: string, path: string) {
 }
 /** A target proposed by the repair picker with the number of elements it matches. */
 export type Candidate = Target & { matches: number }
+/** Open Show in browser session, polled by the editor through /api/state. */
+export type InspectorState = {
+  /** ID of the step last shown. */
+  step: string
+  status: 'opening' | 'ready'
+  /** Elements the shown step's target matched. Absent for page steps. */
+  matches?: number
+}
 /** Open repair picker session, polled by the editor through /api/state. */
 export type PickerState = {
   /** ID of the step being repaired. */

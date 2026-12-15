@@ -86,7 +86,9 @@ test('Mellow workspace', async (t) => {
     assert.equal(new Set(before).size, 2)
     // Step IDs survive renames, reorders and action changes.
     await p.getByLabel('Test name').fill('Edited')
-    await p.getByTitle('Move down').first().click()
+    // Keyboard reorder: focus the first step's handle and press Down.
+    await p.getByLabel('Reorder step 1').press('ArrowDown')
+    await p.getByText('Step 1 moved to position 2').waitFor()
     await p.getByLabel('Action').first().selectOption('Check text')
     await p.getByLabel('Value').fill('Linen')
     // Validation runs in the editor: invalid drafts are reported, not saved.

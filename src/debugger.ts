@@ -22,7 +22,8 @@ export type Previous = { frames: Pick<Frame, 'step'>[]; requests: RequestInfo[] 
 /**
  * Steps up to and including `through` that may change application data when executed again:
  * every Click, Fill, Select or Press step, plus any step that sent a request other than
- * GET, HEAD or OPTIONS in an earlier run (matched by stable step ID).
+ * GET, HEAD or OPTIONS in an earlier run (matched by stable step ID). Disabled steps never
+ * execute, so they are never a risk.
  */
 export function risks(steps: Step[], through: string, previous: Previous[] = []): Risk[] {
   const end = steps.findIndex((s) => s.id === through)
@@ -41,6 +42,7 @@ export function risks(steps: Step[], through: string, previous: Previous[] = [])
     }
   const out: Risk[] = []
   for (const [index, s] of steps.slice(0, end + 1).entries()) {
+    if (s.disabled) continue
     const reasons: string[] = []
     if (INTERACTIONS.includes(s.action)) reasons.push(s.action + ' acts on the page')
     for (const r of sent.get(s.id) ?? []) reasons.push('Sent ' + r + ' in an earlier run')
@@ -56,7 +58,7 @@ export const warning = (found: Risk[]) =>
   '. Confirm to run them.'
 
 /** A step that finished without an error and was not interrupted by stopping the run. */
-export const succeeded = (f: Frame) => !!f.end && !f.error && !f.interrupted
+export const succeeded = (f: Frame) => !!f.end && !f.error && !f.interrupted && !f.skipped
 
 /** Index of the last successful step before the first failure, and of the first failure. */
 export function milestones(frames: Frame[]) {

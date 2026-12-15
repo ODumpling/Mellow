@@ -82,9 +82,17 @@ const elementStep = {
    * May contain variable references, see `resolve`. */
   value,
 }
+/** Editor state kept on every step. Optional and additive: no schema version bump. */
+const stepFlags = {
+  /** Disabled steps stay in the test but the runner skips them. `false` is stored as absent. */
+  disabled: z
+    .boolean()
+    .transform((v) => v || undefined)
+    .optional(),
+}
 export const step = z.discriminatedUnion('action', [
-  z.object({ id: stepId, ...pageStep }),
-  z.object({ id: stepId, ...elementStep }),
+  z.object({ id: stepId, ...pageStep, ...stepFlags }),
+  z.object({ id: stepId, ...elementStep, ...stepFlags }),
 ])
 /** A step before it has an ID, as sent by the recorder. */
 export const stepDraft = z.discriminatedUnion('action', [z.object(pageStep), z.object(elementStep)])

@@ -5,7 +5,15 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
-import { environment, active, address, type Env, type PickerState, type Run } from '../src/model.ts'
+import {
+  environment,
+  active,
+  address,
+  type Env,
+  type InspectorState,
+  type PickerState,
+  type Run,
+} from '../src/model.ts'
 import {
   SCHEMA_VERSION,
   createStep,
@@ -20,7 +28,16 @@ import {
   type Test,
 } from '../src/definition.ts'
 import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
-import { execute, openPicker, preview, record, type Control, type Recorder } from './engine.ts'
+import {
+  execute,
+  openInspector,
+  openPicker,
+  preview,
+  record,
+  showTarget,
+  type Control,
+  type Recorder,
+} from './engine.ts'
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
@@ -31,7 +48,7 @@ import { publishing, ConflictError } from './publishing.ts'
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
 
-/** `headless` runs the repair picker without a window (tests). */
+/** `headless` runs the repair picker and the Show in browser inspector without a window (tests). */
 export async function start(port = 4173, root = resolve('.mellow'), options = { headless: false }) {
   const app = Fastify()
   const images = join(root, 'images')
@@ -114,6 +131,8 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     recorder: Recorder = {}
   let picker: Awaited<ReturnType<typeof openPicker>> | undefined,
     pickerState: PickerState | undefined
+  let inspector: Awaited<ReturnType<typeof openInspector>> | undefined,
+    inspectorState: InspectorState | undefined
   let origin = ''
   app.addHook('onRequest', async (req, res) => {
     if (
@@ -150,6 +169,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     paused: !!recording && !!recorder.paused,
     steps,
     picker: pickerState,
+    inspector: inspectorState,
   }))
   app.post('/api/tests', async (req) => {
     const body = (req.body ?? {}) as Partial<Test>,
@@ -295,6 +315,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
   app.post('/api/record', async (req) => {
     if (recording || starting) throw Error('Recorder is busy')
     if (pickerState) throw Error('Close the repair picker first')
+    if (inspectorState) throw Error('Close the Show in browser window first')
     // Start from the test's Open path, or from the environment's base URL with a new Open step.
     const { env, path } = z.object({ env: z.string(), path: z.string().optional() }).parse(req.body)
     const base = get<Env>('env', env).url
@@ -330,7 +351,8 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
   // Repair picker: replay the steps before a broken step in a visible browser and pick a new target.
   // The service never saves the pick; the editor saves it after the tester confirms.
   app.post('/api/picker', async (req) => {
-    if (pickerState || recording || starting) throw Error('Close the open browser first')
+    if (pickerState || inspectorState || recording || starting)
+      throw Error('Close the open browser first')
     const body = z
       .object({ env: z.string(), steps: z.array(step).min(1).max(200), step: z.string() })
       .parse(req.body)
@@ -368,6 +390,59 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     pickerState = picker = undefined
     return { ok: true }
   })
+  // Show in browser: replay the steps before the selected step in a visible browser, then highlight
+  // the selected step's target there. Selecting another step highlights it in the open page.
+  app.post('/api/inspect/open', async (req) => {
+    if (pickerState || recording || starting) throw Error('Close the open browser first')
+    const body = z
+      .object({ env: z.string(), steps: z.array(step).min(1).max(200), step: z.string() })
+      .parse(req.body)
+    const index = body.steps.findIndex((s) => s.id === body.step)
+    const env = get<Env>('env', body.env)
+    await inspector?.browser.close()
+    const state: InspectorState = (inspectorState = { step: body.step, status: 'opening' })
+    try {
+      inspector = await openInspector(
+        env.url,
+        body.steps,
+        index,
+        () => {
+          if (inspectorState === state) inspectorState = inspector = undefined
+        },
+        options.headless,
+        env.variables,
+      )
+      state.status = 'ready'
+      const s = body.steps[index]
+      if (typeof s.target !== 'string')
+        state.matches = await showTarget(inspector.page, s.target, 'Step ' + (index + 1))
+      return state
+    } catch (e) {
+      if (inspectorState === state) inspectorState = undefined
+      throw e
+    }
+  })
+  // Highlight a step's target in the open browser: Show in browser, else the recorder window.
+  app.post('/api/inspect', async (req) => {
+    const body = z.object({ step, index: z.number().int().min(0) }).parse(req.body)
+    const page = inspector?.page ?? recording?.contexts()[0]?.pages()[0]
+    if (!page || page.isClosed()) return { open: false }
+    const s = body.step
+    // Page steps (Open, Check URL) have no element to show: this clears the previous highlight.
+    const shown = await showTarget(
+      page,
+      typeof s.target === 'string' ? undefined : s.target,
+      'Step ' + (body.index + 1),
+    )
+    const matches = typeof s.target === 'string' ? undefined : shown
+    if (inspector && inspectorState) Object.assign(inspectorState, { step: s.id, matches })
+    return { open: true, step: s.id, matches }
+  })
+  app.post('/api/inspect/close', async () => {
+    await inspector?.browser.close()
+    inspectorState = inspector = undefined
+    return { ok: true }
+  })
   await app.register(files, { root: resolve('dist') })
   // Images are content-addressed, so a prefetched image is reused when its step is shown.
   await app.register(files, {
@@ -385,6 +460,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     }
     await recording?.close()
     await picker?.browser.close()
+    await inspector?.browser.close()
     await tail
     db.close()
   })
@@ -412,8 +488,8 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
   for (const run of summaries())
     if (active(run))
       put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
-  // Test hook: the open repair picker page.
-  return { origin, app, picker: () => picker?.page }
+  // Test hooks: the open repair picker and Show in browser pages.
+  return { origin, app, picker: () => picker?.page, inspector: () => inspector?.page }
 }
 if (process.argv[1]?.endsWith('index.ts'))
   start(Number(process.env.PORT || 4173)).then(({ origin }) =>
