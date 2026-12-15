@@ -29,6 +29,8 @@ const start = z.object({
   environment: z
     .object({ id: z.string().min(1).max(100), revision: z.number().int().min(1).optional() })
     .optional(),
+  /** Upload detailed evidence even when the run passes. */
+  diagnostic: z.boolean().optional(),
 })
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -69,6 +71,7 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
       target,
       environmentId: body.environment?.id,
       environmentRevision,
+      diagnostic: body.diagnostic,
     })
     return reply.code(201).send(await findRun(project, id))
   })
@@ -87,10 +90,11 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
       environmentId: string | null
       environmentRevision: number | null
       target: RunTarget
+      diagnostic: boolean
       created: number
     }>(
       `SELECT id::text, test_id AS "testId", version, environment_id AS "environmentId",
- environment_revision AS "environmentRevision", target,
+ environment_revision AS "environmentRevision", target, diagnostic,
  round(extract(epoch FROM created_at) * 1000)::float8 AS created
  FROM runs WHERE project_id = $1 AND id = $2`,
       [project, id],

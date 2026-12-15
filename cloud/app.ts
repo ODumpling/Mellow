@@ -8,10 +8,19 @@ import { testRoutes } from './routes/tests.ts'
 import { suiteRoutes } from './routes/suites.ts'
 import { environmentRoutes } from './routes/environments.ts'
 import { runRoutes } from './routes/runs.ts'
+import { evidenceDownload, evidenceRoutes } from './routes/evidence.ts'
 import type { Queue } from './queue.ts'
+import type { ObjectStore } from './storage.ts'
 
-/** What every route plugin receives. Later services (queue, object storage) are added here. */
-export type CloudDeps = { db: Db; queue: Queue }
+/** What every route plugin receives. */
+export type CloudDeps = {
+  db: Db
+  queue: Queue
+  /** Private evidence storage (cloud/storage.ts). */
+  store: ObjectStore
+  /** Public origin of this API for signed download links. Default: the request's host. */
+  publicUrl?: string
+}
 
 /**
  * The cloud API. Every route under /v1 is authenticated with a project-scoped bearer token and
@@ -33,6 +42,8 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
     return reply.code(500).send({ message: 'Internal error' })
   })
   app.get('/health', async () => ({ ok: true, database: deps.db.kind }))
+  // Signed evidence links (fs driver) carry their own authorisation instead of a token.
+  if (deps.store.signer) evidenceDownload(app, deps.store, deps.store.signer)
   await app.register(
     async (api) => {
       api.addHook('onRequest', authenticate(deps.db))
@@ -41,6 +52,7 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(suiteRoutes, deps)
       await api.register(environmentRoutes, deps)
       await api.register(runRoutes, deps)
+      await api.register(evidenceRoutes, deps)
     },
     { prefix: '/v1' },
   )
