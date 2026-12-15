@@ -21,8 +21,19 @@ export const environment = z.object({
     .record(variableName, z.string().max(4000))
     .refine((v) => Object.keys(v).length <= 100, 'Use up to 100 variables')
     .optional(),
+  /** Names of secret variables. Their values live in the OS credential store (server/secrets.ts),
+   * never in the workspace, and are redacted from runs as known secrets. */
+  secrets: z
+    .array(variableName)
+    .max(100, 'Use up to 100 variables')
+    .refine((v) => new Set(v).size === v.length, 'Each secret variable is listed once')
+    .optional(),
 })
-export type Env = z.infer<typeof environment> & { id: string }
+export type Env = z.infer<typeof environment> & {
+  id: string
+  /** Secret variables that have a value. Reported by the service; never saved. */
+  secretsSet?: string[]
+}
 export type RequestInfo = {
   method: string
   url: string

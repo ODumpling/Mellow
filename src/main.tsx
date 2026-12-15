@@ -78,6 +78,13 @@ import {
   type Test,
 } from './definition'
 import { expectedRequest, outcome } from './checks'
+import { secretLike, type Migration } from './secrets'
+import {
+  SecretMigration,
+  SecretVariables,
+  type SecretEdits,
+  type SecretStoreInfo,
+} from './SecretVariables'
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { ms } from './RequestPanel'
@@ -107,6 +114,10 @@ type State = {
   steps: Step[]
   picker?: PickerState
   inspector?: InspectorState
+  /** Plain variables that look like secrets, offered for the secret store. */
+  migrations?: Migration[]
+  /** Where secret variable values are kept. */
+  secretStore?: SecretStoreInfo
 }
 async function api<T = any>(
   url: string,
@@ -301,7 +312,8 @@ function App() {
     [busy, wait] = useState(false),
     [sidebar, showSidebar] = useState(true)
   const [environment, configure] = useState<Env>(),
-    [vars, setVars] = useState('')
+    [vars, setVars] = useState(''),
+    [secretEdits, editSecrets] = useState<SecretEdits>({})
   const [breaks, setBreaks] = useState(storedBreakpoints),
     [ask, confirmRun] = useState<Confirmation>(),
     [theme, setTheme] = useState<Theme>(storedTheme)
@@ -328,6 +340,7 @@ function App() {
   }
   const editEnv = (e?: Env) => {
     configure(e)
+    editSecrets({})
     setVars(
       Object.entries(e?.variables ?? {})
         .map(([k, v]) => k + '=' + v)
@@ -735,6 +748,23 @@ function App() {
           </header>
           <main>
             <BrowserNotice api={api} />
+            <SecretMigration
+              migrations={state.migrations ?? []}
+              envs={state.envs}
+              store={state.secretStore}
+              migrate={() =>
+                guard(async () => {
+                  await api('envs/migrate', { migrate: state.migrations })
+                  await refresh()
+                })
+              }
+              keep={() =>
+                guard(async () => {
+                  await api('envs/migrate', { keep: state.migrations })
+                  await refresh()
+                })
+              }
+            />
             {error && (
               <div className="error">
                 {error}
@@ -1219,17 +1249,28 @@ function App() {
                                     // Keep the typed value as the variable's value in the selected
                                     // environment, unless that environment already defines it.
                                     const typed = variablesIn(s.value).length ? '' : s.value
+                                    // A name like password or token becomes a secret variable.
                                     const target = state.envs.find((e) => e.id === selected?.id)
                                     if (
                                       typed &&
                                       target &&
                                       !builtIn.includes(target.id) &&
-                                      !Object.hasOwn(target.variables ?? {}, name)
+                                      !Object.hasOwn(target.variables ?? {}, name) &&
+                                      !target.secrets?.includes(name)
                                     ) {
-                                      await api('envs', {
-                                        ...target,
-                                        variables: { ...target.variables, [name]: typed },
-                                      })
+                                      await api(
+                                        'envs',
+                                        secretLike(name)
+                                          ? {
+                                              ...target,
+                                              secrets: [...(target.secrets ?? []), name],
+                                              secretValues: { [name]: typed },
+                                            }
+                                          : {
+                                              ...target,
+                                              variables: { ...target.variables, [name]: typed },
+                                            },
+                                      )
                                       await refresh()
                                     }
                                     patch({ value: variable(name) })
@@ -1320,7 +1361,11 @@ function App() {
                 </fieldset>
                 {(() => {
                   const names = variablesIn(...draft.steps.filter(s=>!draft.cases?.bindings[s.id]).map((s) => s.value))
-                  const missing = names.filter((n) => !Object.hasOwn(selected?.variables ?? {}, n))
+                  const missing = names.filter(
+                    (n) =>
+                      !Object.hasOwn(selected?.variables ?? {}, n) &&
+                      !selected?.secretsSet?.includes(n),
+                  )
                   return (
                     names.length > 0 && (
                       <p>
@@ -1337,7 +1382,7 @@ function App() {
                 })()}
                 <Versions api={api} draft={draft} />
                 <p>
-                  Use test data only. Passwords and fields marked sensitive are recorded as
+                  Use test data only. Passwords and fields marked sensitive are recorded as secret
                   variables. Other recorded values and report snapshots may contain private
                   information.
                 </p>
@@ -1829,7 +1874,15 @@ function App() {
                   if (at < 1) throw Error('Variables line ' + (i + 1) + ': use name=value')
                   variables[line.slice(0, at).trim()] = line.slice(at + 1)
                 }
-                const saved = await api('envs', { ...environment, variables })
+                // An empty Replace or Set field changes nothing.
+                const secretValues = Object.fromEntries(
+                  Object.entries(secretEdits).filter(([, value]) => value !== ''),
+                )
+                const saved = await api('envs', {
+                  ...environment,
+                  variables,
+                  secretValues: Object.keys(secretValues).length ? secretValues : undefined,
+                })
                 editEnv(undefined)
                 choose(saved.id)
                 await refresh()
@@ -1860,7 +1913,7 @@ function App() {
               aria-label="Variables"
               rows={4}
               spellCheck={false}
-              placeholder={'username=ada\npassword=…'}
+              placeholder={'username=ada\nlocale=en-GB'}
               value={vars}
               onChange={(e) => setVars(e.target.value)}
             />
@@ -1868,6 +1921,26 @@ function App() {
               One name=value per line. Steps use {'{{name}}'}. Stored as plain text on this machine
               and never saved in reports.
             </label>
+            <SecretVariables
+              names={environment.secrets ?? []}
+              set={environment.secretsSet ?? []}
+              edits={secretEdits}
+              plain={plainNames(vars)}
+              store={state.secretStore}
+              change={(secrets, edits) => {
+                configure({ ...environment, secrets })
+                editSecrets(edits)
+              }}
+              makeSecret={(name) => {
+                // Move the plain line, value and all, to the secret variables.
+                const lines = vars.split('\n')
+                const line = lines.find((l) => l.slice(0, l.indexOf('=')).trim() === name)
+                const value = line?.slice(line.indexOf('=') + 1) ?? ''
+                setVars(lines.filter((l) => l !== line).join('\n'))
+                configure({ ...environment, secrets: [...(environment.secrets ?? []), name] })
+                if (value) editSecrets({ ...secretEdits, [name]: value })
+              }}
+            />
             {error && <p className="stop">{error}</p>}
             <div className="row">
               <button
@@ -1886,6 +1959,13 @@ function App() {
       )}
     </div>
   )
+}
+/** Names of the plain variables in the editor's name=value lines. */
+function plainNames(vars: string) {
+  return vars.split('\n').flatMap((line) => {
+    const at = line.indexOf('=')
+    return at > 0 ? [line.slice(0, at).trim()] : []
+  })
 }
 function Report({
   siblings,switchRun,
