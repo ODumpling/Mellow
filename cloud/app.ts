@@ -12,8 +12,10 @@ import { compareRoutes } from './routes/compare.ts'
 import { evidenceDownload, evidenceRoutes } from './routes/evidence.ts'
 import { workerTokenRoutes } from './routes/workertokens.ts'
 import { workerRoutes } from './routes/worker.ts'
+import { retentionRoutes } from './routes/retention.ts'
 import type { Queue } from './queue.ts'
 import type { ObjectStore } from './storage.ts'
+import type { RetentionDays } from '../src/cloud.ts'
 
 /** What every route plugin receives. */
 export type CloudDeps = {
@@ -25,6 +27,8 @@ export type CloudDeps = {
   publicUrl?: string
   /** Hard cap of one evidence bundle uploaded by a remote worker. Default 10 MB. */
   evidenceMaxBytes?: number
+  /** Deployment retention defaults for projects without their own. Default 14 and 90 days. */
+  retention?: RetentionDays
 }
 
 /**
@@ -71,6 +75,7 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(compareRoutes, deps)
       await api.register(evidenceRoutes, deps)
       await api.register(workerTokenRoutes, deps)
+      await api.register(retentionRoutes, deps)
     },
     { prefix: '/v1' },
   )

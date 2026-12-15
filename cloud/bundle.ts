@@ -74,12 +74,17 @@ export type BundleObject = {
 /** Default hard cap of one bundle (PLAN.md: 10 MB for failed evidence). */
 export const defaultMaxBytes = evidenceCap
 
-/** Settings from the environment: CLOUD_EVIDENCE_MAX_BYTES and CLOUD_EVIDENCE_DAYS. */
+/** Settings from the environment: CLOUD_EVIDENCE_MAX_BYTES, and CLOUD_EVIDENCE_DAYS and
+ * CLOUD_SUMMARY_DAYS, the retention of projects without their own (cloud/retention.ts). */
 export function evidenceOptions() {
-  const days = process.env.CLOUD_EVIDENCE_DAYS
+  const days = (name: string) => {
+    const v = process.env[name]
+    return v !== undefined && v !== '' ? Number(v) : undefined
+  }
   return {
     maxBytes: Number(process.env.CLOUD_EVIDENCE_MAX_BYTES) || undefined,
-    retentionDays: days !== undefined && days !== '' ? Number(days) : undefined,
+    retentionDays: days('CLOUD_EVIDENCE_DAYS'),
+    summaryDays: days('CLOUD_SUMMARY_DAYS'),
   }
 }
 

@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { buildCloud } from './app.ts'
 import { openDb, type Db } from './db.ts'
 import { dbBackend } from './dbbackend.ts'
-import { expireEvidence } from './evidence.ts'
 import { migrate } from './migrate.ts'
 import { createQueue, type QueueOptions } from './queue.ts'
+import { applyRetention, defaultRetention } from './retention.ts'
 import { fsStore, signer, storeFromEnv, type ObjectStore } from './storage.ts'
 import { startWorkers, type WorkerOptions } from './worker.ts'
 
@@ -38,8 +38,13 @@ export type CloudOptions = {
   evidence?: {
     /** Hard cap of one bundle in bytes. Default 10 MB. */
     maxBytes?: number
-    /** Delete detailed evidence older than this many days, checked hourly. Default 14; 0 keeps it. */
+    /** Days detailed evidence is kept, for projects without their own setting. Default 14; 0
+     * keeps it. */
     retentionDays?: number
+    /** Days runs and their summaries are kept, likewise. Default 90; 0 keeps them. */
+    summaryDays?: number
+    /** How often retention is applied, in ms. Default hourly; 0 disables it. */
+    retentionEveryMs?: number
   }
 }
 
@@ -48,6 +53,10 @@ export async function startCloud(options: CloudOptions = {}) {
   const db = options.db ?? (await openDb({ url: options.databaseUrl, dataDir: options.dataDir }))
   await migrate(db)
   const queue = createQueue(db, options.queue)
+  const retention = {
+    evidenceDays: options.evidence?.retentionDays ?? defaultRetention.evidenceDays,
+    summaryDays: options.evidence?.summaryDays ?? defaultRetention.summaryDays,
+  }
   const scratch =
     options.store || options.storageDir
       ? undefined
@@ -62,6 +71,7 @@ export async function startCloud(options: CloudOptions = {}) {
       store,
       publicUrl: options.publicUrl,
       evidenceMaxBytes: options.evidence?.maxBytes,
+      retention,
     },
     { logger: options.logger },
   )
@@ -71,10 +81,11 @@ export async function startCloud(options: CloudOptions = {}) {
     ...options.worker,
     backend: dbBackend({ db, queue, store }),
   })
-  const days = options.evidence?.retentionDays ?? 14
-  const expire = () =>
-    expireEvidence(db, store, days).catch((e) => console.error('Evidence retention failed', e))
-  const retention = days > 0 ? setInterval(expire, 60 * 60 * 1000).unref() : undefined
+  // The scheduled retention job (cloud/retention.ts): each project's own days or the defaults.
+  const retain = () =>
+    applyRetention(db, store, retention).catch((e) => console.error('Retention failed', e))
+  const retainMs = options.evidence?.retentionEveryMs ?? 60 * 60 * 1000
+  const retainer = retainMs > 0 ? setInterval(retain, retainMs).unref() : undefined
   const reapMs = options.reapMs ?? Math.min(5000, Math.floor(queue.leaseMs / 2))
   const reap = () => queue.reap().catch((e) => console.error('Reaping expired leases failed', e))
   const reaper = reapMs > 0 ? setInterval(reap, reapMs).unref() : undefined
@@ -86,7 +97,7 @@ export async function startCloud(options: CloudOptions = {}) {
     store,
     workers,
     async close() {
-      clearInterval(retention)
+      clearInterval(retainer)
       clearInterval(reaper)
       await Promise.all(workers.map((w) => w.stop()))
       await app.close()

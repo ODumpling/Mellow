@@ -344,6 +344,18 @@ export function cloudSync(
       return relay(reply, e)
     }
   })
+  /** Retention settings, purges of selected runs and the purge log (admins; the cloud checks). */
+  app.route({
+    method: ['GET', 'PUT'],
+    url: '/api/cloud/retention',
+    handler: async (req) => (await client()).call('/retention', req.method, req.body ?? undefined),
+  })
+  app.post('/api/cloud/purge', async (req) => (await client()).call('/purge', 'POST', req.body))
+  app.get('/api/cloud/purges', async () => (await client()).call('/purges'))
+  /** Delete a test in the cloud. Its reports stay until retention removes them. */
+  app.delete<{ Params: { id: string } }>('/api/cloud/tests/:id', async (req) =>
+    (await client()).call('/tests/' + encodeURIComponent(req.params.id), 'DELETE'),
+  )
   /** Suites, read only here. */
   app.get('/api/cloud/suites', async () => (await client()).call('/suites'))
   /** Cloud runs: list, preview, start and read, passed through unchanged. */

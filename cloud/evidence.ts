@@ -171,30 +171,3 @@ export async function evidenceManifest(
 }
 
 export type EvidenceManifest = NonNullable<Awaited<ReturnType<typeof evidenceManifest>>>
-
-/**
- * Retention: delete the objects of bundles older than `days` (PLAN.md: 14 days of detail). The
- * manifest row, its index and the attempt's summary stay, marked expired. Returns how many
- * bundles expired.
- */
-export async function expireEvidence(db: Db, store: ObjectStore, days: number) {
-  const due = await db.query<{ attempt: string; prefix: string }>(
-    `SELECT attempt_id::text AS attempt, prefix FROM evidence_bundles
- WHERE expired_at IS NULL AND created_at < now() - $1 * interval '1 day' ORDER BY created_at`,
-    [days],
-  )
-  for (const b of due) {
-    const names = await db.query<{ name: string }>(
-      'SELECT name FROM evidence_objects WHERE attempt_id = $1',
-      [b.attempt],
-    )
-    await store.delete(names.map((o) => b.prefix + o.name))
-    await db.transaction(async (tx) => {
-      await tx.query('DELETE FROM evidence_objects WHERE attempt_id = $1', [b.attempt])
-      await tx.query('UPDATE evidence_bundles SET expired_at = now() WHERE attempt_id = $1', [
-        b.attempt,
-      ])
-    })
-  }
-  return due.length
-}

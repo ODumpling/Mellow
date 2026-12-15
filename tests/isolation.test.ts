@@ -163,6 +163,18 @@ test('projects and tenants are isolated on every route', async (t) => {
   assert.equal((await claim(workerA.token))?.attemptId, attempt2)
   ok(await call(at(attempt2, 'step-started'), { ...worker(workerA.token), method: 'POST' }))
   const run3 = await startA()
+  // A keeps reports for its own days and purged a cancelled run.
+  ok(
+    await call('/v1/retention', {
+      token: A,
+      method: 'PUT',
+      body: { evidenceDays: 7, summaryDays: 30 },
+    }),
+  )
+  const purgedA = await startA()
+  ok(await call('/v1/runs/' + purgedA.id + '/cancel', { token: A, body: {} }))
+  ok(await call('/v1/purge', { token: A, body: { runIds: [purgedA.id] } }))
+  secretIds.add(purgedA.id)
   const manifest = ok(await call(`/v1/runs/${run1.id}/attempts/${attempt1}/evidence`, { token: A }))
   const object = manifest.objects[0] as { name: string; url: string }
   for (const id of [projectA, env.id, suite.id, workerA.id, poolY.id, tester.member.userId])
@@ -319,6 +331,9 @@ test('projects and tenants are isolated on every route', async (t) => {
           ['own'],
         ),
     },
+    'DELETE /v1/tests/:id': {
+      run: async (w) => notFound(await call('/v1/tests/checkout', { ...w, method: 'DELETE' })),
+    },
     'GET /v1/tests/:id/versions': {
       run: async (w) => notFound(await call('/v1/tests/checkout/versions', w)),
     },
@@ -473,6 +488,34 @@ test('projects and tenants are isolated on every route', async (t) => {
       run: async (w) =>
         notFound(await call('/v1/worker-tokens/' + workerA.id, { ...w, method: 'DELETE' })),
     },
+    'GET /v1/retention': {
+      run: async (w) => {
+        const r = ok(await call('/v1/retention', w))
+        assert.deepEqual([r.evidenceDays, r.summaryDays], [14, 90])
+      },
+    },
+    'PUT /v1/retention': {
+      write: true,
+      run: async (w) =>
+        void ok(
+          await call('/v1/retention', {
+            ...w,
+            method: 'PUT',
+            body: { evidenceDays: 1, summaryDays: 1 },
+          }),
+        ),
+    },
+    'POST /v1/purge': {
+      // All or nothing: with one of A's runs, B's own run is not purged either.
+      run: async (w) => {
+        notFound(await call('/v1/purge', { ...w, body: { runIds: [run1.id] } }))
+        notFound(await call('/v1/purge', { ...w, body: { runIds: [runB.id, run1.id] } }))
+        ok(await call('/v1/runs/' + runB.id, w))
+      },
+    },
+    'GET /v1/purges': {
+      run: async (w) => assert.deepEqual(ok(await call('/v1/purges', w)), []),
+    },
     // Signed evidence links name one object of one attempt in one project.
     'GET /evidence/*': {
       run: async () => {
@@ -570,6 +613,9 @@ test('projects and tenants are isolated on every route', async (t) => {
     assert.equal(ok(await call('/v1/environments/' + env.id, { token: A })).revision, 1)
     assert.equal(ok(await call('/v1/suites/' + suite.id, { token: A })).name, 'Smoke')
     assert.equal(ok(await call('/v1/tests/checkout/versions/1', { token: A })).name, 'Checkout')
+    assert.equal(ok(await call('/v1/retention', { token: A })).evidenceDays, 7)
+    assert.equal(ok(await call('/v1/runs/' + run1.id, { token: A })).id, run1.id)
+    assert.equal(ok(await call('/v1/purges', { token: A }))[0].runIds[0], purgedA.id)
     const members = ok(await call('/v1/members', { token: A }))
     assert.equal(
       members.find((m: { userId: string }) => m.userId === tester.member.userId).role,

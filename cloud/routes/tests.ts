@@ -11,6 +11,8 @@ import { HttpError, notFound } from '../errors.ts'
 // Tests and their immutable published versions. Uploading is idempotent: resending a version the
 // cloud already has with the same content succeeds; a different version under the same number is
 // refused (409), so two desktops that published diverging histories never overwrite each other.
+// Deleting a test removes it from suites and future runs; its runs and reports stay until retention
+// removes them (cloud/retention.ts). Publishing a version of a deleted test restores it.
 
 const columns = `test_id AS test, number, summary, revision, base,
  round(extract(epoch FROM published_at) * 1000)::float8 AS created`
@@ -41,8 +43,10 @@ const params = z.object({ id: z.string().min(1).max(100), n: z.coerce.number().i
 export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => {
   async function versions(project: string, test?: string) {
     const rows = await db.query<Row>(
-      `SELECT ${columns}, definition FROM versions WHERE project_id = $1
- AND ($2::text IS NULL OR test_id = $2) ORDER BY test_id, number DESC`,
+      `SELECT ${columns}, definition FROM versions v WHERE project_id = $1
+ AND ($2::text IS NULL OR test_id = $2) AND EXISTS (SELECT 1 FROM tests t
+ WHERE t.project_id = v.project_id AND t.id = v.test_id AND t.deleted_at IS NULL)
+ ORDER BY test_id, number DESC`,
       [project, test ?? null],
     )
     return rows.map((r) => toInfo(toVersion(r)))
@@ -51,7 +55,8 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
   /** Every test in the project with its versions, newest first. */
   app.get('/tests', async (req) => {
     const tests = await db.query<{ id: string; name: string }>(
-      'SELECT id, name FROM tests WHERE project_id = $1 ORDER BY lower(name), id',
+      `SELECT id, name FROM tests WHERE project_id = $1 AND deleted_at IS NULL
+ ORDER BY lower(name), id`,
       [req.project.id],
     )
     const all = await versions(req.project.id)
@@ -70,10 +75,35 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
 
   app.get('/tests/:id/versions/:n', async (req) => {
     const { id, n } = params.parse(req.params)
-    const v = await findVersion(db, req.project.id, id, n)
+    const [test] = await db.query(
+      'SELECT 1 FROM tests WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL',
+      [req.project.id, id],
+    )
+    const v = test && (await findVersion(db, req.project.id, id, n))
     if (!v) throw notFound('Version ' + n)
     return v
   })
+
+  /** Delete a test: it leaves its suites and cannot be run again; its reports follow retention.
+   * Runs already queued or running finish. */
+  app.delete<{ Params: { id: string } }>(
+    '/tests/:id',
+    { preHandler: allow('tester') },
+    async (req) =>
+      db.transaction(async (tx) => {
+        const [test] = await tx.query(
+          `UPDATE tests SET deleted_at = now(), updated_at = now()
+ WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING id`,
+          [req.project.id, req.params.id],
+        )
+        if (!test) throw notFound('Test')
+        await tx.query('DELETE FROM suite_tests WHERE project_id = $1 AND test_id = $2', [
+          req.project.id,
+          req.params.id,
+        ])
+        return { deleted: true }
+      }),
+  )
 
   app.put('/tests/:id/versions/:n', { preHandler: allow('tester') }, async (req, reply) => {
     const { id, n } = params.parse(req.params)
@@ -86,7 +116,7 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
       // Upserting the test row first also locks it, serialising uploads of the same test.
       await tx.query(
         `INSERT INTO tests (project_id, id, name) VALUES ($1, $2, $3)
- ON CONFLICT (project_id, id) DO UPDATE SET updated_at = now()`,
+ ON CONFLICT (project_id, id) DO UPDATE SET updated_at = now(), deleted_at = NULL`,
         [project, id, definition.name],
       )
       const existing = await findVersion(tx, project, id, n)
