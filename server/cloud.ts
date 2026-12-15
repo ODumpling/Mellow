@@ -3,14 +3,22 @@ import { Readable } from 'node:stream'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { Version, VersionInfo } from '../src/publishing.ts'
-import type { CloudListing, CloudStatus, CloudTest, Upload } from '../src/cloud.ts'
+import {
+  signIn,
+  type CloudListing,
+  type CloudMe,
+  type CloudStatus,
+  type CloudTest,
+  type Upload,
+} from '../src/cloud.ts'
 
 // Sync with the cloud API (cloud/): upload published versions, list cloud versions and pull them.
 // Drafts never leave the workspace. The API token is kept by an injectable credential store:
 // Electron passes one backed by the OS credential store; `npm run dev` and tests use the
 // clearly labelled file and memory fallbacks below.
 
-export type Credentials = { url: string; token: string }
+/** `session`: the token came from signing in, so disconnecting signs out (revokes it). */
+export type Credentials = { url: string; token: string; session?: boolean }
 
 export interface CredentialStore {
   /** Shown in the UI, e.g. "macOS Keychain (Electron safeStorage)". */
@@ -83,18 +91,18 @@ export function electronStore(port: Port, label: string): CredentialStore {
   }
 }
 
-const settings = z.object({
-  url: z
-    .url({ protocol: /^https?$/, message: 'Enter the cloud API URL, e.g. http://127.0.0.1:4180' })
-    .transform((u) => u.replace(/\/+$/, '')),
-  token: z.string().trim().min(1, 'Enter an API token'),
-})
+const apiUrl = z
+  .url({ protocol: /^https?$/, message: 'Enter the cloud API URL, e.g. http://127.0.0.1:4180' })
+  .transform((u) => u.replace(/\/+$/, ''))
+const settings = z.object({ url: apiUrl, token: z.string().trim().min(1, 'Enter an API token') })
 
 /** Error from the cloud API, with its HTTP status (0 when unreachable). */
 export class CloudError extends Error {
   constructor(
     message: string,
     readonly status = 0,
+    /** The rest of the cloud's JSON reply, e.g. the projects to choose from when signing in. */
+    readonly body: Record<string, unknown> = {},
   ) {
     super(message)
   }
@@ -119,7 +127,11 @@ export function cloudClient({ url, token }: Credentials) {
     }
     const data = await res.json().catch(() => ({}))
     if (!res.ok)
-      throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
+      throw new CloudError(
+        data.message || 'Cloud request failed (' + res.status + ')',
+        res.status,
+        data,
+      )
     return data as T
   }
   /** GET a binary resource under /v1, following redirects (signed evidence links). */
@@ -168,6 +180,7 @@ export function cloudClient({ url, token }: Credentials) {
       return res.body
     },
     project: () => call<{ id: string; name: string }>('/project'),
+    me: () => call<CloudMe>('/me'),
     tests: () => call<CloudTest[]>('/tests'),
     version: (test: string, n: number) =>
       call<Version>('/tests/' + encodeURIComponent(test) + '/versions/' + n),
@@ -194,7 +207,7 @@ export function cloudSync(
   versions: Versions,
   exists: (test: string) => boolean,
 ) {
-  let project: string | undefined
+  let me: CloudMe | undefined
   async function client() {
     const c = await store.load()
     if (!c) throw Error('Connect to the cloud first')
@@ -204,7 +217,9 @@ export function cloudSync(
     const c = await store.load()
     return {
       url: c?.url,
-      project: c ? project : undefined,
+      ...(c && me
+        ? { project: me.project.name, user: me.user.email ?? me.user.name, role: me.role }
+        : {}),
       store: store.label,
       secure: store.secure,
     }
@@ -226,13 +241,38 @@ export function cloudSync(
   /** Verify the URL and token against the API, then store them. */
   app.post('/api/cloud', async (req) => {
     const c = settings.parse(req.body)
-    project = (await cloudClient(c).project()).name
+    me = await cloudClient(c).me()
     await store.save(c)
     return status()
   })
+  /** Sign in with email and password; the cloud issues a token, kept like a pasted one. A user of
+   * several projects gets 409 with `projects` to choose from. */
+  app.post('/api/cloud/sign-in', async (req, reply) => {
+    const { url, ...body } = signIn.extend({ url: apiUrl }).parse(req.body)
+    try {
+      const r = await cloudClient({ url, token: '' }).call<CloudMe & { token: string }>(
+        '/sign-in',
+        'POST',
+        body,
+      )
+      await store.save({ url, token: r.token, session: true })
+      me = { user: r.user, project: r.project, role: r.role }
+      return status()
+    } catch (e) {
+      if (e instanceof CloudError && e.status)
+        return reply.code(e.status).send({ ...e.body, message: e.message })
+      throw e
+    }
+  })
+  /** Forget the credentials; a signed-in session is also signed out in the cloud. */
   app.delete('/api/cloud', async () => {
+    const c = await store.load().catch(() => undefined)
+    if (c?.session)
+      await cloudClient(c)
+        .call('/sign-out', 'POST', {})
+        .catch(() => {})
     await store.clear()
-    project = undefined
+    me = undefined
     return status()
   })
   /** Cloud tests and versions, with which of them this workspace holds. */
