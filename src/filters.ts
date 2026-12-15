@@ -27,15 +27,33 @@ export const current = (t: Test, r: Summary) =>
   r.test.id === t.id &&
   (t.published ? r.published === t.published : !r.published && r.test.version === t.version)
 
-/** Latest run of the current version on the environment, including queued or cancelled runs. Runs are newest first. */
-export const latestRun = (t: Test, runs: Summary[], env?: string) =>
-  runs.find((r) => current(t, r) && r.env.id === env)
+export function groupRuns(runs:Summary[]){
+ const groups=new Map<string,Summary[]>()
+ for(const r of runs){
+   const key=r.groupId??r.id
+   if(!groups.has(key))groups.set(key,[])
+   groups.get(key)!.push(r)
+ }
+ return groups
+}
+
+/** Pick a representative report from the newest attempt per case. A partial pass
+ * cannot clear another row's failure or stand in for an untested row. */
+export function latestRun(t:Test,runs:Summary[],env?:string,finished=false){
+ const rows=new Map<string,Summary>()
+ for(const r of runs){
+  if(!current(t,r)||r.env.id!==env || (finished && !['Passed','Failed'].includes(r.status)))continue
+  if(!r.caseInfo)return r
+  if(!rows.has(r.caseInfo.id))rows.set(r.caseInfo.id,r)
+ }
+ const items=[...rows.values()]
+ return items.find(r=>r.status==='Failed')??items.find(r=>r.status!=='Passed')??
+ (items.length>=(items[0]?.caseInfo?.total??1)?items[0]:undefined)
+}
 
 /** Latest passed or failed run of the current version on the environment. Other states are not results. */
 export function lastResult(t: Test, runs: Summary[], env?: string): Result {
-  const r = runs.find(
-    (r) => current(t, r) && r.env.id === env && (r.status === 'Passed' || r.status === 'Failed'),
-  )
+  const r = latestRun(t,runs,env,true)
   return r ? (r.status as Result) : 'Never run'
 }
 

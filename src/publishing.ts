@@ -45,10 +45,44 @@ export type Conflict = {
   base?: number
 }
 
+// PostgreSQL JSONB can reorder object keys in cell, assignment and binding maps.
+function stableJSON(value: unknown) {
+  return JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  )
+}
+
+export function definitionKey(value: unknown) {
+  const def = parseDefinition(value)
+  return def.cases ? stableJSON(def) : JSON.stringify(def)
+}
+
+export function caseSummary({ cases }: Pick<Definition, 'cases'>) {
+  if (!cases) return ''
+  const { dataset, included } = cases
+  return (
+    ' · ' +
+    dataset.name +
+    ' r' +
+    dataset.revision +
+    ' · ' +
+    (included?.length ?? dataset.rows.length) +
+    ' of ' +
+    dataset.rows.length +
+    ' cases'
+  )
+}
+
 /** True when two definitions describe the same test (name, steps and every other field). */
 export function sameDefinition(a: unknown, b: unknown) {
   try {
-    return JSON.stringify(parseDefinition(a)) === JSON.stringify(parseDefinition(b))
+    return definitionKey(a) === definitionKey(b)
   } catch {
     return false
   }
@@ -145,11 +179,108 @@ export function diffSteps(from: Step[], to: Step[]): StepChange[] {
   return out
 }
 
+/** Match rows, columns and paths by stable IDs even after renames and reordering. */
+function caseFields({ cases, steps }: Definition) {
+  const fields = new Map<string, { label: string; text: string }>()
+  if (!cases) return fields
+  const { dataset, included, bindings, splits, assignments } = cases
+  const columns = new Map(dataset.columns.map((c) => [c.id, c]))
+  const rows = new Map(dataset.rows.map((r) => [r.id, r.label]))
+  const stepNames = new Map(steps.map((s, i) => [s.id, i + 1 + '. ' + s.action]))
+  const paths = new Map(splits.map((s) => [s.id, s]))
+  const put = (key: string, label: string, text: string) => fields.set(key, { label, text })
+  put('dataset', 'Dataset', dataset.name + ' r' + dataset.revision + ' (' + dataset.id + ')')
+  put(
+    'scope',
+    'Coverage',
+    included ? 'Selected · ' + included.map((id) => rows.get(id) ?? id).join(', ') : 'All cases',
+  )
+  for (const [i, { id, name, type, ...rules }] of dataset.columns.entries()) {
+    put(
+      'column/' + id,
+      'Column',
+      i +
+        1 +
+        '. ' +
+        name +
+        ' · ' +
+        type +
+        (Object.keys(rules).length ? ' ' + stableJSON(rules) : ''),
+    )
+  }
+  for (const [i, row] of dataset.rows.entries()) {
+    put('row/' + row.id, 'Case', i + 1 + '. ' + row.label)
+    for (const [id, cell] of Object.entries(row.cells))
+      put(
+        'cell/' + row.id + '/' + id,
+        row.label + ' · ' + (columns.get(id)?.name ?? id),
+        (cell.mode ? cell.mode + ' ' : '') + JSON.stringify(cell.value),
+      )
+  }
+  for (const [id, b] of Object.entries(bindings)) {
+    const col = columns.get(b.columnId)
+    put(
+      'binding/' + id,
+      'Binding · ' + (stepNames.get(id) ?? id),
+      (col ? col.name + ' (' + col.type + ')' : 'Missing column') +
+        ' · ' +
+        b.columnId +
+        (b.format ? ' · ' + b.format : ''),
+    )
+  }
+  for (const [i, s] of splits.entries()) {
+    put('split/' + s.id, 'Split', i + 1 + '. ' + s.name)
+    for (const [j, path] of s.paths.entries())
+      put(
+        'path/' + s.id + '/' + path.id,
+        s.name + ' · Path',
+        j +
+          1 +
+          '. ' +
+          path.name +
+          ' · ' +
+          path.stepIds
+            .map((id) => (stepNames.get(id) ?? 'Missing step') + ' (' + id + ')')
+            .join(' → '),
+      )
+  }
+  for (const [row, choices] of Object.entries(assignments)) {
+    for (const [id, path] of Object.entries(choices)) {
+      const split = paths.get(id)
+      put(
+        'assignment/' + row + '/' + id,
+        (rows.get(row) ?? row) + ' · ' + (split?.name ?? id),
+        (split?.paths.find((p) => p.id === path)?.name ?? 'Missing path') + ' (' + path + ')',
+      )
+    }
+  }
+  return fields
+}
+
+function diffCases(from: Definition, to: Definition) {
+  const a = caseFields(from),
+    b = caseFields(to)
+  const changes = []
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const before = a.get(key),
+      after = b.get(key)
+    if (before?.text !== after?.text)
+      changes.push({
+        key,
+        label: after?.label ?? before!.label,
+        before: before?.text,
+        after: after?.text,
+      })
+  }
+  return changes
+}
+
 /** Test-level diff: name change plus step changes and their counts. */
 export function diffTests(from: Definition, to: Definition) {
   const steps = diffSteps(from.steps, to.steps)
   const count = (f: (c: StepChange) => boolean) => steps.filter(f).length
   return {
+    cases: diffCases(from, to),
     name: from.name === to.name ? undefined : { from: from.name, to: to.name },
     steps,
     added: count((c) => c.added),

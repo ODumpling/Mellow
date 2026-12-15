@@ -1,3 +1,5 @@
+import { timeZoneSchema } from './caseSchema.ts'
+import type { CaseInfo } from './caseTypes.ts'
 import { z } from 'zod'
 import { definition, variableName } from './definition.ts'
 import { changeSummary, type VersionInfo } from './publishing.ts'
@@ -155,10 +157,16 @@ export const workerPool = z
 /** Where a run executes: the hosted workers (null) or a customer worker pool. */
 export const poolLabel = (pool: string | null) => (pool ? 'Pool ' + pool : 'Hosted workers')
 
+export const timeZone = timeZoneSchema.refine(
+  (zone) => !/^[+-]/.test(zone),
+  'Use a named time zone',
+)
+
 /** A cloud environment as created or replaced. Every change writes a new revision. */
 export const environmentInput = z
   .object({
     name: z.string().trim().min(1).max(80),
+    timeZone: timeZone.optional(),
     baseUrl: z.url({ protocol: /^https?$/ }).refine((v) => {
       const u = new URL(v)
       return !u.username && !u.password && !u.search && !u.hash
@@ -200,6 +208,7 @@ export type CloudEnvironment = EnvironmentRevision & { id: string }
 
 /** Where a run will go, shown before it starts. Lists secret names and references, never values. */
 export type ResolvedDestination = {
+  timeZone?: string
   environment: string
   name: string
   revision: number
@@ -262,6 +271,7 @@ export type RunScope =
 /** Start (or preview) a run: exactly one of `testId`, `suiteId` and `failures`. */
 export type RunRequest = {
   testId?: string
+  caseIds?: string[]
   version?: number
   suiteId?: string
   /** Re-run the failed, infrastructure-error and interrupted items of a run (or the listed ones)
@@ -269,9 +279,14 @@ export type RunRequest = {
   failures?: { runId: string; itemIds?: string[] }
   /** Run tests of a finished run again (default: all), pinned to their original inputs: the same
    * versions and, without an environment or target, the same environment revision. */
-  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest' }
+  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest'; today?: boolean }
   environment?: { id: string; revision?: number }
-  target?: { baseUrl: string; variables?: Record<string, string>; allowedHosts?: string[] }
+  target?: {
+    timeZone?: string
+    baseUrl: string
+    variables?: Record<string, string>
+    allowedHosts?: string[]
+  }
 }
 
 /** Live step progress of a running attempt: one entry per step reached so far. */
@@ -292,7 +307,7 @@ export type CloudAttempt = {
   result: {
     duration: number
     requests: number
-    steps: { step?: string; status: string; duration: number; error?: string }[]
+    steps: (StepOutcome & { step?: string })[]
   } | null
   progress: AttemptProgress | null
   created: number
@@ -303,6 +318,7 @@ export type CloudAttempt = {
 }
 
 export type CloudRunItem = {
+  caseInfo?: CaseInfo
   id: string
   position: number
   testId: string
@@ -346,7 +362,7 @@ export type CloudRunSummary = {
 
 export type CloudRun = Omit<CloudRunSummary, 'baseUrl' | 'tests'> & {
   /** Variable names only; values never leave the service. */
-  target: { baseUrl: string; allowedHosts?: string[]; variables: string[] }
+  target: { timeZone?: string; baseUrl: string; allowedHosts?: string[]; variables: string[] }
   items: CloudRunItem[]
   /** Every attempt of every item, in item order. */
   attempts: (CloudAttempt & { testId: string })[]
@@ -356,6 +372,7 @@ export type CloudRun = Omit<CloudRunSummary, 'baseUrl' | 'tests'> & {
 export type RunPreview = {
   scope: RunScope
   items: {
+    caseInfo?: CaseInfo
     testId: string
     name: string
     version: number
@@ -373,7 +390,7 @@ export type RunPreview = {
   environment: ResolvedDestination | null
   /** The worker pool that would run it; null for hosted workers. */
   workerPool: string | null
-  target: { baseUrl: string; allowedHosts: string[]; variables: string[] }
+  target: { timeZone?: string; baseUrl: string; allowedHosts: string[]; variables: string[] }
   queue: {
     /** Queued attempts of this project and environment that would start first. */
     ahead: number
@@ -396,13 +413,14 @@ export type InputChange =
       to: string
     }
   | {
-      input: 'variable' | 'secretRef' | 'secret'
+      input: 'caseInput' | 'variable' | 'secretRef' | 'secret'
       name: string
       change: 'added' | 'removed' | 'changed'
     }
 
 /** What one attempt ran with. Variable and secret names only. */
 export type AttemptInputs = {
+  caseInfo?: CaseInfo
   attemptId: string
   runId: string
   itemId: string
@@ -456,6 +474,7 @@ export type AttemptComparison = {
 
 /** An attempt to choose for comparison (`GET /v1/compare/attempts?testId=`). */
 export type AttemptChoice = {
+  caseInfo?: CaseInfo
   attemptId: string
   runId: string
   number: number

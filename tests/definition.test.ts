@@ -257,11 +257,11 @@ test('schema chain: v1 escapes values then structures targets; both earlier sche
       { id: 'c', action: 'Check URL', target: 'basket', value: '' },
     ],
   }
-  const v3 = parseDefinition(v1)
-  assert.equal(v3.schema, 3)
-  assert.deepEqual(v3.steps, expected)
+  const upgraded = parseDefinition(v1)
+  assert.equal(upgraded.schema, SCHEMA_VERSION)
+  assert.deepEqual(upgraded.steps, expected)
   // The text typed in schema 1 is still what runs: no variable is referenced.
-  assert.equal(resolve(v3.steps[0].value), 'Hi {{name}}')
+  assert.equal(resolve(upgraded.steps[0].value), 'Hi {{name}}')
   // Schema 2 with variable references and string targets (recorder build): values are kept.
   const recorder = {
     ...v1,

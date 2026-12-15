@@ -1,3 +1,5 @@
+import type { CaseInfo } from '../src/caseTypes.ts'
+import type { Definition } from '../src/definition.ts'
 import { address } from '../src/model.ts'
 import { transition, type AttemptState } from './attempts.ts'
 import type { Db, Queryable } from './db.ts'
@@ -13,6 +15,7 @@ import type { Db, Queryable } from './db.ts'
  * names or `*.example.com`) restricts every browser request when given. */
 export type RunTarget = {
   baseUrl: string
+  timeZone?: string
   variables?: Record<string, string>
   allowedHosts?: string[]
   /** Set by the worker when it resolves secrets; never stored with the run. */
@@ -21,6 +24,7 @@ export type RunTarget = {
 
 /** A claimed job: everything a worker needs to execute one attempt. */
 export type Job = {
+  caseInfo?: CaseInfo
   id: string
   attemptId: string
   runId: string
@@ -46,6 +50,8 @@ export type Job = {
 
 /** One test execution of a run: a pinned published version. */
 export type EnqueueItem = {
+  caseInfo?: CaseInfo
+  compiled?: Definition
   test: string
   version: number
   /** The item of an earlier run this one re-runs. */
@@ -97,7 +103,7 @@ export const environmentKey = (input: Pick<EnqueueInput, 'environmentId' | 'targ
 
 const jobColumns = `j.id::text, j.attempt_id::text AS "attemptId", a.run_id::text AS "runId",
  a.item_id::text AS "itemId", j.project_id::text AS "projectId", i.test_id AS "testId",
- a.test_version AS version,
+ i.case_info AS "caseInfo", a.test_version AS version,
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
  j.environment_key AS "environmentKey", j.worker_pool AS "workerPool", r.target,
  a.number AS attempt, a.dispatch,
@@ -221,7 +227,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
         for (const [position, it] of items.entries()) {
           const [item] = await q.query<{ id: string }>(
             `INSERT INTO run_items (run_id, project_id, position, test_id, version, source_item_id,
- source_attempt_id, requested_runner) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
+ source_attempt_id, requested_runner, case_info, compiled) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10::text::jsonb) RETURNING id::text`,
             [
               run.id,
               input.project,
@@ -231,6 +237,8 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
               it.sourceItem ?? null,
               it.sourceAttempt ?? null,
               it.runner ?? null,
+              it.caseInfo ? JSON.stringify(it.caseInfo) : null,
+              it.compiled ? JSON.stringify(it.compiled) : null,
             ],
           )
           await addAttempt(
@@ -281,6 +289,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
         const [job] = await tx.query<Job>(`SELECT ${jobColumns} FROM ${jobFrom} WHERE j.id = $1`, [
           next.id,
         ])
+        if (!job.caseInfo) delete job.caseInfo
         return job
       })
     },

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
-import { definition, copySteps, loadTest, organise, type Test } from '../src/definition.ts'
+import { copyDefinition } from '../src/cases.ts'
+import { definition, parseDefinition, loadTest, organise, type Test } from '../src/definition.ts'
 import { filters, noFilters } from '../src/filters.ts'
 import type { Run } from '../src/model.ts'
 import type { Control } from './engine.ts'
@@ -70,9 +71,8 @@ export function library(app: FastifyInstance, store: Store) {
   app.post<P>('/api/tests/:id/duplicate', async (req) => {
     const t = loadTest(stored(req.params.id))
     return put<Test>('test', {
-      schema: t.schema,
+      ...copyDefinition(parseDefinition(t)),
       name: (t.name + ' copy').slice(0, 150),
-      steps: copySteps(t.steps),
       ...organise(t),
       id: id(),
       version: 1,

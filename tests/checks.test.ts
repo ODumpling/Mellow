@@ -18,7 +18,7 @@ import {
 } from '../src/definition.ts'
 import type { Frame, RequestInfo } from '../src/model.ts'
 
-test('value, count and request checks are schema 3 step kinds', () => {
+test('value, count and request checks survive the upgrade from schema 3', () => {
   const steps: StepDraft[] = [
     { action: 'Open', target: '.', value: '' },
     { action: 'Check value', target: { by: 'label', value: 'Email' }, value: '{{email}}' },
@@ -27,11 +27,11 @@ test('value, count and request checks are schema 3 step kinds', () => {
     { action: 'Check request', target: '/api/*', value: '2xx' },
   ]
   const d = parseDefinition({
-    schema: SCHEMA_VERSION,
+    schema: 3,
     name: 'Checks',
     steps: steps.map(createStep),
   })
-  assert.equal(SCHEMA_VERSION, 3)
+  assert.equal(d.schema, SCHEMA_VERSION)
   assert.deepEqual(
     d.steps.map(({ id: _, ...s }) => s),
     steps,

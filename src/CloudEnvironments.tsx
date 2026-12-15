@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Globe2, History, KeyRound, Pencil, Plus, Server, Trash2 } from 'lucide-react'
 import {
   poolLabel,
@@ -13,6 +13,7 @@ type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 type Form = {
   id?: string
   name: string
+  timeZone: string
   baseUrl: string
   hosts: string
   variables: string
@@ -24,6 +25,7 @@ type Form = {
 
 const blank: Form = {
   name: '',
+  timeZone: 'UTC',
   baseUrl: '',
   hosts: '',
   variables: '',
@@ -56,6 +58,7 @@ function toInput(f: Form): EnvironmentInput {
     }
   return {
     name: f.name,
+    timeZone: f.timeZone.trim(),
     baseUrl: f.baseUrl,
     allowedHosts: f.hosts.split(/[\s,]+/).filter(Boolean),
     variables: pairs(f.variables, 'Value'),
@@ -69,6 +72,7 @@ function toInput(f: Form): EnvironmentInput {
 const toForm = (e: CloudEnvironment): Form => ({
   id: e.id,
   name: e.name,
+  timeZone: e.timeZone ?? 'UTC',
   baseUrl: e.baseUrl,
   hosts: e.allowedHosts.join('\n'),
   variables: lines(e.variables),
@@ -77,6 +81,34 @@ const toForm = (e: CloudEnvironment): Form => ({
   data: e.testData?.data === undefined ? '' : JSON.stringify(e.testData.data, null, 2),
   pool: e.workerPool ?? '',
 })
+
+export function ZoneField({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const list = useId()
+  return (
+    <label>
+      Time zone
+      <input
+        required
+        list={list}
+        value={value}
+        placeholder="Europe/London"
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <datalist id={list}>
+        <option value="UTC" />
+        {Intl.supportedValuesOf('timeZone').map((zone) => (
+          <option key={zone} value={zone} />
+        ))}
+      </datalist>
+    </label>
+  )
+}
 
 /** The resolved destination a run will use. Secret references only; values resolve on the worker. */
 export function Destination({ d }: { d: ResolvedDestination }) {
@@ -94,7 +126,9 @@ export function Destination({ d }: { d: ResolvedDestination }) {
           {d.secrets.map((s) => s.name + ' from ' + s.ref).join(', ') || 'none'}
           {d.secrets.length ? ' (resolved at execution)' : ''} · Test data: {d.testData ?? 'none'}
         </label>
-        <label>Runs on: {poolLabel(d.workerPool)}</label>
+        <label>
+          Runs on: {poolLabel(d.workerPool)} · {d.timeZone ?? 'UTC'}
+        </label>
       </div>
     </div>
   )
@@ -145,8 +179,8 @@ export function CloudEnvironments({
               <div className="grow">
                 {e.name}
                 <label>
-                  {e.baseUrl} · revision {e.revision} · {Object.keys(e.secrets).length} secret
-                  references · {poolLabel(e.workerPool)}
+                  {e.baseUrl} · {e.timeZone ?? 'UTC'} · revision {e.revision} ·{' '}
+                  {Object.keys(e.secrets).length} secret references · {poolLabel(e.workerPool)}
                 </label>
               </div>
               <button onClick={() => guard(() => show(e.id))}>
@@ -175,7 +209,7 @@ export function CloudEnvironments({
                   <div className="row version" key={r.revision}>
                     <b>r{r.revision}</b>
                     <div className="grow">
-                      {r.name} · {r.baseUrl} · {poolLabel(r.workerPool)}
+                      {r.name} · {r.baseUrl} · {r.timeZone ?? 'UTC'} · {poolLabel(r.workerPool)}
                       <label>{date(r.created)}</label>
                     </div>
                     <button
@@ -221,6 +255,7 @@ export function CloudEnvironments({
               value={form.baseUrl}
               onChange={(e) => set({ baseUrl: e.target.value })}
             />
+            <ZoneField value={form.timeZone} onChange={(timeZone) => set({ timeZone })} />
             <p>Allowed hosts</p>
             <textarea
               aria-label="Allowed hosts"

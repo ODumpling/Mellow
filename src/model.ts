@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { timeZoneSchema } from './caseSchema.ts'
+import type { CaseInfo } from './caseTypes.ts'
 import { variableName, type Target, type Test } from './definition.ts'
 export const environment = z.object({
+  timeZone: timeZoneSchema.optional(),
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
     const u = new URL(v)
@@ -71,6 +74,9 @@ export type Debug = {
   through?: string
 }
 export type Run = {
+  caseInfo?: CaseInfo
+  groupId?: string
+  groupSize?: number
   id: string
   /** Snapshot of what ran. `test.version` is the draft revision it came from. */
   test: Test
