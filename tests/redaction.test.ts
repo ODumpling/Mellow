@@ -440,3 +440,22 @@ test('screenshots mask canvases once the run has known secrets', async (t) => {
   assert.ok((await darkPixels(before)) > 2000)
   assert.ok((await darkPixels(after)) < 200)
 })
+
+test('cookie header lines lose every value; only JSON and plain text excerpts are kept', () => {
+  for (const line of [
+    'Cookie: a=1; session=ck-secret-1; theme=ck-secret-2',
+    'Set-Cookie: id=ck-secret-3; Path=/',
+  ])
+    assert.doesNotMatch(redactText('request failed\n' + line + '\nnext line'), /ck-secret/)
+  assert.match(redactText('Set-Cookie: id=x; Path=/\nok'), /^Set-Cookie: \[redacted\]\nok$/)
+  const body = `<user><token>xml-secret</token></user>`
+  for (const type of [
+    'application/xml',
+    'text/html',
+    'text/xml',
+    'application/x-www-form-urlencoded',
+  ])
+    assert.equal(excerpt(body, type), undefined, type)
+  assert.ok(excerpt('{"a":1}', 'application/problem+json; charset=utf-8'))
+  assert.ok(excerpt('ok', 'text/plain;charset=utf-8'))
+})

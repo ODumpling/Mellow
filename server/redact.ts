@@ -30,6 +30,8 @@ const jsonPair = new RegExp(
   'gi',
 )
 const bearer = /\b(Bearer|Basic|Digest)\s+[\w.~+/=-]{8,}/g
+// A Cookie or Set-Cookie header line: its whole value, every cookie in it, to the end of the line.
+const cookieLine = /\b((?:set-)?cookie)(\s*:[ \t]*)[^\r\n]*/gi
 const url = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi
 
 /** The forms a secret value takes in text: as typed, URL-encoded and JSON-escaped. */
@@ -69,15 +71,17 @@ export function redactText(text: string, secrets: Iterable<string> = []) {
       }
     })
     .replace(jsonPair, `$1"${redacted}"`)
+    .replace(cookieLine, `$1$2${redacted}`)
     .replace(pair, `$1$2${redacted}`)
     .replace(bearer, `$1 ${redacted}`)
 }
 
-const textual = /^(text\/|application\/([\w.+-]*\+)?(json|xml|x-www-form-urlencoded|javascript))/i
+// Formats the redactor handles. Others (HTML, XML, forms, scripts) are withheld, not passed through.
+const textual = /^(text\/plain|application\/([\w.+-]*\+)?json)\s*(;|$)/i
 
 /**
  * An approved response body as a redacted text excerpt of at most `max` characters (capped at
- * maxExcerpt). Undefined for content that is not text.
+ * maxExcerpt). Undefined for content other than JSON and plain text.
  */
 export function excerpt(
   body: string,
