@@ -1,6 +1,6 @@
 import type { AttemptState } from './attempts.ts'
 import type { BundleIndex, EvidenceReason, EvidenceUpload, Omitted } from './bundle.ts'
-import type { Db } from './db.ts'
+import { pgCode, type Db } from './db.ts'
 import { HttpError } from './errors.ts'
 import type { Job } from './queue.ts'
 import { contentMeta, evidencePrefix, type ObjectStore } from './storage.ts'
@@ -15,7 +15,7 @@ export * from './bundle.ts'
  * names a missing object; objects of a failed upload are deleted again. An attempt keeps one
  * bundle: a second upload (e.g. a remote worker retrying one whose reply was lost) is refused with
  * 409 before it writes anything, so it never overwrites or deletes the stored bundle's objects.
- * Uploads of one attempt are serialised by an advisory lock held for the whole upload.
+ * An overlapping upload that loses the race is refused too and leaves the winner's objects.
  */
 export async function storeBundle(
   { db, store }: { db: Db; store: ObjectStore },
@@ -23,27 +23,24 @@ export async function storeBundle(
   bundle: EvidenceUpload,
 ) {
   const prefix = evidencePrefix(job.projectId, job.runId, job.attemptId)
+  const [stored] = await db.query('SELECT 1 FROM evidence_bundles WHERE attempt_id = $1', [
+    job.attemptId,
+  ])
+  if (stored) throw new HttpError(409, 'This attempt already has evidence')
   const written: string[] = []
-  // Overlapping uploads of one attempt (a retry while the first is still being stored) take turns:
-  // the later one sees the stored bundle and writes nothing.
-  return db.transaction(async (tx) => {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [job.attemptId])
-    const [stored] = await tx.query('SELECT 1 FROM evidence_bundles WHERE attempt_id = $1', [
-      job.attemptId,
-    ])
-    if (stored) throw new HttpError(409, 'This attempt already has evidence')
-    try {
-      for (let i = 0; i < bundle.objects.length; i += 4) {
-        // Settle the whole batch before failing, so every object written is known and deleted.
-        const results = await Promise.allSettled(
-          bundle.objects.slice(i, i + 4).map(async (o) => {
-            await store.put(prefix + o.name, o.body)
-            written.push(prefix + o.name)
-          }),
-        )
-        const failed = results.find((r) => r.status === 'rejected')
-        if (failed) throw failed.reason
-      }
+  try {
+    for (let i = 0; i < bundle.objects.length; i += 4) {
+      // Settle the whole batch before failing, so every object written is known and deleted.
+      const results = await Promise.allSettled(
+        bundle.objects.slice(i, i + 4).map(async (o) => {
+          await store.put(prefix + o.name, o.body)
+          written.push(prefix + o.name)
+        }),
+      )
+      const failed = results.find((r) => r.status === 'rejected')
+      if (failed) throw failed.reason
+    }
+    await db.transaction(async (tx) => {
       await tx.query(
         `INSERT INTO evidence_bundles (attempt_id, project_id, run_id, reason, driver, prefix,
  report_index, object_count, bytes, raw_bytes, omitted)
@@ -80,11 +77,22 @@ export async function storeBundle(
           ],
         )
       }
-    } catch (e) {
-      await store.delete(written).catch(() => {})
-      throw e
-    }
-  })
+    })
+  } catch (e) {
+    // An overlapping upload of the same attempt (a retry while the first was still being stored)
+    // sends the same objects under the same names. Once its manifest is stored they are its objects:
+    // refuse this upload without deleting them.
+    const conflict =
+      pgCode(e) === '23505' ||
+      !!(
+        await db
+          .query('SELECT 1 FROM evidence_bundles WHERE attempt_id = $1', [job.attemptId])
+          .catch(() => [])
+      ).length
+    if (conflict) throw new HttpError(409, 'This attempt already has evidence')
+    await store.delete(written).catch(() => {})
+    throw e
+  }
 }
 
 /** Download links last this long (seconds). */

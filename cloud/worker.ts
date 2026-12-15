@@ -223,7 +223,7 @@ export function startWorker(options: WorkerOptions) {
     if (evidence) await backend.uploadEvidence(job, evidence)
   }
 
-  async function attempt(job: Job, b: Browser) {
+  async function attempt(job: Job, b: Browser, claimedAt: number) {
     const dir = join(root, job.projectId, job.attemptId)
     mkdirSync(dir, { recursive: true })
     const ctrl: Control = { shared: b }
@@ -251,11 +251,13 @@ export function startWorker(options: WorkerOptions) {
         )
         .finally(() => (checking = undefined)))
     const unsubscribe = notifications?.subscribe(job.runId, () => void checkCancel())
-    // When the lease was last confirmed. Without a confirmation for a whole lease (the cloud is
-    // unreachable) the reaper may already have interrupted the attempt: stop executing it.
-    let heldAt = Date.now()
+    // When the lease was last confirmed: the send time of the claim or of the last heartbeat the
+    // cloud answered. Without a confirmation for a whole lease (the cloud is unreachable) the reaper
+    // may interrupt the attempt; checked every beat, stopping one beat early stops it in time.
+    let heldAt = claimedAt
     const beat = setInterval(() => {
-      if (!lost && Date.now() - heldAt > backend.leaseMs) {
+      if (lost) return
+      if (Date.now() - heldAt >= backend.leaseMs - heartbeatMs) {
         lost = ctrl.cancel = true
         void ctrl.context?.close().catch(() => {})
         return
@@ -388,12 +390,13 @@ export function startWorker(options: WorkerOptions) {
           browser = await chromium.launch({
             args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
           })
+        const claimedAt = Date.now()
         const job = await backend.claim({
           worker: name,
           runner: 'mellow/' + version + ' chromium/' + browser.version(),
           pool: options.pool,
         })
-        if (job) await attempt(job, browser)
+        if (job) await attempt(job, browser, claimedAt)
         else await nap(pollMs)
       } catch (e) {
         console.error('Worker ' + name, e)

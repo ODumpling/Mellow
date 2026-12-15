@@ -507,7 +507,15 @@ test('worker tokens reach only their own project and pool; project tokens are re
       sha256,
     }
   }
-  const index = { format: 1, evidence: {}, omitted: {}, frames: [], setup: 0, teardown: 0 }
+  const index = {
+    format: 1,
+    evidence: {},
+    omitted: {},
+    test: { steps: [] },
+    frames: [],
+    setup: 0,
+    teardown: 0,
+  }
   const upload = (objects: unknown[], tok = token, idx: object = index) =>
     api(at(job.attemptId, 'evidence'), {
       method: 'PUT',
