@@ -1,0 +1,169 @@
+import { chromium, type Browser, type Page, type Request } from 'playwright'
+import { createHash } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { address, step as stepSchema, type Step, type Run, type RequestInfo } from '../src/model.ts'
+export function locate(p: Page, t: string) {
+  if (/^(css=|#|\.|\[|\/\/)/.test(t)) return p.locator(t)
+  return p
+    .getByLabel(t, { exact: true })
+    .or(p.getByText(t, { exact: true }))
+    .or(p.getByRole('button', { name: t, exact: true }))
+}
+async function perform(p: Page, s: Step, base: string) {
+  const el = locate(p, s.target)
+  switch (s.action) {
+    case 'Open':
+      await p.goto(address(base, s.target), { waitUntil: 'domcontentloaded', timeout: 15000 })
+      break
+    case 'Click':
+      await el.click()
+      break
+    case 'Fill':
+      await el.fill(s.value)
+      break
+    case 'Press':
+      await el.press(s.value)
+      break
+    case 'Check visible':
+      await el.waitFor({ state: 'visible' })
+      break
+    case 'Check URL':
+      await p.waitForURL(address(base, s.target))
+      break
+    case 'Check text': {
+      const deadline = Date.now() + 3000
+      let actual = ''
+      do {
+        actual = await el.innerText()
+        if (actual.includes(s.value)) return
+        await p.waitForTimeout(100)
+      } while (Date.now() < deadline)
+      throw Error('Expected “' + s.value + '” · Saw “' + actual.slice(0, 160) + '”')
+    }
+  }
+}
+export type Control = { browser?: Browser; paused?: boolean; cancel?: boolean; once?: boolean }
+export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
+  let i = 0,
+    bytes = 0
+  const seen = new Set<string>()
+  const start = performance.now(),
+    now = () => Math.round(performance.now() - start)
+  try {
+    r.status = 'Running'
+    save()
+    const browser = (ctrl.browser = await chromium.launch())
+    if (ctrl.cancel) return
+    const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+    p.setDefaultTimeout(3500)
+    const pending = new Map<Request, RequestInfo>()
+    p.on('request', (req) => {
+      if (r.requests.length >= 2000) {
+        r.truncated = true
+        return
+      }
+      const u = new URL(req.url())
+      const row = {
+        url: (u.origin + u.pathname).slice(0, 500),
+        start: now(),
+        method: req.method(),
+        origin: i,
+      }
+      pending.set(req, row)
+      r.requests.push(row)
+    })
+    p.on('response', (res) => {
+      const item = pending.get(res.request())
+      if (item) item.status = res.status()
+    })
+    function finish(req: Request) {
+      const item = pending.get(req)
+      if (item) {
+        item.end = now()
+        item.status ??= 0
+        pending.delete(req)
+      }
+    }
+    p.on('requestfinished', finish)
+    p.on('requestfailed', finish)
+    for (const s of r.test.steps) {
+      if (ctrl.paused) {
+        r.status = 'Paused'
+        save()
+        while (ctrl.paused && !ctrl.cancel) await new Promise((resolve) => setTimeout(resolve, 80))
+        r.status = 'Running'
+      }
+      if (ctrl.cancel) break
+      i = r.frames.length
+      const frame: Run['frames'][number] = { start: now(), end: 0 }
+      r.frames.push(frame)
+      save()
+      try {
+        await perform(p, s, r.env.url)
+      } catch (e) {
+        if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
+      }
+      frame.end = now()
+      if (ctrl.cancel) break
+      try {
+        const img = await p.screenshot({
+          type: 'jpeg',
+          quality: 62,
+          timeout: 2000,
+          mask: [p.locator('input, textarea, [contenteditable=true]')],
+          maskColor: '#c9cdd9',
+        })
+        const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+        if (seen.has(hash)) frame.image = hash
+        else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
+          writeFileSync(join(dir, hash), img)
+          seen.add(hash)
+          bytes += img.length
+          frame.image = hash
+        } else r.truncated = true
+      } catch {
+        r.truncated = true
+      }
+      if (frame.error) {
+        r.status = 'Failed'
+        return
+      }
+      if (ctrl.once) {
+        ctrl.once = false
+        ctrl.paused = true
+      }
+    }
+    r.status = 'Passed'
+  } catch (e) {
+    r.error = (e as Error).message.split('\n')[0]
+    r.status = 'Failed'
+  } finally {
+    await ctrl.browser?.close().catch(() => {})
+    if (ctrl.cancel) {
+      r.status = 'Cancelled'
+      delete r.error
+    }
+    r.duration = now()
+    save()
+  }
+}
+export async function record(url: string, steps: Step[], done: () => void, headless = false) {
+  const browser = await chromium.launch({ headless })
+  try {
+    const p = await browser.newPage()
+    await p.exposeBinding('mellowStep', ({ frame }, data: unknown) => {
+      if (frame !== p.mainFrame() || steps.length >= 200) return
+      const parsed = stepSchema.safeParse(data)
+      if (parsed.success) steps.push(parsed.data)
+    })
+    await p.addInitScript({ path: join(process.cwd(), 'server', 'capture.js') })
+    p.on('close', () => void browser.close())
+    browser.on('disconnected', done)
+    await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
+    return browser
+  } catch (e) {
+    await browser.close()
+    throw e
+  }
+}

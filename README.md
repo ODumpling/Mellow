@@ -1,0 +1,57 @@
+# Mellow
+
+Mellow is a single-user browser testing workspace for testers. Create tests in Electron or the web dashboard, run them against a named environment, then inspect the browser image and requests for each step.
+
+## Start
+
+Use Node.js 24 and npm. From this repository on macOS or Linux, install dependencies and Chromium once.
+
+```sh
+npm ci
+npm run browser
+```
+
+Choose one of these launch modes.
+
+| Command | Result |
+| --- | --- |
+| `npm run desktop` | Open Electron with a private local service. Data lives under Electron's user data directory. |
+| `npm run dev` | Build and serve the dashboard at [127.0.0.1:4173](http://127.0.0.1:4173). Data lives in `.mellow/`. |
+| `MELLOW_PORT=4173 npm run desktop` | Connect Electron to the running dashboard and use the same tests, queue and reports. |
+
+The standalone desktop and web workspaces are separate by default. Set `PORT` to change the web service port. Run `npm run build` after editing the frontend. Use `npm start` to serve an existing build.
+
+## Try the failure inspector
+
+1. Leave **Demo · Staging** selected. Run **Add a notebook to the basket**. This built-in shop intentionally rejects the basket request.
+2. The report opens on the failed count check. Select **Previous step** to inspect the click and its **500 POST** request. Play, pause, stop or drag the slider to review recorded images without executing any actions.
+3. Choose **Demo · Fixed** at the top and select **Run on Demo · Fixed**. The same test should now pass. Open **Runs** to compare the two attempts.
+4. **Rerun original** executes a fresh test with the saved definition and environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
+
+## Create your own test
+
+Add a base URL under **Environments** and select it. Create a test with **Open** and use `.` for the start page, a relative path for a subpage, or `/path` for a path from the host root. Absolute URLs override the environment.
+
+**Record steps** opens a visible Chromium window at the first Open target. Start from a fresh test for best results. Perform clicks and fill fields, then leave the last field to trigger its change event. Finish recording to append steps. Add checks manually. The recorder supports the main frame and basic clicks and fills. It skips password inputs and does not infer assertions, replay existing steps before recording, or capture every browser gesture.
+
+Use exact visible text, a field label, a button name, `#id`, or `css=...` for targets. **Check text** checks for a substring. **Check visible** waits for the target to appear. **Check URL** waits for the destination. Use **Press** for keys such as Enter. Repair ambiguous targets in the editor.
+
+**Run all** queues the visible tests. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
+
+## Storage and scope
+
+- React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
+- Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
+- Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
+- Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
+- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
+- See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Those targets have not been benchmarked.
+
+## Verify
+
+```sh
+npm test
+npm run smoke
+```
+
+The first command type-checks, builds and exercises the UI and runner with Chromium in a temporary workspace. The smoke test opens Electron, verifies the library and executes the fixed demo through its utility process. It requires a graphical session.

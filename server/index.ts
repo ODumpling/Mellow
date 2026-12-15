@@ -1,0 +1,237 @@
+import Fastify from 'fastify'
+import files from '@fastify/static'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, unlinkSync } from 'node:fs'
+import { resolve, join } from 'node:path'
+import { randomUUID as id } from 'node:crypto'
+import { z } from 'zod'
+import {
+  definition,
+  environment,
+  active,
+  address,
+  type Test,
+  type Env,
+  type Run,
+  type Step,
+} from '../src/model.ts'
+import { execute, record, type Control } from './engine.ts'
+import { examples, demo } from './demo.ts'
+
+export async function start(port = 4173, root = resolve('.mellow')) {
+  const app = Fastify()
+  const images = join(root, 'images')
+  mkdirSync(images, { recursive: true })
+  const db = new DatabaseSync(join(root, 'workspace.sqlite'))
+  db.exec('CREATE TABLE IF NOT EXISTS items(kind TEXT,id TEXT PRIMARY KEY,data TEXT)')
+  function put<T extends { id: string }>(kind: string, item: T) {
+    db.prepare('INSERT OR REPLACE INTO items VALUES(?,?,?)').run(
+      kind,
+      item.id,
+      JSON.stringify(item),
+    )
+    return item
+  }
+  function all<T>(kind: string): T[] {
+    return db
+      .prepare('select data from items where kind=? order by rowid desc')
+      .all(kind)
+      .map((r) => JSON.parse(String(r.data)))
+  }
+  function get<T>(kind: string, key: string): T {
+    const row = db.prepare('select data from items where kind=? and id=?').get(kind, key)
+    if (!row) throw Error('Item no longer exists')
+    return JSON.parse(String(row.data))
+  }
+  // Keep evidence and full test snapshots out of the dashboard polling response.
+  function summaries() {
+    return db
+      .prepare(
+        `SELECT json_remove(data,'$.frames','$.requests','$.test.steps') AS data
+ FROM items WHERE kind='run' ORDER BY json_extract(data,'$.created') DESC`,
+      )
+      .all()
+      .map((row) => JSON.parse(String(row.data)))
+  }
+  const jobs = new Map<string, Control>()
+  let tail = Promise.resolve()
+  let recording: Awaited<ReturnType<typeof record>> | undefined,
+    starting = false,
+    steps: Step[] = []
+  let origin = ''
+  app.addHook('onRequest', async (req, res) => {
+    if (
+      'http://' + req.headers.host !== origin ||
+      (req.url.startsWith('/api') &&
+        (req.headers['x-mellow'] !== '1' || (req.headers.origin && req.headers.origin !== origin)))
+    )
+      return res.code(403).send()
+    res.header('X-Frame-Options', 'DENY').header('Cache-Control', 'no-store')
+  })
+  app.setErrorHandler((err: Error, _, reply) =>
+    reply
+      .code(400)
+      .send({ message: err instanceof z.ZodError ? err.issues[0].message : err.message }),
+  )
+  app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
+  app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
+  app.post('/basket/demo/', async (_, res) => res.code(500).send({ ok: false }))
+  app.post('/basket/fixed/', async () => ({ ok: true }))
+  app.get('/api/state', async () => ({
+    tests: all<Test>('test'),
+    envs: all<Env>('env'),
+    runs: summaries(),
+    recording: !!recording || starting,
+    steps,
+  }))
+  app.post('/api/tests', async (req) => {
+    const body = req.body as Test,
+      old = body.id ? get<Test>('test', body.id) : null
+    if (old && old.version !== body.version)
+      throw Error('This test changed. Reopen it before saving.')
+    return put('test', {
+      ...definition.parse(body),
+      id: old?.id || id(),
+      version: (old?.version || 0) + 1,
+      updated: Date.now(),
+    })
+  })
+  app.post('/api/envs', async (req) => {
+    const body = req.body as Env
+    if (['demo', 'fixed'].includes(body.id)) throw Error('Built-in environments are read only')
+    if (body.id) get('env', body.id)
+    return put('env', { ...environment.parse(body), id: body.id || id() })
+  })
+  app.delete<{ Params: { kind: string; id: string } }>('/api/:kind/:id', async (req) => {
+    const { kind, id: key } = req.params
+    if (!['env', 'test', 'run'].includes(kind) || ['demo', 'fixed'].includes(key))
+      throw Error('Invalid item')
+    const imagesToRemove = new Set<string>()
+    if (kind === 'run') {
+      if (jobs.has(key)) throw Error('Stop this run before deleting it')
+      for (const frame of get<Run>('run', key).frames)
+        if (frame.image) imagesToRemove.add(frame.image)
+      for (const run of all<Run>('run'))
+        if (run.id !== key)
+          for (const frame of run.frames) if (frame.image) imagesToRemove.delete(frame.image)
+    }
+    db.prepare('delete from items where kind=? and id=?').run(kind, key)
+    for (const filename of imagesToRemove)
+      if (/^[a-f0-9]{64}\.jpg$/.test(filename)) unlinkSync(join(images, filename))
+    return { ok: true }
+  })
+  app.post('/api/runs', async (req) => {
+    const body = z
+      .object({
+        test: z.string().optional(),
+        env: z.string().optional(),
+        parent: z.string().optional(),
+      })
+      .parse(req.body)
+    const parent = body.parent ? get<Run>('run', body.parent) : undefined
+    const test = parent?.test ?? get<Test>('test', body.test || '')
+    let env = body.env ? get<Env>('env', body.env) : parent?.env
+    if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
+    if (!env) throw Error('Select an environment')
+    if (jobs.size >= 100) throw Error('Queue full. Wait for existing runs to finish.')
+    const run: Run = {
+      id: id(),
+      test,
+      env,
+      parent: parent?.id,
+      status: 'Queued',
+      created: Date.now(),
+      duration: 0,
+      frames: [],
+      requests: [],
+    }
+    const ctrl: Control = {}
+    jobs.set(run.id, ctrl)
+    put('run', run)
+    tail = tail
+      .then(async () => {
+        if (!ctrl.cancel) await execute(run, ctrl, images, () => put('run', run))
+      })
+      .catch(console.error)
+      .finally(() => {
+        jobs.delete(run.id)
+      })
+    return run
+  })
+  app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
+    get<Run>('run', req.params.id),
+  )
+  app.post<{ Params: { id: string; action: string } }>('/api/runs/:id/:action', async (req) => {
+    const { id: key, action } = req.params,
+      ctrl = jobs.get(key)
+    if (!ctrl) throw Error('This run has finished')
+    if (action === 'stop') {
+      ctrl.cancel = true
+      const r = get<Run>('run', key)
+      if (r.status === 'Queued') put('run', { ...r, status: 'Cancelled' })
+      await ctrl.browser?.close()
+    } else if (['pause', 'step', 'resume'].includes(action)) {
+      ctrl.once = action === 'step'
+      ctrl.paused = action === 'pause'
+    } else throw Error('Unknown command')
+    return { ok: true }
+  })
+  app.post('/api/record', async (req) => {
+    if (recording || starting) throw Error('Recorder is busy')
+    const { env, path } = z.object({ env: z.string(), path: z.string() }).parse(req.body)
+    const url = address(get<Env>('env', env).url, path)
+    starting = true
+    steps = []
+    try {
+      recording = await record(url, steps, () => {
+        recording = undefined
+      })
+      return { ok: true }
+    } finally {
+      starting = false
+    }
+  })
+  app.post('/api/finish', async () => {
+    await recording?.close()
+    return steps
+  })
+  await app.register(files, { root: resolve('dist') })
+  await app.register(files, { root: images, prefix: '/images/', decorateReply: false })
+  app.addHook('onClose', async () => {
+    for (const c of jobs.values()) {
+      c.cancel = true
+      await c.browser?.close()
+    }
+    await recording?.close()
+    await tail
+    db.close()
+  })
+  origin = await app.listen({ port, host: '127.0.0.1' })
+  if (!all('init').length) {
+    put('init', { id: 'init' })
+    for (const [name, extra] of examples.slice().reverse())
+      put('test', {
+        id: id(),
+        name,
+        version: 1,
+        updated: Date.now(),
+        steps: [{ action: 'Open', target: '.', value: '' }, ...extra],
+      })
+  }
+  for (const [key, name] of [
+    ['fixed', 'Demo · Fixed'],
+    ['demo', 'Demo · Staging'],
+  ]) {
+    const existing = all<Env>('env').find((e) => e.id === key)
+    if (!existing || existing.url !== origin + '/' + key + '/')
+      put('env', { id: key, name, url: origin + '/' + key + '/' })
+  }
+  for (const run of summaries())
+    if (active(run))
+      put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
+  return { origin, app }
+}
+if (process.argv[1]?.endsWith('index.ts'))
+  start(Number(process.env.PORT || 4173)).then(({ origin }) =>
+    console.log('Mellow ready at ' + origin),
+  )

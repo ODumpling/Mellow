@@ -1,0 +1,5 @@
+const { tsImport } = require('tsx/esm/api')
+tsImport('../server/index.ts', __filename)
+  .then(({ start }) => start(0, process.argv[2]))
+  .then(({ origin }) => process.parentPort.postMessage({ origin }))
+  .catch((e) => process.parentPort.postMessage({ error: String(e.stack) }))
