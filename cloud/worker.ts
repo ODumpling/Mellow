@@ -251,14 +251,25 @@ export function startWorker(options: WorkerOptions) {
         )
         .finally(() => (checking = undefined)))
     const unsubscribe = notifications?.subscribe(job.runId, () => void checkCancel())
+    // When the lease was last confirmed. Without a confirmation for a whole lease (the cloud is
+    // unreachable) the reaper may already have interrupted the attempt: stop executing it.
+    let heldAt = Date.now()
     const beat = setInterval(() => {
+      if (!lost && Date.now() - heldAt > backend.leaseMs) {
+        lost = ctrl.cancel = true
+        void ctrl.context?.close().catch(() => {})
+        return
+      }
+      const sent = Date.now()
       backend.heartbeat(job, name).then(
         ({ held, cancelRequested }) => {
           // A backend that reports cancels with the heartbeat saves a cancelRequested() call.
-          if (held)
+          if (held) {
+            heldAt = Math.max(heldAt, sent)
             return void (cancelRequested === undefined
               ? checkCancel()
               : cancelRequested && cancel())
+          }
           if (lost) return
           // The reaper interrupted this attempt: stop executing it.
           lost = ctrl.cancel = true

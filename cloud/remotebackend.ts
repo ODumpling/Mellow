@@ -106,9 +106,20 @@ export async function remoteBackend(options: RemoteBackendOptions): Promise<Remo
         await new Promise((done) => setTimeout(done, delays[attempt]))
         continue
       }
-      const data = await res.json().catch(() => ({}))
+      let data: unknown
+      try {
+        data = await res.json()
+      } catch (e) {
+        // A success whose body was cut off is a transport failure, never an empty answer.
+        if (res.ok) {
+          if (last) throw Error('Cloud API unreachable: ' + (e as Error).message)
+          await new Promise((done) => setTimeout(done, delays[attempt]))
+          continue
+        }
+        data = {}
+      }
       if (res.ok || res.status === 404 || res.status === 409)
-        return { status: res.status, body: data }
+        return { status: res.status, body: data as T }
       throw new RemoteError(
         res.status,
         res.status === 401

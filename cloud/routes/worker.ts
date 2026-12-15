@@ -46,16 +46,21 @@ const finish = z
   .object({
     state: z.enum(['passed', 'failed', 'cancelled', 'infrastructure_error']),
     error: z.string().max(10_000).nullable().optional(),
-    result: z.unknown().optional(),
+    // The run report and comparison read the steps.
+    result: z.looseObject({ steps: z.array(z.looseObject({})).max(10_000) }).optional(),
   })
   .strict()
 const count = z.number().int().min(0)
 const evidence = z
   .object({
     reason: z.enum(['failed', 'cancelled', 'infrastructure_error', 'interrupted', 'diagnostic']),
+    // The report viewer reads the frames and scope counts.
     index: z.looseObject({
       format: z.literal(1),
       evidence: z.record(z.string(), z.unknown()),
+      frames: z.array(z.looseObject({})).max(10_000),
+      setup: count,
+      teardown: count,
     }),
     omitted: z
       .object({

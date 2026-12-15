@@ -336,6 +336,25 @@ test('a remote worker that goes silent is reaped by the cloud and the job is dis
   assert.equal(await workerOf(retry.id), 'onprem-2')
 })
 
+test('a remote worker cut off from the cloud stops executing once its lease could have expired', async (t) => {
+  const { start, get, remote, slow } = await setup(t, { queue: { leaseMs: 800 }, reapMs: 100 })
+  let started = false
+  // The network fails for good once the first step has started.
+  const partitioned: typeof fetch = async (input, init) => {
+    if (started) throw new TypeError('fetch failed')
+    const res = await fetch(input, init)
+    if (String(input).endsWith('/step-started')) started = (await res.clone().json()).started
+    return res
+  }
+  const w = await remote('cut-off', { fetch: partitioned, retryDelays: [10] })
+  const run = await start('slow')
+  await until(() => started)
+  // The slow page answers after 5 s; the worker gives the attempt up well before that.
+  await until(() => !w.current(), 2500)
+  assert.equal(slow.answered, 0)
+  await until(async () => (await get(run.id)).items[0].attempts[0].state === 'interrupted')
+})
+
 test('transient network errors are retried and never end an attempt', async (t) => {
   const { start, settle, remote } = await setup(t)
   let n = 0
@@ -488,13 +507,14 @@ test('worker tokens reach only their own project and pool; project tokens are re
       sha256,
     }
   }
-  const upload = (objects: unknown[], tok = token) =>
+  const index = { format: 1, evidence: {}, omitted: {}, frames: [], setup: 0, teardown: 0 }
+  const upload = (objects: unknown[], tok = token, idx: object = index) =>
     api(at(job.attemptId, 'evidence'), {
       method: 'PUT',
       token: tok,
       body: {
         reason: 'failed',
-        index: { format: 1, evidence: {}, omitted: {} },
+        index: idx,
         omitted: { images: 0, requestChunks: 0, requests: 0 },
         rawBytes: 0,
         objects,
@@ -504,8 +524,14 @@ test('worker tokens reach only their own project and pool; project tokens are re
   assert.equal((await upload([object(Buffer.alloc(2000))])).status, 413)
   assert.equal((await upload([object(Buffer.alloc(10), 'images/../../x.jpg')])).status, 400)
   assert.equal((await upload([{ ...object(Buffer.alloc(10)), body: 'AAAA' }])).status, 400)
-  assert.equal((await upload([object(Buffer.alloc(10))])).status, 201)
-  assert.equal((await upload([object(Buffer.alloc(10))])).status, 409, 'one bundle per attempt')
+  const unreadable = await upload([object(Buffer.alloc(10))], token, { format: 1, evidence: {} })
+  assert.equal(unreadable.status, 400, 'an index the viewer cannot read is refused')
+  // Overlapping uploads (a retry while the first is still stored): one wins, nothing is deleted.
+  const image = object(Buffer.alloc(10))
+  const both = await Promise.all([upload([image]), upload([image])])
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 409], 'one bundle per attempt')
+  const key = `projects/${job.projectId}/runs/${job.runId}/attempts/${job.attemptId}/${image.name}`
+  assert.ok(await cloud.store.get(key), 'the stored bundle keeps its objects')
 
   // Revoking a token refuses its very next request.
   const listed = (await cloud.call('/v1/worker-tokens')).body as { id: string; pool: string }[]
