@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Ban, Camera, Check, CircleSlash, SkipForward, Unplug, X } from 'lucide-react'
-import type { CloudAttempt, RunState } from './cloud'
+import { Ban, Camera, Check, CircleSlash, Link2, SkipForward, Unplug, X } from 'lucide-react'
+import { stepLinkHash, type CloudAttempt, type RunState } from './cloud'
 import { outcome } from './checks'
 import { describeTarget } from './definition'
 import type { Scope } from './evidence'
@@ -54,6 +54,7 @@ export function CloudReport({
   attempt,
   name,
   steps,
+  step,
   onClose,
 }: {
   api: Api
@@ -62,8 +63,11 @@ export function CloudReport({
   /** Test name and its steps as published (for summaries without detailed evidence). */
   name: string
   steps: { id: string; action: string; target: string }[]
+  /** Stable ID of the step to open at, from a shared step link. */
+  step?: string
   onClose: () => void
 }) {
+  const [shareLink, setShareLink] = useState('')
   const [m, setM] = useState<AttemptEvidence>()
   const [problem, setProblem] = useState('')
   const [cursor, seek] = useState<number>()
@@ -138,6 +142,22 @@ export function CloudReport({
   const executed = index?.frames.length ?? 0
   const focus = index ? (index.focus ?? Math.max(0, executed - 1)) : 0
   const at = Math.min(cursor ?? focus, Math.max(0, executed - 1))
+  // A shared link opens at its step when that step ran.
+  useEffect(() => {
+    const i = index?.test.steps.findIndex((s) => s.id === step) ?? -1
+    if (i >= 0 && index?.frames[i]) seek(i)
+  }, [m?.attemptId])
+  const stepId = m?.detailed ? index?.test.steps[at]?.id : undefined
+  useEffect(() => setShareLink(''), [stepId])
+  /** Link to this step for other members of the project; the cloud checks their access. */
+  function share() {
+    const url =
+      location.origin +
+      location.pathname +
+      stepLinkHash({ runId, attemptId: attempt.id, stepId: stepId! })
+    setShareLink(url)
+    navigator.clipboard?.writeText(url).catch(() => {})
+  }
   // Focus step first, then its neighbours; other steps load when selected.
   useEffect(() => {
     if (!index?.frames[at]) return
@@ -162,7 +182,20 @@ export function CloudReport({
           {attempt.runnerVersion ? ' · ' + attempt.runnerVersion : ''}
         </label>
       </div>
+      {stepId && (
+        <button onClick={share}>
+          <Link2 /> Share step {at + 1}
+        </button>
+      )}
       {close}
+      {shareLink && (
+        <input
+          readOnly
+          aria-label="Step link"
+          value={shareLink}
+          onFocus={(e) => e.target.select()}
+        />
+      )}
     </div>
   )
   if (problem)

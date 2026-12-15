@@ -203,6 +203,8 @@ test('desktop publishing uploads to the cloud; another workspace lists and pulls
     assert.deepEqual(ok.body, {
       url: cloud.url.replace(/\/$/, ''),
       project: 'Test project',
+      user: 'Project owner',
+      role: 'admin',
       store: stores[0].label,
       secure: false,
     })

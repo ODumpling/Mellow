@@ -4,6 +4,7 @@ import { parseDefinition } from '../../src/definition.ts'
 import { sameDefinition, type Version, type VersionInfo } from '../../src/publishing.ts'
 import { uploadedVersion, type CloudTest } from '../../src/cloud.ts'
 import type { CloudDeps } from '../app.ts'
+import { allow } from '../auth.ts'
 import type { Queryable } from '../db.ts'
 import { HttpError, notFound } from '../errors.ts'
 
@@ -71,7 +72,7 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
     return v
   })
 
-  app.put('/tests/:id/versions/:n', async (req, reply) => {
+  app.put('/tests/:id/versions/:n', { preHandler: allow('tester') }, async (req, reply) => {
     const { id, n } = params.parse(req.params)
     const body = uploadedVersion.parse(req.body)
     if (body.test !== id || body.number !== n)

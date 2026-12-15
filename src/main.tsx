@@ -79,6 +79,7 @@ import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
 import { DraftBar, Versions, useAutosave } from './Publish'
 import { CloudPage } from './CloudPanel'
+import { parseStepLink } from './cloud'
 import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
@@ -251,7 +252,15 @@ function App() {
     paused: false,
     steps: [],
   })
-  const [page, go] = useState('Tests'),
+  // A shared step link (#cloud/runs/…/steps/…) opens the Cloud page at that report step.
+  const [link] = useState(() => parseStepLink(location.hash))
+  useEffect(() => {
+    // A step link pasted while the app is open: start over at it.
+    const follow = () => parseStepLink(location.hash) && location.reload()
+    addEventListener('hashchange', follow)
+    return () => removeEventListener('hashchange', follow)
+  }, [])
+  const [page, go] = useState(link ? 'Cloud' : 'Tests'),
     [env, choose] = useState(''),
     [draft, edit] = useState<Listed>(),
     [run, view] = useState<ReportIndex>(),
@@ -1312,7 +1321,12 @@ function App() {
                   }}
                 />
               ) : page === 'Cloud' ? (
-                <CloudPage api={api} guard={guard} refresh={async () => void (await refresh())} />
+                <CloudPage
+                  api={api}
+                  guard={guard}
+                  refresh={async () => void (await refresh())}
+                  link={link}
+                />
               ) : (
                 <div className="table">
                   {page === 'Runs' ? (

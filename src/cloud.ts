@@ -27,10 +27,61 @@ export const suiteInput = z.object({
 })
 export type Suite = z.infer<typeof suiteInput> & { id: string; created: number; updated: number }
 
+/** Project roles, least to most. Each includes the ones before it: viewers inspect reports, testers
+ * also author and run tests, admins also manage environments, access and retention. */
+export const roles = ['viewer', 'tester', 'admin'] as const
+export type Role = (typeof roles)[number]
+/** True when `role` grants at least what `min` does. */
+export const atLeast = (role: Role, min: Role) => roles.indexOf(role) >= roles.indexOf(min)
+
+/** A project member as admins see them. `email` is null for token-only users. */
+export type CloudMember = {
+  userId: string
+  email: string | null
+  name: string
+  role: Role
+  added: number
+}
+/** Who an API token acts for: `GET /v1/me`. */
+export type CloudMe = {
+  user: { id: string; email: string | null; name: string }
+  project: { id: string; name: string }
+  role: Role
+}
+export const signIn = z.object({
+  email: z.email().trim().toLowerCase(),
+  password: z.string().min(1).max(200),
+  /** Project to sign in to. Optional when the user belongs to exactly one. */
+  project: z.uuid().optional(),
+})
+
+/** Link to one step of a cloud attempt's report, opened by the desktop app for members of the
+ * attempt's project: `#cloud/runs/<run>/attempts/<attempt>/steps/<step id>`. */
+export type StepLink = { runId: string; attemptId: string; stepId: string }
+const uuidPattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const stepLinkPattern = new RegExp(
+  `^#cloud/runs/(${uuidPattern})/attempts/(${uuidPattern})/steps/([^/]{1,100})$`,
+  'i',
+)
+export const stepLinkHash = (l: StepLink) =>
+  '#cloud/runs/' + l.runId + '/attempts/' + l.attemptId + '/steps/' + encodeURIComponent(l.stepId)
+export function parseStepLink(hash: string): StepLink | undefined {
+  const m = stepLinkPattern.exec(hash)
+  if (!m) return undefined
+  try {
+    return { runId: m[1], attemptId: m[2], stepId: decodeURIComponent(m[3]) }
+  } catch {
+    return undefined
+  }
+}
+
 /** Cloud connection as the desktop service reports it. The token itself never reaches the UI. */
 export type CloudStatus = {
   url?: string
   project?: string
+  /** Who the token acts for and their role on the project. */
+  user?: string
+  role?: Role
   /** Where the token is kept, e.g. "macOS Keychain (Electron safeStorage)". */
   store: string
   /** False for the plain-file and in-memory fallbacks used outside Electron. */
