@@ -6,4 +6,5 @@ dist/
 .DS_Store
 bench/results/
 .mellow-cloud/
+*.integration-key
 .mellow-evidence/

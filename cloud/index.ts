@@ -6,6 +6,7 @@ import { migrate } from './migrate.ts'
 import { startCloud } from './server.ts'
 import { queueOptions } from './worker.ts'
 import { evidenceOptions } from './evidence.ts'
+import { integrationKeysFromEnv } from './integrationkey.ts'
 import { storageDir } from './storage.ts'
 
 // `npm run cloud`                                  serve the API (CLOUD_PORT, default 4180)
@@ -16,6 +17,8 @@ import { storageDir } from './storage.ts'
 // (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 2, 0 disables) run
 // queued tests; `npm run cloud:worker` runs workers as a separate process. Evidence goes to S3 when
 // CLOUD_S3_BUCKET is set, otherwise to the private directory CLOUD_STORAGE_DIR (.mellow-evidence/).
+// Integration secrets are encrypted with CLOUD_INTEGRATION_KEY; with PGlite and no key, a key is
+// generated into <MELLOW_CLOUD_DATA>.integration-key (cloud/integrationkey.ts).
 
 const databaseUrl = process.env.DATABASE_URL || undefined
 const dataDir = databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud')
@@ -42,6 +45,7 @@ async function main() {
   if (command) throw Error('Unknown command ' + command)
   const webDir = resolve('dist')
   const hasWebUi = existsSync(join(webDir, 'cloud.html'))
+  const integrationKeys = integrationKeysFromEnv()
   const cloud = await startCloud({
     databaseUrl,
     dataDir,
@@ -53,6 +57,8 @@ async function main() {
     publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
     webDir: hasWebUi ? webDir : undefined,
     evidence: evidenceOptions(),
+    integrationKey: integrationKeys.key,
+    previousIntegrationKeys: integrationKeys.previous,
   })
   // First start: create a project so a token is available straight away. Shown only once.
   const [{ n }] = await cloud.db.query<{ n: number }>('SELECT count(*)::int AS n FROM projects')

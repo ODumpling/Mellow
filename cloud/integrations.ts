@@ -22,6 +22,7 @@ import type {
 import type { Db, Queryable } from './db.ts'
 import { HttpError, notFound } from './errors.ts'
 import type { Queue } from './queue.ts'
+import { legacyIntegrationKey } from './integrationkey.ts'
 import { loadRun, resolveScope } from './runs.ts'
 
 export type FetchLike = typeof fetch
@@ -30,22 +31,28 @@ export type IntegrationEnv = {
   db: Db
   queue: Queue
   publicUrl?: string
+  /** Key that encrypts stored tokens and webhook secrets. Without one they cannot be written. */
   integrationKey?: string
+  /** Earlier keys, still tried when decrypting (rotation). */
+  previousIntegrationKeys?: string[]
   fetcher?: FetchLike
 }
 
 // --- Encryption helpers (AES-256-GCM) ------------------------------------------------------------
+// Keys come from cloud/integrationkey.ts. Without a key nothing can be encrypted, so integrations
+// cannot be created or changed. Secrets are decrypted with the key, then any previous keys, then
+// the built-in key of earlier versions; reencryptIntegrationSecrets moves them to the key.
 
-function deriveKey(secret?: string): Buffer {
-  const raw =
-    secret ||
-    process.env.CLOUD_INTEGRATION_KEY ||
-    process.env.CLOUD_SIGNING_KEY ||
-    'mellow-cloud-local-dev-key-change-in-production'
-  return createHash('sha256').update(raw).digest()
-}
+const deriveKey = (secret: string) => createHash('sha256').update(secret).digest()
 
-export function encryptSecret(plaintext: string, secret?: string): string {
+export const missingKeyError = () =>
+  new HttpError(
+    503,
+    'Integrations need an encryption key: set CLOUD_INTEGRATION_KEY (16+ characters) on the cloud server',
+  )
+
+export function encryptSecret(plaintext: string, secret: string | undefined): string {
+  if (!secret) throw missingKeyError()
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', deriveKey(secret), iv)
   const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
@@ -53,7 +60,8 @@ export function encryptSecret(plaintext: string, secret?: string): string {
   return `v1$${iv.toString('base64url')}$${tag.toString('base64url')}$${ct.toString('base64url')}`
 }
 
-export function decryptSecret(encoded: string, secret?: string): string {
+/** Decrypt with exactly this key, no fallback. */
+export function decryptWithKey(encoded: string, secret: string): string {
   const [ver, ivB64, tagB64, ctB64] = encoded.split('$')
   if (ver !== 'v1' || !ivB64 || !tagB64 || !ctB64) throw Error('Malformed encrypted secret')
   const decipher = createDecipheriv(
@@ -66,6 +74,72 @@ export function decryptSecret(encoded: string, secret?: string): string {
     decipher.update(Buffer.from(ctB64, 'base64url')),
     decipher.final(),
   ]).toString('utf8')
+}
+
+/** The plaintext, and whether a key other than `secret` opened it, so it needs re-encrypting. */
+function decryptAny(
+  encoded: string,
+  secret: string | undefined,
+  previous: string[] = [],
+): { plaintext: string; stale: boolean } {
+  const keys = [...new Set([secret, ...previous, legacyIntegrationKey])]
+  for (const key of keys) {
+    if (!key) continue
+    try {
+      return { plaintext: decryptWithKey(encoded, key), stale: key !== secret }
+    } catch (e) {
+      if ((e as Error).message === 'Malformed encrypted secret') throw e
+    }
+  }
+  throw Error('No configured integration key decrypts this secret')
+}
+
+export const decryptSecret = (encoded: string, secret: string | undefined, previous?: string[]) =>
+  decryptAny(encoded, secret, previous).plaintext
+
+/**
+ * Encrypt with `secret` every stored integration secret that only a previous key or the built-in
+ * key of earlier versions opens. Without `secret` they are only counted, as `stale`. Secrets no
+ * key opens are left alone and counted as `unreadable`.
+ */
+export async function reencryptIntegrationSecrets(
+  db: Db,
+  secret: string | undefined,
+  previous: string[] = [],
+): Promise<{ reencrypted: number; stale: number; unreadable: number }> {
+  const rows = await db.query<{ id: string; tokenEnc: string | null; webhookSecretEnc: string }>(
+    'SELECT id::text, token_enc AS "tokenEnc", webhook_secret_enc AS "webhookSecretEnc" FROM integrations',
+  )
+  const counts = { reencrypted: 0, stale: 0, unreadable: 0 }
+  const renew = (value: string | null) => {
+    if (!value) return value
+    let opened: { plaintext: string; stale: boolean }
+    try {
+      opened = decryptAny(value, secret, previous)
+    } catch {
+      counts.unreadable++
+      return value
+    }
+    if (!opened.stale) return value
+    if (!secret) {
+      counts.stale++
+      return value
+    }
+    counts.reencrypted++
+    return encryptSecret(opened.plaintext, secret)
+  }
+  for (const row of rows) {
+    const tokenEnc = renew(row.tokenEnc)
+    const webhookSecretEnc = renew(row.webhookSecretEnc)!
+    if (tokenEnc === row.tokenEnc && webhookSecretEnc === row.webhookSecretEnc) continue
+    // Only if the row still holds what was read, so a concurrent change is never overwritten.
+    await db.query(
+      `UPDATE integrations SET token_enc = $2, webhook_secret_enc = $3
+       WHERE id = $1 AND token_enc IS NOT DISTINCT FROM $4 AND webhook_secret_enc = $5`,
+      [row.id, tokenEnc, webhookSecretEnc, row.tokenEnc, row.webhookSecretEnc],
+    )
+  }
+  return counts
 }
 
 export function makeTokenHint(token: string): string {
@@ -227,6 +301,7 @@ export async function createIntegration(
   origin: string,
   integrationKey?: string,
 ): Promise<IntegrationCreated> {
+  if (!integrationKey) throw missingKeyError()
   await validateTargets(db, projectId, input.config)
   const webhookSecret = newWebhookSecret()
   const token = input.token?.trim() || undefined
@@ -435,7 +510,7 @@ export async function testIntegrationConnection(
     return res
   }
 
-  const token = decryptSecret(row.tokenEnc, env.integrationKey)
+  const token = decryptSecret(row.tokenEnc, env.integrationKey, env.previousIntegrationKeys)
   const doFetch = env.fetcher ?? fetch
 
   try {
@@ -611,7 +686,7 @@ async function postPendingStatus(
   origin: string,
 ) {
   if (!row.tokenEnc || !scm.commitSha) return
-  const token = decryptSecret(row.tokenEnc, env.integrationKey)
+  const token = decryptSecret(row.tokenEnc, env.integrationKey, env.previousIntegrationKeys)
   const doFetch = env.fetcher ?? fetch
   const targetUrl = `${origin.replace(/\/$/, '')}/runs/${runId}`
 
@@ -707,7 +782,12 @@ export async function triggerIntegrationRun(
     status: 'ok',
     runId: run.id,
     summary: `Manually triggered run on ${branch}`,
-    payload: { branch, commitSha: input.commitSha ?? null, prNumber: input.prNumber ?? null, actor },
+    payload: {
+      branch,
+      commitSha: input.commitSha ?? null,
+      prNumber: input.prNumber ?? null,
+      actor,
+    },
   })
   return run
 }
@@ -758,13 +838,19 @@ export async function handleGitHubWebhook(
   const row = await loadIntegrationById(env.db, integrationId)
   if (!row || row.provider !== 'github') throw notFound('Integration')
 
-  const secret = decryptSecret(row.webhookSecretEnc, env.integrationKey)
-  const sig = typeof headers['x-hub-signature-256'] === 'string' ? headers['x-hub-signature-256'] : undefined
+  const secret = decryptSecret(
+    row.webhookSecretEnc,
+    env.integrationKey,
+    env.previousIntegrationKeys,
+  )
+  const sig =
+    typeof headers['x-hub-signature-256'] === 'string' ? headers['x-hub-signature-256'] : undefined
   if (!verifyGitHubSignature(rawBody, sig, secret))
     throw new HttpError(401, 'Invalid GitHub webhook signature')
 
   const event = String(headers['x-github-event'] || 'unknown')
-  const deliveryId = typeof headers['x-github-delivery'] === 'string' ? headers['x-github-delivery'] : null
+  const deliveryId =
+    typeof headers['x-github-delivery'] === 'string' ? headers['x-github-delivery'] : null
   let payload: Record<string, any>
   try {
     payload = JSON.parse(rawBody.toString('utf8'))
@@ -829,7 +915,8 @@ export async function handleGitHubWebhook(
       })
       return { ok: true, ignored: true, reason: 'Branch deleted' }
     }
-    const branch = typeof payload.ref === 'string' ? payload.ref.replace(/^refs\/heads\//, '') : null
+    const branch =
+      typeof payload.ref === 'string' ? payload.ref.replace(/^refs\/heads\//, '') : null
     scm = {
       repo: payload.repository?.full_name || defaultRepo,
       branch,
@@ -857,7 +944,7 @@ export async function handleGitHubWebhook(
       repo: payload.repository?.full_name || defaultRepo,
       branch: pr.head?.ref || null,
       commitSha: pr.head?.sha || null,
-      prNumber: typeof payload.number === 'number' ? payload.number : pr.number ?? null,
+      prNumber: typeof payload.number === 'number' ? payload.number : (pr.number ?? null),
       actor: payload.sender?.login || pr.user?.login || null,
       commitMessage: pr.title || null,
       commitUrl: pr.html_url || null,
@@ -865,7 +952,10 @@ export async function handleGitHubWebhook(
   } else if (event === 'workflow_dispatch') {
     scm = {
       repo: payload.repository?.full_name || defaultRepo,
-      branch: typeof payload.ref === 'string' ? payload.ref.replace(/^refs\/heads\//, '') : cfg.defaultBranch,
+      branch:
+        typeof payload.ref === 'string'
+          ? payload.ref.replace(/^refs\/heads\//, '')
+          : cfg.defaultBranch,
       commitSha: null,
       actor: payload.sender?.login || null,
       commitMessage: 'GitHub workflow_dispatch',
@@ -936,7 +1026,11 @@ export async function handleAzureDevOpsWebhook(
   const row = await loadIntegrationById(env.db, integrationId)
   if (!row || row.provider !== 'azure_devops') throw notFound('Integration')
 
-  const secret = decryptSecret(row.webhookSecretEnc, env.integrationKey)
+  const secret = decryptSecret(
+    row.webhookSecretEnc,
+    env.integrationKey,
+    env.previousIntegrationKeys,
+  )
   if (!verifyAzureDevOpsSecret(headers, secret))
     throw new HttpError(401, 'Invalid Azure DevOps webhook secret')
 
@@ -979,7 +1073,9 @@ export async function handleAzureDevOpsWebhook(
     const branch = typeof ref?.name === 'string' ? ref.name.replace(/^refs\/heads\//, '') : null
     const headCommit = Array.isArray(res.commits) ? res.commits[0] : undefined
     scm = {
-      repo: res.repository?.name ? `${cfg.organization}/${cfg.project}/${res.repository.name}` : defaultRepo,
+      repo: res.repository?.name
+        ? `${cfg.organization}/${cfg.project}/${res.repository.name}`
+        : defaultRepo,
       branch,
       commitSha: ref?.newObjectId || headCommit?.commitId || null,
       actor: res.pushedBy?.displayName || res.pushedBy?.uniqueName || null,
@@ -990,7 +1086,9 @@ export async function handleAzureDevOpsWebhook(
     const branch =
       typeof res.sourceRefName === 'string' ? res.sourceRefName.replace(/^refs\/heads\//, '') : null
     scm = {
-      repo: res.repository?.name ? `${cfg.organization}/${cfg.project}/${res.repository.name}` : defaultRepo,
+      repo: res.repository?.name
+        ? `${cfg.organization}/${cfg.project}/${res.repository.name}`
+        : defaultRepo,
       branch,
       commitSha: res.lastMergeSourceCommit?.commitId || null,
       prNumber: typeof res.pullRequestId === 'number' ? res.pullRequestId : null,
@@ -1113,7 +1211,7 @@ export async function notifyRunCompleted(
 
   const run = await loadRun(env.db, claimed.projectId, runId)
   if (!run) return false
-  const token = decryptSecret(row.tokenEnc, env.integrationKey)
+  const token = decryptSecret(row.tokenEnc, env.integrationKey, env.previousIntegrationKeys)
   const doFetch = env.fetcher ?? fetch
   const baseOrigin = (origin ?? env.publicUrl ?? 'http://127.0.0.1:4180').replace(/\/$/, '')
   const reportUrl = `${baseOrigin}/runs/${runId}`
@@ -1129,16 +1227,19 @@ export async function notifyRunCompleted(
     const repoPath = `${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`
 
     if (cfg.postCommitStatus && claimed.commitSha) {
-      const resp = await doFetch(`${api}/repos/${repoPath}/statuses/${encodeURIComponent(claimed.commitSha)}`, {
-        method: 'POST',
-        headers: githubHeaders(token),
-        body: JSON.stringify({
-          state: passed ? 'success' : run.status === 'infrastructure_error' ? 'error' : 'failure',
-          target_url: reportUrl,
-          description,
-          context: `mellow/${row.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`,
-        }),
-      })
+      const resp = await doFetch(
+        `${api}/repos/${repoPath}/statuses/${encodeURIComponent(claimed.commitSha)}`,
+        {
+          method: 'POST',
+          headers: githubHeaders(token),
+          body: JSON.stringify({
+            state: passed ? 'success' : run.status === 'infrastructure_error' ? 'error' : 'failure',
+            target_url: reportUrl,
+            description,
+            context: `mellow/${row.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`,
+          }),
+        },
+      )
       await recordDelivery(env.db, {
         projectId: row.projectId,
         integrationId: row.id,
@@ -1209,7 +1310,11 @@ export async function notifyRunCompleted(
           method: 'POST',
           headers: adoHeaders(token),
           body: JSON.stringify({
-            state: passed ? 'succeeded' : run.status === 'infrastructure_error' ? 'error' : 'failed',
+            state: passed
+              ? 'succeeded'
+              : run.status === 'infrastructure_error'
+                ? 'error'
+                : 'failed',
             description,
             targetUrl: reportUrl,
             context: {

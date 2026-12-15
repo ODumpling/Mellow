@@ -161,22 +161,26 @@ npm run cloud                      # serve the API at http://127.0.0.1:4180
 npm run cloud -- token "My team" ada@example.com   # create a project and its first admin
 ```
 
-| Variable                | Default               | Purpose                                                            |
-| ----------------------- | --------------------- | ------------------------------------------------------------------ |
-| `DATABASE_URL`          | none                  | PostgreSQL connection string. Without it, embedded PGlite is used. |
-| `MELLOW_CLOUD_DATA`     | `.mellow-cloud`       | PGlite data directory when `DATABASE_URL` is not set.              |
-| `CLOUD_PORT`            | `4180`                | API port.                                                          |
-| `CLOUD_HOST`            | `127.0.0.1`           | API bind address.                                                  |
-| `CLOUD_WORKERS`         | `1`                   | In-process browser workers. `0` disables them.                     |
-| `CLOUD_ENV_CONCURRENCY` | `2`                   | Running attempts allowed at once per project environment.          |
-| `CLOUD_LEASE_MS`        | `30000`               | Worker lease. A worker that misses heartbeats this long is gone.   |
-| `MELLOW_WORKER_TMP`     | `<tmp>/mellow-worker` | Root for per-attempt temporary evidence.                           |
-| `CLOUD_STORAGE_DIR`     | `.mellow-evidence`    | Private evidence directory when `CLOUD_S3_BUCKET` is not set.      |
-| `CLOUD_SIGNING_KEY`     | random per process    | HMAC key (16+ characters) of evidence links in that directory.     |
-| `CLOUD_PUBLIC_URL`      | request host          | API origin used in evidence links.                                 |
-| `CLOUD_S3_BUCKET`       | none                  | Store evidence in this S3 bucket (see below).                      |
-| `CLOUD_EVIDENCE_DAYS`   | `14`                  | Default days detailed evidence is kept. `0` keeps it.              |
-| `CLOUD_SUMMARY_DAYS`    | `90`                  | Default days runs and their summaries are kept. `0` keeps them.    |
+| Variable                         | Default               | Purpose                                                                    |
+| -------------------------------- | --------------------- | -------------------------------------------------------------------------- |
+| `DATABASE_URL`                   | none                  | PostgreSQL connection string. Without it, embedded PGlite is used.         |
+| `MELLOW_CLOUD_DATA`              | `.mellow-cloud`       | PGlite data directory when `DATABASE_URL` is not set.                      |
+| `CLOUD_PORT`                     | `4180`                | API port.                                                                  |
+| `CLOUD_HOST`                     | `127.0.0.1`           | API bind address.                                                          |
+| `CLOUD_WORKERS`                  | `1`                   | In-process browser workers. `0` disables them.                             |
+| `CLOUD_ENV_CONCURRENCY`          | `2`                   | Running attempts allowed at once per project environment.                  |
+| `CLOUD_LEASE_MS`                 | `30000`               | Worker lease. A worker that misses heartbeats this long is gone.           |
+| `MELLOW_WORKER_TMP`              | `<tmp>/mellow-worker` | Root for per-attempt temporary evidence.                                   |
+| `CLOUD_STORAGE_DIR`              | `.mellow-evidence`    | Private evidence directory when `CLOUD_S3_BUCKET` is not set.              |
+| `CLOUD_SIGNING_KEY`              | random per process    | HMAC key (16+ characters) of evidence links in that directory.             |
+| `CLOUD_PUBLIC_URL`               | request host          | API origin used in evidence links.                                         |
+| `CLOUD_S3_BUCKET`                | none                  | Store evidence in this S3 bucket (see below).                              |
+| `CLOUD_EVIDENCE_DAYS`            | `14`                  | Default days detailed evidence is kept. `0` keeps it.                      |
+| `CLOUD_SUMMARY_DAYS`             | `90`                  | Default days runs and their summaries are kept. `0` keeps them.            |
+| `CLOUD_INTEGRATION_KEY`          | see below             | Key (16+ characters) that encrypts integration tokens and webhook secrets. |
+| `CLOUD_INTEGRATION_KEY_PREVIOUS` | none                  | Comma-separated earlier integration keys, still tried when decrypting.     |
+
+Integration tokens and webhook secrets are stored encrypted (AES-256-GCM) with `CLOUD_INTEGRATION_KEY`, or with `CLOUD_SIGNING_KEY` when only that is set, as earlier versions did. With `DATABASE_URL` and neither set, the cloud starts but refuses to create integrations, set their tokens or rotate their webhook secrets (503, **Integrations need an encryption key**). With PGlite and neither set, `npm run cloud` generates a random key once and keeps it outside the database in `<MELLOW_CLOUD_DATA>.integration-key` (`.mellow-cloud.integration-key`, readable by its owner only), and warns that the key is generated. Keep the key out of database backups: whoever has both can read every stored token. To rotate the key, set the new one as `CLOUD_INTEGRATION_KEY`, the old one in `CLOUD_INTEGRATION_KEY_PREVIOUS`, and restart: on start the cloud encrypts every secret that only an old key opens again with the new key and logs how many. Once that has run, remove the old key. Secrets written by earlier versions with their built-in development key are moved to the configured key the same way. Secrets no known key opens are counted in a warning; set the integration's token and rotate its webhook secret again to replace them.
 
 The first start with an empty database creates **Default project** and prints an API token of its admin once. `npm run cloud -- token "My team" ada@example.com` creates a project whose first admin is that user and prints their API token, and for a new user a generated password, once; without an email the admin can use the token only.
 

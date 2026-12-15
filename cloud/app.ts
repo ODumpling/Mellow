@@ -36,6 +36,8 @@ export type CloudDeps = {
   retention?: RetentionDays
   /** Secret key for encrypting stored integration tokens and webhook secrets. */
   integrationKey?: string
+  /** Earlier integration keys, still tried when decrypting (rotation). */
+  previousIntegrationKeys?: string[]
   /** Injectable fetch implementation for outbound GitHub / Azure DevOps API calls (tests). */
   fetcher?: FetchLike
 }

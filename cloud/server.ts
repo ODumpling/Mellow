@@ -6,7 +6,8 @@ import { buildCloud } from './app.ts'
 import { openDb, type Db } from './db.ts'
 import { dbBackend } from './dbbackend.ts'
 import { channel } from './events.ts'
-import { notifyRunCompleted, type FetchLike } from './integrations.ts'
+import { integrationKeyFileFor, loadOrCreateKeyFile } from './integrationkey.ts'
+import { notifyRunCompleted, reencryptIntegrationSecrets, type FetchLike } from './integrations.ts'
 import { migrate } from './migrate.ts'
 import { createQueue, type QueueOptions } from './queue.ts'
 import { applyRetention, defaultRetention } from './retention.ts'
@@ -48,8 +49,15 @@ export type CloudOptions = {
   publicUrl?: string
   /** Built frontend directory containing `cloud.html` and `assets/` to serve the Cloud Web App. */
   webDir?: string
-  /** Secret key for encrypting stored integration tokens and webhook secrets. */
+  /** Secret key for encrypting stored integration tokens and webhook secrets. Without one (and no
+   * key file), integrations cannot be created and their secrets cannot be changed. */
   integrationKey?: string
+  /** Earlier integration keys, still tried when decrypting. On start, secrets that only these (or
+   * the built-in key of earlier versions) open are encrypted again with `integrationKey`. */
+  previousIntegrationKeys?: string[]
+  /** Without `integrationKey`: file holding a generated key, created when missing. Default
+   * `<dataDir>.integration-key` for a PGlite data directory (local development), else none. */
+  integrationKeyFile?: string
   /** Injectable fetch implementation for outbound GitHub / Azure DevOps API calls (tests). */
   fetcher?: FetchLike
   evidence?: {
@@ -81,11 +89,35 @@ export async function startCloud(options: CloudOptions = {}) {
   const store =
     options.store ??
     (scratch ? fsStore(scratch, signer(randomBytes(32))) : storeFromEnv(options.storageDir!))
+  const keyFile =
+    options.integrationKeyFile ??
+    (options.dataDir && !options.databaseUrl && !options.db
+      ? integrationKeyFileFor(options.dataDir)
+      : undefined)
+  const integrationKey =
+    options.integrationKey || (keyFile ? loadOrCreateKeyFile(keyFile) : undefined)
+  const previousIntegrationKeys = options.previousIntegrationKeys ?? []
+  const secrets = await reencryptIntegrationSecrets(db, integrationKey, previousIntegrationKeys)
+  if (!integrationKey)
+    console.warn(
+      'No integration key: GitHub and Azure DevOps integrations cannot be created until CLOUD_INTEGRATION_KEY (16+ characters) is set.' +
+        (secrets.stale
+          ? ' ' + secrets.stale + ' stored secrets still use the built-in key of earlier versions.'
+          : ''),
+    )
+  if (secrets.reencrypted)
+    console.warn(secrets.reencrypted + ' integration secrets were encrypted again with the key.')
+  if (secrets.unreadable)
+    console.warn(
+      secrets.unreadable +
+        ' integration secrets cannot be decrypted with any configured key. Add the old key to CLOUD_INTEGRATION_KEY_PREVIOUS, or set the token and rotate the webhook secret again.',
+    )
   const integrationEnv = {
     db,
     queue,
     publicUrl: options.publicUrl,
-    integrationKey: options.integrationKey,
+    integrationKey,
+    previousIntegrationKeys,
     fetcher: options.fetcher,
   }
   const app = await buildCloud(
