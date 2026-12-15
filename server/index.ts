@@ -44,12 +44,21 @@ import { library, runnable } from './library.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
+import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
 
-/** `headless` runs the repair picker and the Show in browser inspector without a window (tests). */
-export async function start(port = 4173, root = resolve('.mellow'), options = { headless: false }) {
+/**
+ * `headless` runs the repair picker and the Show in browser inspector without a window (tests).
+ * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
+ * plain file in the workspace is used and labelled as such.
+ */
+export async function start(
+  port = 4173,
+  root = resolve('.mellow'),
+  options: { headless?: boolean; credentials?: CredentialStore } = {},
+) {
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
@@ -150,7 +159,13 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
           .code(400)
           .send({ message: err instanceof z.ZodError ? err.issues[0].message : err.message }),
   )
-  const versions = publishing(app, store, db)
+  const versions = publishing(app, store, db, (v) => sync.upload(v))
+  const sync = cloudSync(
+    app,
+    options.credentials ?? fileStore(join(root, 'cloud-credentials.json')),
+    versions,
+    (test) => all<Test>('test').some((t) => t.id === test),
+  )
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
   app.get('/changed/', async (_, res) => res.type('text/html').send(changed))

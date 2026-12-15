@@ -1,4 +1,4 @@
-const { app, BrowserWindow, utilityProcess, dialog } = require('electron')
+const { app, BrowserWindow, utilityProcess, dialog, safeStorage } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -44,6 +44,37 @@ async function openWorkspace(origin) {
     throw Error('Electron run timed out')
   }
 }
+// Cloud API credentials, encrypted with safeStorage: the key lives in the macOS Keychain (Windows
+// DPAPI, Linux secret service). The local service asks for them over the utility process port.
+function credentialStoreLabel() {
+  if (process.platform === 'darwin') return 'macOS Keychain (Electron safeStorage)'
+  if (process.platform === 'win32') return 'Windows DPAPI (Electron safeStorage)'
+  return 'Linux secret service (Electron safeStorage)'
+}
+function credentials(dir, { id, op, value }) {
+  const file = path.join(dir, 'cloud-credentials.bin')
+  try {
+    if (op === 'clear') {
+      fs.rmSync(file, { force: true })
+      return { id }
+    }
+    if (!safeStorage.isEncryptionAvailable())
+      throw Error('The OS credential store is unavailable, so cloud credentials cannot be kept')
+    if (
+      process.platform === 'linux' &&
+      ['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend())
+    )
+      throw Error('No Linux secret service is available to keep cloud credentials')
+    if (op === 'save') {
+      fs.writeFileSync(file, safeStorage.encryptString(JSON.stringify(value)), { mode: 0o600 })
+      return { id }
+    }
+    if (!fs.existsSync(file)) return { id, value: null }
+    return { id, value: JSON.parse(safeStorage.decryptString(fs.readFileSync(file))) }
+  } catch (e) {
+    return { id, error: String(e.message || e) }
+  }
+}
 function fail(error) {
   if (smoke) console.error(error)
   else dialog.showErrorBox('Mellow', String(error))
@@ -58,12 +89,14 @@ app
       return openWorkspace('http://127.0.0.1:' + port)
     }
     if (smoke) temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mellow-electron-'))
+    const dir = temp || app.getPath('userData')
     worker = utilityProcess.fork(
       path.join(__dirname, 'worker.cjs'),
-      [temp || app.getPath('userData')],
+      [dir, credentialStoreLabel()],
       { cwd: app.getAppPath() },
     )
-    worker.on('message', ({ origin, error }) => {
+    worker.on('message', ({ origin, error, credentials: request }) => {
+      if (request) return worker.postMessage({ credentials: credentials(dir, request) })
       if (error) return fail(error)
       openWorkspace(origin).catch(fail)
     })

@@ -11,6 +11,7 @@ import {
   type Version,
   type VersionInfo,
 } from '../src/publishing.ts'
+import type { Upload } from '../src/cloud.ts'
 
 type Store = {
   put: <T extends { id: string }>(kind: string, item: T) => T
@@ -32,7 +33,13 @@ export class ConflictError extends Error {
 // in their own insert-only table keyed by test and number, so a version can never be replaced or
 // edited: publishing always adds the next number. Shaped for later sync: a version is a complete
 // definition plus its number, summary and lineage (`base`), and stale bases are refused.
-export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync) {
+export function publishing(
+  app: FastifyInstance,
+  store: Store,
+  db: DatabaseSync,
+  /** Called after each publish, outside the transaction, e.g. to upload the version to the cloud. */
+  onPublish?: (v: Version) => Promise<Upload | undefined>,
+) {
   db.exec(`CREATE TABLE IF NOT EXISTS versions(test TEXT NOT NULL, number INTEGER NOT NULL,
  data TEXT NOT NULL, PRIMARY KEY(test, number))`)
   db.exec(`CREATE TRIGGER IF NOT EXISTS versions_immutable BEFORE UPDATE ON versions
@@ -41,6 +48,7 @@ export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync)
   const rows = db.prepare('SELECT data FROM versions WHERE test=? ORDER BY number DESC')
   const insert = db.prepare('INSERT INTO versions VALUES(?,?,?)')
   const highest = db.prepare('SELECT MAX(number) AS n FROM versions WHERE test=?')
+  const numbers = db.prepare('SELECT number FROM versions WHERE test=? ORDER BY number DESC')
   const { put, get } = store
   const stored = (key: string) => get<Test>('test', key)
 
@@ -64,6 +72,10 @@ export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync)
       throw e
     }
   }
+  /** Every published version of a test, newest first. */
+  const all = (test: string) => numbers.all(test).map((r) => version(test, Number(r.number)))
+  /** Published version numbers held locally, newest first. */
+  const held = (test: string) => numbers.all(test).map((r) => Number(r.number))
   function add(t: Test, summary: string) {
     const n = (latest(t.id) ?? 0) + 1
     const v: Version = {
@@ -181,7 +193,7 @@ export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync)
     if (head && sameDefinition(t, version(t.id, head)))
       throw Error('Nothing to publish. The draft matches v' + head + '.')
     loadTest(t)
-    return transaction(() => {
+    const { v, next } = transaction(() => {
       const v = add(t, body.summary)
       const next = put<Test>('test', {
         ...t,
@@ -189,8 +201,11 @@ export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync)
         base: v.number,
         updated: Date.now(),
       })
-      return { test: describe(next), version: info(v) }
+      return { v, next }
     })
+    // Publishing succeeds locally whatever happens to the upload; `cloud` reports its outcome.
+    const cloud = await onPublish?.(v)
+    return { test: describe(next), version: info(v), ...(cloud ? { cloud } : {}) }
   })
   /** Save an editor draft as a separate, unpublished test, leaving the original untouched. */
   app.post<P>('/api/tests/:id/copy', async (req) => {
@@ -234,5 +249,69 @@ export function publishing(app: FastifyInstance, store: Store, db: DatabaseSync)
     )
   })
 
-  return { describe, target, migrate, latest }
+  /**
+   * Add a published version from the cloud. A version the workspace already holds must match it
+   * exactly. A pulled newest version becomes the draft when the draft had no unpublished changes;
+   * otherwise the draft is kept and publishing it later reports that it is based on an older
+   * version. A missing test is created from the version.
+   */
+  function pull(v: Version) {
+    const def = parseDefinition(v)
+    const pulled: Version = {
+      ...def,
+      test: v.test,
+      number: v.number,
+      summary: v.summary,
+      created: v.created,
+      revision: v.revision,
+      ...(v.base ? { base: v.base } : {}),
+    }
+    return transaction(() => {
+      let t: Test | undefined
+      try {
+        t = stored(v.test)
+      } catch {}
+      let added = false
+      if (row.get(v.test, v.number)) {
+        const mine = version(v.test, v.number)
+        if (mine.summary !== v.summary || !sameDefinition(mine, def))
+          throw Error(
+            'This workspace has a different v' + v.number + ' of this test. Keep one of them.',
+          )
+      } else {
+        const clean = t && !describe(t).changed
+        insert.run(v.test, v.number, JSON.stringify(pulled))
+        added = true
+        if (t && latest(t.id) === v.number)
+          t = put<Test>(
+            'test',
+            clean
+              ? {
+                  ...t,
+                  ...def,
+                  published: v.number,
+                  base: v.number,
+                  version: t.version + 1,
+                  updated: Date.now(),
+                }
+              : { ...t, published: v.number },
+          )
+      }
+      if (!t) {
+        const head = latest(v.test)!
+        const top = head === v.number ? def : parseDefinition(version(v.test, head))
+        t = put<Test>('test', {
+          ...top,
+          id: v.test,
+          version: 1,
+          updated: Date.now(),
+          published: head,
+          base: head,
+        })
+      }
+      return { test: describe(t), added }
+    })
+  }
+
+  return { describe, target, migrate, latest, all, held, pull }
 }
