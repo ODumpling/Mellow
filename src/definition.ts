@@ -238,6 +238,10 @@ export const variable = (name: string) => '{{' + name + '}}'
 /** A value that is exactly `text`, with anything that looks like a reference escaped. */
 export const literal = (text: string) => text.replaceAll('{{', '\\{{')
 
+/** Whether a value has text other than variable references, e.g. a literal typed value. */
+export const hasLiteral = (value: string) =>
+  value.replace(reference, (m, name?: string) => (name ? '' : m)) !== ''
+
 /** Names of the variables a value or test refers to, in order of first use. */
 export const variablesIn = (...values: string[]) => [
   ...new Set(values.flatMap((v) => [...v.matchAll(reference)].flatMap((m) => m[1] ?? []))),

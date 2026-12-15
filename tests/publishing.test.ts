@@ -15,7 +15,7 @@ import {
 } from '../src/definition.ts'
 import { lastResult } from '../src/filters.ts'
 import { diffSteps, diffTests, ranLabel, type Listed, type Version } from '../src/publishing.ts'
-import type { Summary } from '../src/model.ts'
+import type { Run, Summary } from '../src/model.ts'
 
 const s = (id: string, target: string, action: Step['action'] = 'Click', value = ''): Step =>
   isPageAction(action)
@@ -308,6 +308,46 @@ test('drafts, immutable versions and concurrent edits', async (t) => {
     assert.equal(changed.status, 400)
     assert.match(changed.body.message, /draft has changed since\. Run the current draft instead/)
   })
+
+  await t.test(
+    'reruns restore the steps redaction changed, not those showing the placeholder',
+    async () => {
+      // Redaction drops this query without inserting the placeholder; the other step's text is
+      // the placeholder itself, unchanged by redaction. Disabled steps keep the run short.
+      const dropped = createStep({
+        action: 'Check text',
+        target: { by: 'text', value: 'Open app' },
+        value: 'myapp://open?code=first',
+      })
+      const literal = createStep({
+        action: 'Check text',
+        target: { by: 'text', value: 'Shown' },
+        value: '[redacted]',
+      })
+      const steps = [open, { ...dropped, disabled: true }, { ...literal, disabled: true }]
+      const t1: Test = await api('tests', { schema: SCHEMA_VERSION, name: 'Mixed', steps })
+      const run = await api('runs', { test: t1.id, env: 'demo' })
+      assert.equal(await finished(run.id), 'Passed')
+      const saved = (await api('runs/' + run.id)) as Run
+      assert.equal(saved.test.steps[1].value, 'myapp://open')
+      assert.deepEqual(saved.redactedSteps, [dropped.id])
+      // An unrelated edit leaves the placeholder step as it ran: not a reason to refuse.
+      const onlyLiteral = await api('tests', {
+        schema: SCHEMA_VERSION,
+        name: 'Literal',
+        steps: [open, { ...literal, disabled: true }],
+      })
+      const plain = await api('runs', { test: onlyLiteral.id, env: 'demo' })
+      assert.equal(await finished(plain.id), 'Passed')
+      await api('tests', { ...onlyLiteral, name: 'Literal renamed' })
+      assert.equal(await finished((await api('runs', { parent: plain.id })).id), 'Passed')
+      // The step whose query was dropped cannot be restored once the draft changed.
+      await api('tests', { ...t1, name: 'Mixed renamed' })
+      const changed = await call('runs', { parent: run.id })
+      assert.equal(changed.status, 400)
+      assert.match(changed.body.message, /draft has changed since/)
+    },
+  )
 
   await t.test('editor autosaves, publishes and resolves conflicts', async (t) => {
     const browser = await chromium.launch()

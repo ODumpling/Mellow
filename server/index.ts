@@ -41,7 +41,7 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
-import { needsRestore, redactTest, restoreSteps } from './redact.ts'
+import { needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
@@ -253,11 +253,13 @@ export async function start(
     if (!env) throw Error('Select an environment')
     return { parent, test, env, published, draft }
   }
-  /** A rerun of `parent`: its snapshot is redacted, so redacted steps come from the published
-   * version it ran or, for a draft run, the draft only while it is the revision that ran
+  /** A rerun of `parent`: its snapshot is redacted, so the steps redaction changed (recorded in
+   * `redactedSteps`; older runs: those holding the placeholder) come from the published version
+   * it ran or, for a draft run, the draft only while it is the revision that ran
    * (`test.version`). Otherwise the rerun is refused rather than run with other values. */
   function rerun(parent: Run, current: Test) {
-    if (!parent.test.steps.some(needsRestore)) return parent
+    const ids = parent.redactedSteps
+    if (ids ? !ids.length : !parent.test.steps.some(needsRestore)) return parent
     let source: Test['steps'] | undefined
     if (!parent.published) {
       if (current.version === parent.test.version) source = current.steps
@@ -265,7 +267,7 @@ export async function start(
       try {
         source = versions.version(parent.test.id, parent.published).steps
       } catch {}
-    const steps = source && restoreSteps(parent.test.steps, source)
+    const steps = source && restoreSteps(parent.test.steps, source, ids)
     if (!steps)
       throw Error(
         parent.published
@@ -320,8 +322,10 @@ export async function start(
     }
     const ctrl: Control = { ...debugging?.control }
     jobs.set(run.id, ctrl)
-    // Saved without URL queries; execute rescrubs known secrets as they become known.
-    const queued = put('run', { ...run, test: redactTest(run.test, []) })
+    // Saved without URL queries or literal Fill values; execute rescrubs known secrets as they
+    // become known and shows literals typed into fields that are not sensitive.
+    const saved = savedTest(run.test, [])
+    const queued = put('run', { ...run, test: saved.test, redactedSteps: saved.redactedSteps })
     tail = tail
       .then(async () => {
         if (ctrl.cancel) return

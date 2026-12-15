@@ -48,6 +48,18 @@ export function short(url: string, base: string) {
   }
 }
 
+/**
+ * A Check request target as its outcome shows it: without query and fragment, which matching
+ * ignores. A target that is only a query or fragment (e.g. `?page=2`) shows the path it resolves
+ * to instead of nothing.
+ */
+function shownTarget(target: string, base: string) {
+  const path = target.trim().replace(/[?#].*$/s, '')
+  if (path) return path
+  const u = new URL(address(base, target.trim()))
+  return short(u.origin + u.pathname, base)
+}
+
 type RequestStep = Extract<Step, { action: 'Check request' }>
 
 /** Expected outcome of a Check request step, e.g. POST /basket/* → 200. */
@@ -86,7 +98,7 @@ export function requestOutcome(
     /** Every matching request has ended without the expected status: waiting cannot help
      * unless the page sends another. */
     settled: !hit && matching.length > 0 && done.length === matching.length,
-    expected: expectedRequest({ ...s, target: s.target.replace(/[?#].*$/s, '') }),
+    expected: expectedRequest({ ...s, target: shownTarget(s.target, base) }),
     actual: shown
       ? shown.method + ' ' + short(shown.url, base) + ' → ' + result(shown)
       : 'no matching request',
