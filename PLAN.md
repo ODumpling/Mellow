@@ -108,5 +108,6 @@ For the pilot, give five testers an unfamiliar sample app. Ask each to author a 
 
 - Observe whether testers can install a desktop app. If installation is restricted, evaluate a browser extension connected to the same runner.
 - Determine whether pilot environments require private network access. If so, prioritise a customer-hosted worker before the cloud pilot.
+  - **Decided (2026-12-15, #17):** pilot environments sit on private networks (behind a VPN or firewall) that hosted workers cannot reach. A customer-hosted worker comes before the cloud pilot. It runs inside the customer's network, makes only outbound HTTPS calls to the cloud API with a project-scoped worker token, and never holds database or object-storage credentials. It resolves secrets from its own environment, so secret values never leave that network. Each environment chooses hosted workers or a named customer worker pool, and hosted workers never claim a pool's jobs.
 - Check whether boundary screenshots answer testers' questions. Add richer DOM inspection only if real investigations need it and privacy and size budgets still hold.
 - Defer additional browsers, mobile devices, scheduled runs, CI integrations and continuous video until the core workflow meets the pilot criteria.
