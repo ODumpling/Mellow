@@ -116,7 +116,7 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
       // Upserting the test row first also locks it, serialising uploads of the same test.
       await tx.query(
         `INSERT INTO tests (project_id, id, name) VALUES ($1, $2, $3)
- ON CONFLICT (project_id, id) DO UPDATE SET updated_at = now(), deleted_at = NULL`,
+ ON CONFLICT (project_id, id) DO UPDATE SET updated_at = now()`,
         [project, id, definition.name],
       )
       const existing = await findVersion(tx, project, id, n)
@@ -142,9 +142,10 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
           JSON.stringify(definition),
         ],
       )
-      // The test takes the name of its latest version.
+      // The test takes the name of its latest version. A new version restores a deleted test;
+      // a retried upload of an existing one does not.
       await tx.query(
-        `UPDATE tests t SET name = v.definition->>'name' FROM versions v
+        `UPDATE tests t SET name = v.definition->>'name', deleted_at = NULL FROM versions v
  WHERE t.project_id = $1 AND t.id = $2 AND v.project_id = t.project_id AND v.test_id = t.id
  AND v.number = (SELECT max(number) FROM versions WHERE project_id = $1 AND test_id = $2)`,
         [project, id],

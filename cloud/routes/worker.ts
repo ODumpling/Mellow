@@ -123,7 +123,7 @@ export const evidenceBodyLimit = (maxBytes: number) =>
 
 export const workerRoutes: FastifyPluginAsync<CloudDeps> = async (app, deps) => {
   const { db, queue, store } = deps
-  const maxBytes = deps.evidenceMaxBytes ?? defaultMaxBytes
+  const maxBytes = Math.min(deps.evidenceMaxBytes ?? defaultMaxBytes, defaultMaxBytes)
 
   // Every request: a valid, unrevoked worker token. Revoking takes effect on the next request.
   app.addHook('onRequest', async (req, reply) => {

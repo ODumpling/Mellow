@@ -242,3 +242,27 @@ test('the report counts left-out evidence and marks each affected step', async (
   await viewer.getByText(/Screenshot withheld: a secret on the page/).waitFor()
   assert.deepEqual(errors, [])
 })
+
+test('a configured cap above the hard cap is clamped to it', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-cap-clamp-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // Four distinct 3 MB images: 12 MB in all, over the 10 MiB hard cap.
+  const names = Array.from({ length: 4 }, (_, i) => {
+    const name = String(i).repeat(64) + '.jpg'
+    writeFileSync(join(dir, name), Buffer.alloc(3_000_000, i + 1))
+    return name
+  })
+  const run = {
+    ...newRun('http://x/', []),
+    frames: names.map((image, i) => ({
+      step: 's' + i,
+      start: i * 10,
+      end: i * 10 + 9,
+      image,
+      ...(i === 3 ? { error: 'Boom' } : {}),
+    })),
+  } as unknown as Run
+  const bundle = buildBundle(run, dir, defaultMaxBytes * 10)
+  assert.ok(bundle.bytes <= defaultMaxBytes, bundle.bytes + ' > ' + defaultMaxBytes)
+  assert.equal(bundle.omitted.images, 1)
+})

@@ -336,10 +336,7 @@ export function cloudSync(
       const name = req.params['*'] ?? ''
       if (!objectName.test(name)) throw new CloudError('Evidence object not found', 404)
       const o = await (await client()).download(evidencePath(req.params) + '/' + name)
-      return reply
-        .header('content-type', o.type)
-        .header('cache-control', 'private, max-age=300')
-        .send(o.body)
+      return reply.header('content-type', o.type).header('cache-control', 'no-store').send(o.body)
     } catch (e) {
       return relay(reply, e)
     }

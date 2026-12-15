@@ -294,9 +294,13 @@ test('publishing a deleted test restores it', async (t) => {
   const { cloud, ok, project } = await setup(t)
   await project(cloud.token)
   await ok(cloud.call('/v1/tests/checkout', { method: 'DELETE' }))
+  // A retried upload of an existing version (a sync retry) leaves it deleted.
   await ok(
     cloud.call('/v1/tests/checkout/versions/1', { method: 'PUT', body: version('checkout') }),
   )
+  assert.equal((await ok(cloud.call('/v1/tests'))).length, 0)
+  const v2 = { ...version('checkout'), number: 2, base: 1, summary: 'Second', revision: 2 }
+  await ok(cloud.call('/v1/tests/checkout/versions/2', { method: 'PUT', body: v2 }), 201)
   assert.equal((await ok(cloud.call('/v1/tests'))).length, 1)
 })
 

@@ -99,6 +99,8 @@ const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
  * (server/engine.ts), so at that cap the focus step's evidence always fits.
  */
 export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
+  // A configured cap may be lower, never above the hard cap.
+  maxBytes = Math.min(maxBytes, defaultMaxBytes)
   const report = reportIndex(run)
   const n = run.frames.length
   const interrupted = run.frames.findIndex((f) => f.interrupted)

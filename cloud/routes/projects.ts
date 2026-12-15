@@ -127,6 +127,7 @@ async function keepAnAdmin(tx: Queryable, project: string, who: string, role?: s
  WHERE m.project_id = $1 AND m.role = 'admin' FOR UPDATE OF m`,
     [project],
   )
-  if (admins.length === 1 && (admins[0].id === who || admins[0].email === who))
+  const id = who.toLowerCase()
+  if (admins.length === 1 && (admins[0].id === id || admins[0].email === who))
     throw new HttpError(409, 'A project needs at least one admin')
 }
