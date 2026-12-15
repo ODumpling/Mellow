@@ -246,6 +246,8 @@ export function startWorker(options: WorkerOptions) {
       const definition = await findVersion(db, job.projectId, job.testId, job.version)
       if (!definition) throw Error('Version ' + job.version + ' of this test no longer exists')
       const target = await deps.resolveTarget(job)
+      if (target.secretFingerprints && Object.keys(target.secretFingerprints).length)
+        await queue.fingerprints(job.attemptId, target.secretFingerprints)
       const run: Run = {
         id: job.attemptId,
         test: { ...definition, id: job.testId, version: definition.revision, updated: Date.now() },

@@ -8,6 +8,7 @@ import { testRoutes } from './routes/tests.ts'
 import { suiteRoutes } from './routes/suites.ts'
 import { environmentRoutes } from './routes/environments.ts'
 import { runRoutes } from './routes/runs.ts'
+import { compareRoutes } from './routes/compare.ts'
 import { evidenceDownload, evidenceRoutes } from './routes/evidence.ts'
 import type { Queue } from './queue.ts'
 import type { ObjectStore } from './storage.ts'
@@ -52,6 +53,7 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(suiteRoutes, deps)
       await api.register(environmentRoutes, deps)
       await api.register(runRoutes, deps)
+      await api.register(compareRoutes, deps)
       await api.register(evidenceRoutes, deps)
     },
     { prefix: '/v1' },

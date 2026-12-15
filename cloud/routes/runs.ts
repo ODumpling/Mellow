@@ -26,6 +26,16 @@ const start = z
     failures: z
       .object({ runId: z.uuid(), itemIds: z.array(z.uuid()).min(1).max(500).optional() })
       .optional(),
+    /** Tests of a finished run again (default: all), pinned to their original versions and, without
+     * an environment or target, the original environment revision. `version: 'latest'` and an
+     * explicit environment or target are the opt-outs. */
+    rerun: z
+      .object({
+        runId: z.uuid(),
+        itemIds: z.array(z.uuid()).min(1).max(500).optional(),
+        version: z.enum(['original', 'latest']).optional(),
+      })
+      .optional(),
     /** Ad-hoc destination. Required unless `environment` is given (or `failures` reuses one). */
     target: z
       .object({
@@ -42,8 +52,8 @@ const start = z
     diagnostic: z.boolean().optional(),
   })
   .refine(
-    (b) => [b.testId, b.suiteId, b.failures].filter(Boolean).length === 1,
-    'Choose one of a test, a suite or failed tests of a run',
+    (b) => [b.testId, b.suiteId, b.failures, b.rerun].filter(Boolean).length === 1,
+    'Choose one of a test, a suite, failed tests of a run or a rerun',
   )
 
 const runId = z.object({ id: z.uuid() })

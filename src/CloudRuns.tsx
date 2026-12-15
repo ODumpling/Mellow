@@ -5,6 +5,7 @@ import {
   CircleX,
   Clock,
   FileText,
+  Columns2,
   LoaderCircle,
   Play,
   RotateCcw,
@@ -28,6 +29,7 @@ import {
 } from './cloud'
 import { Destination } from './CloudEnvironments'
 import { CloudReport } from './CloudReport'
+import { ChangedInputs, CloudCompare, RerunPanel } from './CloudCompare'
 import { date } from './ui'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -67,7 +69,9 @@ const scopeLabel = (s: RunScope, tests: string[]) =>
     ? 'Suite “' + s.name + '”'
     : s.kind === 'failures'
       ? 'Failures again: ' + tests.join(', ')
-      : tests.join(', ')
+      : s.kind === 'rerun'
+        ? 'Rerun: ' + tests.join(', ')
+        : tests.join(', ')
 
 const countLine = (counts: Partial<Record<RunState, number>>) =>
   (Object.entries(counts) as [RunState, number][])
@@ -215,12 +219,16 @@ export function CloudRuns({
     guard(async () => {
       await api('cloud/runs/' + id + '/cancel', itemIds ? { itemIds } : {})
     })
+  const [rerun, setRerun] = useState<{ itemIds?: string[] }>()
+  const [compare, setCompare] = useState<{ testId: string; a?: string; b: string }>()
   const loadRuns = () => api<CloudRunSummary[]>('cloud/runs?limit=20').then(setRuns)
   const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}))
   // Keep the recent list in step with the live run's status.
   useEffect(() => {
     if (run) loadRuns().catch(() => {})
   }, [run?.id, run?.status])
+  useEffect(() => setRerun(undefined), [open])
+  const finished = (s: RunState) => s !== 'queued' && s !== 'running'
 
   useEffect(() => {
     Promise.all([
@@ -524,6 +532,11 @@ export function CloudRuns({
                     <Square /> Cancel run
                   </button>
                 )}
+                {finished(run.status) && (
+                  <button onClick={() => setRerun({})}>
+                    <RotateCcw /> Rerun
+                  </button>
+                )}
                 {!['queued', 'running'].includes(run.status) &&
                   run.items.some((i) => failedStates.includes(i.status)) && (
                     <button
@@ -539,6 +552,20 @@ export function CloudRuns({
                   so far. Anything already sent to the application, such as a submitted form or a
                   request in flight, may still complete there.
                 </p>
+              )}
+              {rerun && (
+                <RerunPanel
+                  api={api}
+                  guard={guard}
+                  run={run}
+                  itemIds={rerun.itemIds}
+                  envs={envs}
+                  onClose={() => setRerun(undefined)}
+                  onStarted={(r) => {
+                    setOpen(r.id)
+                    loadRuns().catch(() => {})
+                  }}
+                />
               )}
               {run.items.map((i) => {
                 const last = i.attempts.at(-1)
@@ -576,11 +603,34 @@ export function CloudRuns({
                             ))}
                         </div>
                       )}
+                      {i.changes && <ChangedInputs changes={i.changes} />}
                     </div>
                     {active && run.items.length > 1 && !last?.cancelRequested && (
                       <button title={'Cancel ' + i.name} onClick={() => cancel(run.id, [i.id])}>
                         <Square /> Cancel
                       </button>
+                    )}
+                    {last && finished(i.status) && (
+                      <div className="actions">
+                        {i.sourceAttemptId ? (
+                          <button
+                            onClick={() =>
+                              setCompare({ testId: i.testId, a: i.sourceAttemptId!, b: last.id })
+                            }
+                          >
+                            <Columns2 /> Compare with original
+                          </button>
+                        ) : (
+                          <button onClick={() => setCompare({ testId: i.testId, b: last.id })}>
+                            <Columns2 /> Compare
+                          </button>
+                        )}
+                        {run.items.length > 1 && (
+                          <button onClick={() => setRerun({ itemIds: [i.id] })}>
+                            <RotateCcw /> Rerun this test
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 )
@@ -611,6 +661,15 @@ export function CloudRuns({
             )
           )
         })()}
+      {compare && (
+        <CloudCompare
+          api={api}
+          testId={compare.testId}
+          a={compare.a}
+          b={compare.b}
+          onClose={() => setCompare(undefined)}
+        />
+      )}
 
       <div className="table cloud runs">
         <div className="tr th">

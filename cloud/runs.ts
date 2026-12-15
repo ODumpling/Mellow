@@ -14,12 +14,14 @@ import type { Queryable } from './db.ts'
 import { effectiveHosts, loadRevision, resolveDestination } from './environments.ts'
 import { HttpError, notFound } from './errors.ts'
 import { environmentKey, type EnqueueItem, type Queue, type RunTarget } from './queue.ts'
+import { annotateReruns, currentRunner, diffInputs, sourceInputs } from './reruns.ts'
 
 // Runs as the API sees them. A run groups items (one per test execution, in order); each item has
 // attempts (dispatch retries). A run's status derives from its items' latest attempts (runStatus).
 //
 //   runs ─< run_items ─< attempts ─ jobs (while queued or running)
 //     └ source_run_id    └ source_item_id: the item of an earlier run this one re-runs
+//                        └ source_attempt_id: its attempt re-run (reruns and failures, #24)
 //
 // Everything here is filtered by project.
 
@@ -29,6 +31,7 @@ export type ScopeInput = {
   version?: number
   suiteId?: string
   failures?: { runId: string; itemIds?: string[] }
+  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest' }
   environment?: { id: string; revision?: number }
   target?: RunTarget
 }
@@ -59,8 +62,9 @@ async function latestVersions(db: Queryable, project: string, tests: string[]) {
 /**
  * Resolve a scope request to the items it runs, at start time: a test at its given or latest
  * version; each suite member at its pinned or latest version; the selected failed items of an
- * earlier run at the versions they ran. The destination is the given environment revision
- * (default: current) or target; selected failures default to the earlier run's destination.
+ * earlier run at the versions they ran; a rerun's tests at their original (or latest) versions.
+ * The destination is the given environment revision (default: current) or target; selected
+ * failures and reruns default to the earlier run's destination.
  */
 export async function resolveScope(
   db: Queryable,
@@ -126,20 +130,54 @@ export async function resolveScope(
       test: i.testId,
       version: i.version,
       sourceItem: i.id,
+      sourceAttempt: i.attempts.at(-1)?.id ?? null,
+      runner: i.attempts.at(-1)?.runnerVersion ?? null,
       name: i.name,
       latest: latest.get(i.testId)?.latest ?? i.version,
       pinned: true,
     }))
     scope = { kind: 'failures', runId: source.id }
     sourceRun = source.id
-    if (!body.environment && !body.target) {
-      // Same destination as the earlier run: its environment revision, or its stored target.
-      if (source.environmentId)
-        destination = {
-          environment: { id: source.environmentId, revision: source.environmentRevision! },
-        }
-      else destination = { target: await storedTarget(db, project, source.id) }
+    if (!body.environment && !body.target) destination = await sameDestination(db, project, source)
+  } else if (body.rerun) {
+    // Pinned to the original inputs: each attempt's version, its runner (requested; workers run
+    // their own and a difference is reported) and the run's environment revision.
+    const source = await loadRun(db, project, body.rerun.runId)
+    if (!source) throw notFound('Run')
+    const wanted = body.rerun.itemIds && new Set(body.rerun.itemIds)
+    const chosen = source.items.filter((i) => !wanted || wanted.has(i.id))
+    if (wanted && chosen.length !== wanted.size)
+      throw new HttpError(400, 'Choose tests of that run')
+    if (chosen.some((i) => i.status === 'queued' || i.status === 'running'))
+      throw new HttpError(409, 'Wait for those tests to finish before running them again')
+    const latest = await latestVersions(
+      db,
+      project,
+      chosen.map((i) => i.testId),
+    )
+    const useLatest = body.rerun.version === 'latest'
+    items = chosen.map((i) => {
+      const l = latest.get(i.testId)?.latest ?? i.version
+      return {
+        test: i.testId,
+        version: useLatest ? l : i.version,
+        sourceItem: i.id,
+        sourceAttempt: i.attempts.at(-1)?.id ?? null,
+        runner: i.attempts.at(-1)?.runnerVersion ?? null,
+        name: i.name,
+        latest: l,
+        pinned: !useLatest,
+      }
+    })
+    const other = !!(body.environment || body.target)
+    scope = {
+      kind: 'rerun',
+      runId: source.id,
+      version: useLatest ? 'latest' : 'original',
+      environment: other ? 'other' : 'original',
     }
+    sourceRun = source.id
+    if (!other) destination = await sameDestination(db, project, source)
   } else throw new HttpError(400, 'Choose a test, a suite or failed tests of a run')
 
   let target = destination.target
@@ -169,6 +207,17 @@ export async function resolveScope(
     environmentId: destination.environment?.id ?? null,
     environmentRevision,
   }
+}
+
+/** The earlier run's destination: its environment revision, or its stored target. */
+async function sameDestination(
+  db: Queryable,
+  project: string,
+  source: CloudRun,
+): Promise<Pick<ScopeInput, 'environment' | 'target'>> {
+  if (source.environmentId)
+    return { environment: { id: source.environmentId, revision: source.environmentRevision! } }
+  return { target: await storedTarget(db, project, source.id) }
 }
 
 async function storedTarget(db: Queryable, project: string, run: string) {
@@ -205,6 +254,7 @@ export async function previewRun(
   const environment = r.environmentId
     ? await resolveDestination(db, project, r.environmentId, r.environmentRevision!)
     : null
+  const changes = await previewChanges(db, project, r, environment)
   const q = await queue.position(
     project,
     environmentKey({ environmentId: r.environmentId, target: r.target }),
@@ -217,6 +267,9 @@ export async function previewRun(
       version: i.version,
       latest: i.latest,
       pinned: i.pinned,
+      ...(i.sourceAttempt
+        ? { requestedRunner: i.runner ?? null, changes: changes.get(i.sourceAttempt) ?? [] }
+        : {}),
     })),
     browser: await lastBrowser(db, project),
     environment,
@@ -232,6 +285,41 @@ export async function previewRun(
       position: q.ahead + 1,
     },
   }
+}
+
+/** For each re-run source attempt: inputs the new run would change. Secrets are compared once the
+ * rerun executes, so only references are compared here. */
+async function previewChanges(
+  db: Queryable,
+  project: string,
+  r: ResolvedScope,
+  environment: Awaited<ReturnType<typeof resolveDestination>> | null,
+) {
+  const ids = r.items.flatMap((i) => (i.sourceAttempt ? [i.sourceAttempt] : []))
+  const out = new Map<string, ReturnType<typeof diffInputs>>()
+  if (!ids.length) return out
+  const sources = await sourceInputs(db, project, ids)
+  const runner = await currentRunner(db, project)
+  for (const i of r.items) {
+    const from = i.sourceAttempt && sources.get(i.sourceAttempt)
+    if (!from) continue
+    out.set(
+      i.sourceAttempt!,
+      diffInputs(from, {
+        version: i.version,
+        runner,
+        environment: environment
+          ? { id: environment.environment, name: environment.name, revision: environment.revision }
+          : null,
+        baseUrl: r.target.baseUrl,
+        allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
+        variables: r.target.variables ?? {},
+        secretRefs: Object.fromEntries(environment?.secrets.map((s) => [s.name, s.ref]) ?? []),
+        fingerprints: null,
+      }),
+    )
+  }
+  return out
 }
 
 const ms = (col: string) => `round(extract(epoch FROM ${col}) * 1000)::float8`
@@ -254,7 +342,7 @@ const runFrom = `runs r LEFT JOIN environment_revisions er
  ON er.project_id = r.project_id AND er.environment_id::text = r.environment_id
  AND er.number = r.environment_revision`
 
-type ItemRow = Omit<CloudRunItem, 'status' | 'attempts' | 'steps' | 'queueAhead'> & {
+type ItemRow = Omit<CloudRunItem, 'status' | 'attempts' | 'steps' | 'queueAhead' | 'changes'> & {
   definition: { steps?: Step[] }
 }
 
@@ -271,7 +359,8 @@ export async function loadRun(
   if (!run) return undefined
   const items = await db.query<ItemRow>(
     `SELECT i.id::text, i.position, i.test_id AS "testId", coalesce(t.name, i.test_id) AS name,
- i.version, i.source_item_id::text AS "sourceItemId", v.definition
+ i.version, i.source_item_id::text AS "sourceItemId",
+ i.source_attempt_id::text AS "sourceAttemptId", i.requested_runner AS "requestedRunner", v.definition
  FROM run_items i LEFT JOIN tests t ON t.project_id = i.project_id AND t.id = i.test_id
  LEFT JOIN versions v ON v.project_id = i.project_id AND v.test_id = i.test_id
  AND v.number = i.version
@@ -325,7 +414,7 @@ export async function loadRun(
     status: runStatus(statuses),
     counts: count(statuses),
     total: shaped.length,
-    items: shaped,
+    items: await annotateReruns(db, project, shaped),
     attempts: shaped.flatMap((i) => i.attempts.map((a) => ({ ...a, testId: i.testId }))),
   }
 }
