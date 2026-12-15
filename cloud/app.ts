@@ -6,6 +6,7 @@ import { HttpError } from './errors.ts'
 import { projectRoutes } from './routes/projects.ts'
 import { testRoutes } from './routes/tests.ts'
 import { suiteRoutes } from './routes/suites.ts'
+import { environmentRoutes } from './routes/environments.ts'
 
 /** What every route plugin receives. Later services (queue, object storage) are added here. */
 export type CloudDeps = { db: Db }
@@ -36,6 +37,7 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(projectRoutes, deps)
       await api.register(testRoutes, deps)
       await api.register(suiteRoutes, deps)
+      await api.register(environmentRoutes, deps)
     },
     { prefix: '/v1' },
   )

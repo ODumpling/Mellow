@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Cloud, Download, KeyRound, Unplug } from 'lucide-react'
 import type { CloudListing, CloudStatus } from './cloud'
 import { date } from './ui'
+import { CloudEnvironments } from './CloudEnvironments'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 
@@ -169,6 +170,7 @@ export function CloudPage({
           )}
         </div>
       )}
+      {status?.url && <CloudEnvironments key={status.url} api={api} guard={guard} />}
     </>
   )
 }
