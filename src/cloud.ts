@@ -458,7 +458,8 @@ export type StepOutcome = {
 }
 
 /** Two attempts side by side (`GET /v1/compare?a=&b=`): inputs, what changed from a to b, and
- * per-step outcomes aligned by step ID. A step only one version has is null on the other side. */
+ * per-step outcomes aligned by step ID. A step only one version has is null on the other side,
+ * as is a step that did not run. */
 export type AttemptComparison = {
   a: AttemptInputs
   b: AttemptInputs
@@ -469,6 +470,9 @@ export type AttemptComparison = {
     target: string
     /** B's action and target when B's version edited this step; the above are A's. */
     inB?: { action: string; target: string }
+    /** Set when only that side's version has this step. Otherwise a null outcome means the step
+     * is in that attempt's version but did not run. */
+    onlyIn?: 'a' | 'b'
     a: StepOutcome | null
     b: StepOutcome | null
   }[]

@@ -279,8 +279,9 @@ function Side({ x, label, api }: { x: AttemptInputs; label: string; api: Api }) 
   )
 }
 
-function Outcome({ o }: { o: StepOutcome | null }) {
-  if (!o) return <span className="muted">Not in this version</span>
+/** A step's outcome; `absent` when this attempt's version does not have the step. */
+function Outcome({ o, absent }: { o: StepOutcome | null; absent?: boolean }) {
+  if (!o) return <span className="muted">{absent ? 'Not in this version' : 'Not run'}</span>
   return (
     <>
       <span className={'outcome ' + o.status}>{o.status}</span> {ms(o.duration)}
@@ -429,10 +430,10 @@ export function CloudCompare({
                     )}
                   </th>
                   <td>
-                    <Outcome o={s.a} />
+                    <Outcome o={s.a} absent={s.onlyIn === 'b'} />
                   </td>
                   <td>
-                    <Outcome o={s.b} />
+                    <Outcome o={s.b} absent={s.onlyIn === 'a'} />
                   </td>
                 </tr>
               ))}

@@ -279,11 +279,14 @@ export async function compareAttempts(
       const target = describeTarget(s.target)
       const other = inA.has(s.id) ? inB.get(s.id) : undefined
       const b = other && { action: other.action, target: describeTarget(other.target) }
+      // A step missing from one version, so a null outcome there means absent, not "did not run".
+      const onlyIn = !inA.has(s.id) ? 'b' : !inB.has(s.id) ? 'a' : undefined
       return {
         id: s.id,
         action: s.action,
         target,
         ...(b && (b.action !== s.action || b.target !== target) ? { inB: b } : {}),
+        ...(onlyIn ? { onlyIn } : {}),
         a: oa.get(s.id) ?? null,
         b: ob.get(s.id) ?? null,
       }
