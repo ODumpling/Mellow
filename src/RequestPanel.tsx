@@ -1,6 +1,8 @@
 import type { Frame, RequestInfo } from './model'
 import { failed, group, outcome, relation, slow, sort } from './lifecycle'
 
+export type RequestPanelProps = Parameters<typeof RequestPanel>[0]
+
 export const ms = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms')
 type Lazy = { count: number; list?: RequestInfo[] }
 const size = (n: number) => (n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B')
@@ -18,6 +20,7 @@ export function RequestPanel({
   labels = [],
   onJump,
   onOpen,
+  filter,
 }: {
   step: number
   /** Step boundaries; `requests` is the report index's request count for the step. */
@@ -37,9 +40,12 @@ export function RequestPanel({
   onJump?: (step: number) => void
   /** Load a lazy group's records the first time it is expanded. */
   onOpen?: (scope: 'setup' | 'teardown') => void
+  /** Show only matching requests (report filters). */
+  filter?: (q: RequestInfo) => boolean
 }) {
   const frame = frames[step]
-  const { main, polling, assets } = group(requests ?? [], live)
+  const shown = filter && requests?.filter(filter)
+  const { main, polling, assets } = group(shown ?? requests ?? [], live)
   const origin = (n: number) =>
     n < 0 ? (
       'setup'
@@ -82,27 +88,36 @@ export function RequestPanel({
   }
   const collapsed = (
     title: string,
-    list?: RequestInfo[],
+    all?: RequestInfo[],
     where?: string,
-    count = list?.length ?? 0,
+    total = all?.length ?? 0,
     open?: () => void,
-  ) =>
-    count > 0 && (
-      <details className="requests" onToggle={(e) => e.currentTarget.open && !list && open?.()}>
-        <summary>
-          {title} <span className="count">{count}</span>
-        </summary>
-        {list ? (
-          sort(list, live).map((q, i) => row(q, i, where))
-        ) : (
-          <p className="empty">Loading…</p>
-        )}
-      </details>
+  ) => {
+    const list = filter && all ? all.filter(filter) : all
+    const count = list?.length ?? total
+    return (
+      count > 0 && (
+        <details className="requests" onToggle={(e) => e.currentTarget.open && !list && open?.()}>
+          <summary>
+            {title} <span className="count">{count}</span>
+          </summary>
+          {list ? (
+            sort(list, live).map((q, i) => row(q, i, where))
+          ) : (
+            <p className="empty">Loading…</p>
+          )}
+        </details>
+      )
     )
+  }
   return (
     <>
       <h3>
-        Network <span className="count">{requests?.length ?? frame?.requests ?? '…'}</span>
+        Network{' '}
+        <span className="count">
+          {shown ? shown.length + ' of ' : ''}
+          {requests?.length ?? frame?.requests ?? '…'}
+        </span>
       </h3>
       <p className="note">
         Requests are placed by timing overlap. Timing alone does not establish causation.
@@ -119,8 +134,10 @@ export function RequestPanel({
         </p>
       ) : !requests ? (
         <p className="empty">Loading requests…</p>
+      ) : !requests.length ? (
+        <p className="empty">No requests during this step</p>
       ) : (
-        !requests.length && <p className="empty">No requests during this step</p>
+        shown?.length === 0 && <p className="empty">No requests in this step match the filters</p>
       )}
       {setup &&
         collapsed('Setup · before the first step', setup.list, 'Setup', setup.count, () =>

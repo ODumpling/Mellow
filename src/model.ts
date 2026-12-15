@@ -34,6 +34,8 @@ export type RequestInfo = {
   /** Redacted text excerpt of the response body, only for URLs the run approved (redaction in
    * server/redact.ts). Bodies are never recorded otherwise. */
   excerpt?: string
+  /** Background polling: a GET or HEAD to a URL the attempt requested repeatedly. Set by stepRequests(). */
+  polling?: boolean
 }
 export type Frame = {
   /** Stable ID of the executed step. Absent in runs recorded before schema versions. */

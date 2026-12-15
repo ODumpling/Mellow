@@ -19,7 +19,6 @@ import {
   Disc,
   Square,
   Pause,
-  SkipBack,
   SkipForward,
   RotateCcw,
   Check,
@@ -27,7 +26,6 @@ import {
   Activity,
   ChevronRight,
   Monitor,
-  Camera,
   PanelLeft,
   Pencil,
   MousePointer2,
@@ -46,7 +44,6 @@ import {
   active,
   type Run,
   type Env,
-  type Frame,
   type InspectorState,
   type PickerState,
   type Summary,
@@ -75,7 +72,8 @@ import {
 import { expectedRequest, outcome } from './checks'
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
-import { RequestPanel, ms } from './RequestPanel'
+import { ms } from './RequestPanel'
+import { ReportPanes } from './ReportView'
 import { Library } from './Library'
 import { DraftBar, Versions, useAutosave } from './Publish'
 import { CloudPage } from './CloudPanel'
@@ -1498,30 +1496,15 @@ function Report({
   discard: () => void
 }) {
   const [cursor, seek] = useState<number>(),
-    [playing, play] = useState(false),
     [, loaded] = useState(0),
     [failure, fail] = useState<{ step: number; attempt: number }>(),
     [attempt, retry] = useState(0)
-  const last = r.frames.length - 1
   const index = cursor ?? Math.max(0, focus(r))
   const frame = r.frames[index]
   const live = active(r)
   // While paused, the next step to execute. Steps run in order, so it follows the last frame.
   const next = r.status === 'Paused' ? r.frames.length : undefined
   const marks = new Set(r.debug?.breakpoints)
-  const jump = (n: number) => {
-    play(false)
-    seek(n)
-  }
-  useEffect(() => {
-    if (!playing) return
-    if (index >= last) {
-      play(false)
-      return
-    }
-    const timer = setTimeout(() => seek(index + 1), 1250)
-    return () => clearTimeout(timer)
-  }, [playing, index, last])
   // Selected step on demand (cached), then its neighbours once it is on screen.
   useEffect(() => {
     if (!frame) return
@@ -1619,143 +1602,76 @@ function Report({
         {r.parent ? ' · Rerun' : ''}
         {r.debug ? ' · Debug session' : ''}
       </p>
-      <Milestones r={r} jump={jump} />
+      <Milestones r={r} jump={seek} />
       {r.error && <div className="error">{r.error}</div>}
       {r.truncated && <p>Some evidence was unavailable or exceeded the capture limit.</p>}
-      <div className="report">
-        <div className="card">
-          <h3>
-            Steps <span className="count">{r.test.steps.length}</span>
-          </h3>
-          {r.test.steps.map((s, i) => {
-            const f = r.frames[i],
-              Icon =
-                s.action === 'Open'
-                  ? ExternalLink
-                  : s.action === 'Select'
-                    ? ChevronsUpDown
-                    : s.action === 'Click'
-                      ? MousePointer2
-                      : s.action.startsWith('Check')
-                        ? CircleCheck
-                        : Keyboard
-            return (
-              <button
-                key={s.id ?? i}
-                disabled={!f}
-                className={'line ' + (i === index ? 'current' : '')}
-                onClick={() => jump(i)}
-              >
-                <Icon />
-                <div className="grow">
-                  {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
-                  {i + 1}. {s.action}
-                  <label>
-                    {s.action === 'Check request' ? expectedRequest(s) : describeTarget(s.target)}
-                  </label>
-                  {f?.error && f.expected !== undefined && (
-                    <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
-                  )}
-                  {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
-                  {i === r.passed && <em className="Passed">Last success</em>}
-                  {i === r.failed && <em className="Failed">First failure</em>}
-                  {i === next && <em className="Paused">Paused before this step</em>}
-                </div>
-                {f?.error ? (
-                  <X color="#be362d" />
-                ) : f && succeeded(f) ? (
-                  <Check color="#008464" />
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-        <div className="card viewer">
-          {frame && <Outcome frame={frame} />}
-          <div className="screen">
-            {frame?.image ? (
-              <img src={'/images/' + frame.image} alt={'After step ' + (index + 1)} />
-            ) : (
-              <span>
-                <Camera />{' '}
-                {frame?.skipped
-                  ? 'Step ' + (index + 1) + ' is disabled and was skipped'
-                  : live
-                    ? 'Capturing…'
-                    : 'Snapshot unavailable'}
-              </span>
-            )}
-          </div>
-          <p className="mode">
-            Historical review · recorded images only, no actions are sent to the application.
-          </p>
-          <div className="row player">
-            <button title="Previous step" disabled={!index} onClick={() => jump(index - 1)}>
-              <SkipBack />
-            </button>
-            <button
-              title={playing ? 'Pause playback' : 'Play recording'}
-              disabled={last < 1}
-              onClick={() => {
-                if (index === last) seek(0)
-                play(!playing)
-              }}
-            >
-              {playing ? <Pause /> : <Play />}
-            </button>
-            <button title="Stop playback" disabled={last < 0} onClick={() => jump(0)}>
-              <Square />
-            </button>
-            <button title="Next step" disabled={index >= last} onClick={() => jump(index + 1)}>
-              <SkipForward />
-            </button>
-            <input
-              aria-label="Playback position"
-              type="range"
-              min={0}
-              max={Math.max(last, 0)}
-              value={index}
-              onChange={(e) => jump(+e.target.value)}
-            />
-            Step {index + 1} / {r.test.steps.length}
-          </div>
-          <RequestPanel
-            step={index}
-            frames={r.frames}
-            requests={requests}
-            unavailable={unavailable}
-            onRetry={() => retry((n) => n + 1)}
-            live={live}
-            setup={{ count: r.setup, list: scoped('setup') }}
-            teardown={{ count: r.teardown, list: scoped('teardown') }}
-            onOpen={(scope) =>
-              load(r.id, scope, live).then(
-                () => loaded((n) => n + 1),
-                () => {},
-              )
-            }
-            labels={r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target))}
-            onJump={jump}
-          />
-        </div>
-      </div>
+      <ReportPanes
+        steps={r.test.steps.map((s, i) => {
+          const f = r.frames[i],
+            Icon =
+              s.action === 'Open'
+                ? ExternalLink
+                : s.action === 'Select'
+                  ? ChevronsUpDown
+                  : s.action === 'Click'
+                    ? MousePointer2
+                    : s.action.startsWith('Check')
+                      ? CircleCheck
+                      : Keyboard
+          const target =
+            s.action === 'Check request' ? expectedRequest(s) : describeTarget(s.target)
+          return {
+            key: s.id ?? String(i),
+            name: i + 1 + '. ' + s.action + ' ' + target,
+            icon: <Icon />,
+            content: (
+              <>
+                {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
+                {i + 1}. {s.action}
+                <label>{target}</label>
+                {f?.error && f.expected !== undefined && (
+                  <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
+                )}
+                {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
+                {i === r.passed && <em className="Passed">Last success</em>}
+                {i === r.failed && <em className="Failed">First failure</em>}
+                {i === next && <em className="Paused">Paused before this step</em>}
+              </>
+            ),
+            end: f?.error ? (
+              <X color="#be362d" />
+            ) : f && succeeded(f) ? (
+              <Check color="#008464" />
+            ) : null,
+          }
+        })}
+        frames={r.frames}
+        index={index}
+        seek={seek}
+        image={frame?.image && '/images/' + frame.image}
+        placeholder={
+          frame?.skipped
+            ? 'Step ' + (index + 1) + ' is disabled and was skipped'
+            : live
+              ? 'Capturing…'
+              : 'Snapshot unavailable'
+        }
+        live={live}
+        network={{
+          requests,
+          unavailable,
+          onRetry: () => retry((n) => n + 1),
+          setup: { count: r.setup, list: scoped('setup') },
+          teardown: { count: r.teardown, list: scoped('teardown') },
+          onOpen: (scope) =>
+            load(r.id, scope, live).then(
+              () => loaded((n) => n + 1),
+              () => {},
+            ),
+          labels: r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target)),
+        }}
+      />
     </>
-  )
-}
-/**
- * A step's result in the report. Checks show what they expected and what they saw, e.g.
- * Expected 1 · Saw 0, plus any further error such as a target that needs repair.
- */
-function Outcome({ frame }: { frame: Frame }) {
-  const shown = frame.expected !== undefined ? outcome(frame.expected, frame.actual ?? '') : ''
-  if (!shown) return frame.error ? <div className="error">{frame.error}</div> : null
-  return (
-    <div className={frame.error ? 'error check' : 'passed check'}>
-      <span>
-        Expected <b>{frame.expected}</b> · Saw <b>{frame.actual}</b>
-      </span>
-      {frame.error && frame.error !== shown && <span>{frame.error}</span>}
-    </div>
   )
 }
 /** Picked element's candidate targets with their match counts. Choosing one previews it. */
