@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   FlaskConical,
@@ -33,16 +33,24 @@ import {
   ExternalLink,
   Braces,
   ChevronsUpDown,
+  TriangleAlert,
+  Crosshair,
 } from 'lucide-react'
-import { active, type Run, type Env, type Summary } from './model'
+import { active, type Run, type Env, type PickerState, type Summary } from './model'
 import {
   SCHEMA_VERSION,
   actions,
   createStep,
+  describeTarget,
+  isPageAction,
+  isPageStep,
+  locatorKinds,
   parseDefinition,
   variable,
   variableName,
   variablesIn,
+  type Action,
+  type LocatorKind,
   type Step,
   type StepDraft,
   type Test,
@@ -60,6 +68,7 @@ type State = {
   recording: boolean
   paused: boolean
   steps: Step[]
+  picker?: PickerState
 }
 async function api<T = any>(
   url: string,
@@ -126,11 +135,52 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
-const blank = (action: Step['action'] = 'Click'): StepDraft => ({
-  action,
-  target: action === 'Open' ? '.' : '',
-  value: '',
-})
+const blank = (action: Action = 'Click'): StepDraft =>
+  isPageAction(action)
+    ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+    : { action: action as 'Click', target: { by: 'text', value: '' }, value: '' }
+/** Read-only demo environments (server/index.ts). */
+const builtIn = ['demo', 'fixed', 'changed']
+const kinds: Record<LocatorKind, string> = {
+  role: 'Role and name',
+  testid: 'Test ID',
+  label: 'Label',
+  text: 'Exact text',
+  css: 'CSS selector',
+  any: 'Text, label or button',
+}
+const hints: Record<LocatorKind, string> = {
+  role: 'Accessible name',
+  testid: 'data-testid value',
+  label: 'Field label',
+  text: 'Exact visible text',
+  css: 'CSS selector, e.g. #count',
+  any: 'Text, label or button name',
+}
+const roles = [
+  'button',
+  'link',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'checkbox',
+  'radio',
+  'heading',
+  'img',
+  'tab',
+  'menuitem',
+  'option',
+  'switch',
+  'listitem',
+  'cell',
+  'dialog',
+]
+/** Target problems found by a run: 0 matches means broken, more than 1 means ambiguous. */
+type Findings = {
+  run: string
+  env: string
+  steps: Record<string, { target: string; matches: number }>
+}
 function App() {
   const [state, set] = useState<State>({
     tests: [],
@@ -158,9 +208,35 @@ function App() {
         .join('\n'),
     )
   }
+  const [findings, setFindings] = useState<Findings>()
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
+  const picking = !!state.picker
+  // Target problems from the latest finished run of the open test. Step IDs are stable, so they
+  // still apply after reorders; a step whose target has changed since is no longer flagged.
+  const lastRun = draft?.id
+    ? state.runs.find((r) => r.test.id === draft.id && !active(r))
+    : undefined
+  useEffect(() => {
+    if (!lastRun) return
+    let current = true
+    api<ReportIndex>('runs/' + lastRun.id + '/index').then(
+      (r) => {
+        const steps: Findings['steps'] = {}
+        for (const f of r.frames) {
+          const s = r.test.steps.find((x) => x.id === f.step)
+          if (s && f.matches !== undefined && f.matches !== 1)
+            steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
+        }
+        if (current) setFindings({ run: r.id, env: r.env.id, steps })
+      },
+      () => {},
+    )
+    return () => {
+      current = false
+    }
+  }, [lastRun?.id])
   const refresh = async () => set(await api('state'))
   const guard = async (fn: () => Promise<void>) => {
     warn('')
@@ -186,14 +262,17 @@ function App() {
         if (!closed) warn('Cannot reach the Mellow service')
       }
       if (!closed)
-        timer = window.setTimeout(tick, running || rec || (run && active(run)) ? 450 : 4000)
+        timer = window.setTimeout(
+          tick,
+          running || rec || picking || (run && active(run)) ? 450 : 4000,
+        )
     }
     tick()
     return () => {
       closed = true
       clearTimeout(timer)
     }
-  }, [run?.id, running, rec, page])
+  }, [run?.id, running, rec, picking, page])
   function navigate(name: string) {
     if (rec || busy) return
     if (
@@ -260,7 +339,42 @@ function App() {
     (item) => item.status === 'Failed' && library.has(item.test.id),
   )
   const head = draft ? 'Test editor' : run ? 'Run report' : page
-  const lock = rec || busy
+  const lock = rec || busy || picking
+  const repair = (s: Step) =>
+    guard(async () => {
+      if (!draft) return
+      const env = state.envs.some((e) => e.id === findings?.env) ? findings!.env : selected?.id
+      wait(true)
+      try {
+        await api('picker', { env, steps: draft.steps, step: s.id })
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    })
+  const closePicker = () =>
+    guard(async () => {
+      await api('picker/close', {})
+      await refresh()
+    })
+  // Saves the chosen target only now, after the tester confirms the previewed match.
+  const confirmRepair = () =>
+    guard(async () => {
+      const picked = state.picker?.candidates?.[state.picker.choice ?? 0]
+      if (!draft || !state.picker || !picked) return
+      const { matches: _, ...target } = picked
+      const next = {
+        ...draft,
+        steps: draft.steps.map((s) =>
+          s.id === state.picker!.step ? ({ ...s, target } as Step) : s,
+        ),
+      }
+      parseDefinition(next)
+      const saved = await api<Test>('tests', next)
+      await api('picker/close', {})
+      edit(saved)
+      await refresh()
+    })
   return (
     <div className="shell">
       <aside>
@@ -377,7 +491,7 @@ function App() {
                 <span className="count">{draft.steps.length}</span>
                 <div className="grow" />
                 <button
-                  disabled={busy}
+                  disabled={busy || picking}
                   className={rec ? 'stop' : ''}
                   onClick={() =>
                     guard(async () => {
@@ -429,105 +543,193 @@ function App() {
                   ? 'Paused. Explore freely: nothing is captured until you resume.'
                   : rec
                     ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
-                    : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector. Use {{name}} in a value for an environment variable.'}
+                    : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
               </p>
+              {state.picker && (
+                <RepairPanel
+                  picker={state.picker}
+                  steps={draft.steps}
+                  choose={(choice) =>
+                    guard(async () => {
+                      await api('picker/choose', { choice })
+                      await refresh()
+                    })
+                  }
+                  cancel={closePicker}
+                  confirm={confirmRepair}
+                />
+              )}
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
                   const change = (steps: Step[]) => edit({ ...draft, steps })
-                  const patch = (update: Partial<StepDraft>) =>
-                    change(draft.steps.map((v, j) => (j === i ? { ...v, ...update } : v)))
+                  const patch = (update: Partial<Step>) =>
+                    change(draft.steps.map((v, j) => (j === i ? ({ ...v, ...update } as Step) : v)))
                   const move = (by: number) => {
                     const a = [...draft.steps]
                     a.splice(i, 1)
                     a.splice(i + by, 0, s)
                     change(a)
                   }
+                  const finding = findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
+                  const flagged =
+                    finding && finding.target === JSON.stringify(s.target) ? finding : undefined
                   return (
-                    <div className="step row" key={s.id}>
-                      <b>{i + 1}</b>
-                      <select
-                        aria-label="Action"
-                        value={s.action}
-                        onChange={(e) => patch(blank(e.target.value as Step['action']))}
-                      >
-                        {actions.map((a) => (
-                          <option key={a}>{a}</option>
-                        ))}
-                      </select>
-                      <input
-                        aria-label="Target"
-                        className="grow"
-                        placeholder={
-                          s.action === 'Open' ? 'Path or URL' : 'Text, label or selector'
-                        }
-                        value={s.target}
-                        onChange={(e) => patch({ target: e.target.value })}
-                      />
-                      {['Check text', 'Fill', 'Select', 'Press'].includes(s.action) && (
-                        <>
+                    <Fragment key={s.id}>
+                      <div className="step row">
+                        <b>{i + 1}</b>
+                        <select
+                          aria-label="Action"
+                          value={s.action}
+                          onChange={(e) => {
+                            const action = e.target.value as Action
+                            // Keep the target when switching between element actions.
+                            patch(
+                              isPageAction(action) === isPageAction(s.action)
+                                ? { action, value: '' }
+                                : blank(action),
+                            )
+                          }}
+                        >
+                          {actions.map((a) => (
+                            <option key={a}>{a}</option>
+                          ))}
+                        </select>
+                        {isPageStep(s) ? (
                           <input
-                            aria-label="Value"
-                            placeholder={
-                              s.action === 'Press'
-                                ? 'Key, e.g. Enter'
-                                : s.action === 'Select'
-                                  ? 'Option'
-                                  : 'Value'
-                            }
-                            value={s.value}
-                            onChange={(e) => patch({ value: e.target.value })}
+                            aria-label="Target"
+                            className="grow"
+                            placeholder="Path or URL"
+                            value={s.target}
+                            onChange={(e) => patch({ target: e.target.value })}
                           />
-                          <button
-                            title="Use variable"
-                            onClick={() =>
-                              guard(async () => {
-                                const name = prompt(
-                                  'Variable name. Its value comes from the environment when the test runs.',
-                                  variablesIn(s.value)[0] ?? '',
-                                )?.trim()
-                                if (!name) return
-                                variableName.parse(name)
-                                // Keep the typed value as the variable's value in the selected
-                                // environment, unless that environment already defines it.
-                                const typed = variablesIn(s.value).length ? '' : s.value
-                                const target = state.envs.find((e) => e.id === selected?.id)
-                                if (
-                                  typed &&
-                                  target &&
-                                  !['demo', 'fixed'].includes(target.id) &&
-                                  !Object.hasOwn(target.variables ?? {}, name)
-                                ) {
-                                  await api('envs', {
-                                    ...target,
-                                    variables: { ...target.variables, [name]: typed },
-                                  })
-                                  await refresh()
+                        ) : (
+                          <>
+                            <select
+                              aria-label="Find by"
+                              value={s.target.by}
+                              onChange={(e) => {
+                                const by = e.target.value as LocatorKind
+                                const { role: _, ...rest } = s.target
+                                patch({
+                                  target:
+                                    by === 'role'
+                                      ? { ...rest, by, role: s.target.role ?? 'button' }
+                                      : { ...rest, by },
+                                })
+                              }}
+                            >
+                              {locatorKinds.map((k) => (
+                                <option key={k} value={k}>
+                                  {kinds[k]}
+                                </option>
+                              ))}
+                            </select>
+                            {s.target.by === 'role' && (
+                              <select
+                                aria-label="Role"
+                                value={s.target.role}
+                                onChange={(e) =>
+                                  patch({ target: { ...s.target, role: e.target.value } })
                                 }
-                                patch({ value: variable(name) })
-                              })
-                            }
-                          >
-                            <Braces />
+                              >
+                                {[...new Set([...roles, s.target.role!])].map((r) => (
+                                  <option key={r}>{r}</option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              aria-label="Target"
+                              className="grow"
+                              placeholder={hints[s.target.by]}
+                              value={s.target.value}
+                              onChange={(e) =>
+                                patch({ target: { ...s.target, value: e.target.value } })
+                              }
+                            />
+                          </>
+                        )}
+                        {['Check text', 'Fill', 'Select', 'Press'].includes(s.action) && (
+                          <>
+                            <input
+                              aria-label="Value"
+                              placeholder={
+                                s.action === 'Press'
+                                  ? 'Key, e.g. Enter'
+                                  : s.action === 'Select'
+                                    ? 'Option'
+                                    : 'Value'
+                              }
+                              value={s.value}
+                              onChange={(e) => patch({ value: e.target.value })}
+                            />
+                            <button
+                              title="Use variable"
+                              onClick={() =>
+                                guard(async () => {
+                                  const name = prompt(
+                                    'Variable name. Its value comes from the environment when the test runs.',
+                                    variablesIn(s.value)[0] ?? '',
+                                  )?.trim()
+                                  if (!name) return
+                                  variableName.parse(name)
+                                  // Keep the typed value as the variable's value in the selected
+                                  // environment, unless that environment already defines it.
+                                  const typed = variablesIn(s.value).length ? '' : s.value
+                                  const target = state.envs.find((e) => e.id === selected?.id)
+                                  if (
+                                    typed &&
+                                    target &&
+                                    !builtIn.includes(target.id) &&
+                                    !Object.hasOwn(target.variables ?? {}, name)
+                                  ) {
+                                    await api('envs', {
+                                      ...target,
+                                      variables: { ...target.variables, [name]: typed },
+                                    })
+                                    await refresh()
+                                  }
+                                  patch({ value: variable(name) })
+                                })
+                              }
+                            >
+                              <Braces />
+                            </button>
+                          </>
+                        )}
+                        <button title="Move up" disabled={!i} onClick={() => move(-1)}>
+                          <ArrowUp />
+                        </button>
+                        <button
+                          title="Move down"
+                          disabled={i === draft.steps.length - 1}
+                          onClick={() => move(1)}
+                        >
+                          <ArrowDown />
+                        </button>
+                        <button
+                          title="Delete step"
+                          onClick={() => change(draft.steps.filter((_, j) => i !== j))}
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                      {flagged && (
+                        <div className="targetWarning row" role="status">
+                          <TriangleAlert />
+                          <span className="grow">
+                            {flagged.matches
+                              ? 'This target matched ' +
+                                flagged.matches +
+                                ' elements in the last run. Make it more specific.'
+                              : 'This target matched nothing in the last run.'}
+                          </span>
+                          <button onClick={() => repair(s)}>
+                            <Crosshair />
+                            Repair
                           </button>
-                        </>
+                        </div>
                       )}
-                      <button title="Move up" disabled={!i} onClick={() => move(-1)}>
-                        <ArrowUp />
-                      </button>
-                      <button
-                        title="Move down"
-                        disabled={i === draft.steps.length - 1}
-                        onClick={() => move(1)}
-                      >
-                        <ArrowDown />
-                      </button>
-                      <button
-                        title="Delete step"
-                        onClick={() => change(draft.steps.filter((_, j) => i !== j))}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
+                    </Fragment>
                   )
                 })}
                 <button
@@ -704,7 +906,7 @@ function App() {
                           {e.name}
                           <label>{e.url}</label>
                         </div>
-                        {!['demo', 'fixed'].includes(e.id) && (
+                        {!builtIn.includes(e.id) && (
                           <>
                             <button title="Edit environment" onClick={() => editEnv(e)}>
                               <Pencil />
@@ -956,7 +1158,7 @@ function Report({
                 <Icon />
                 <div className="grow">
                   {i + 1}. {s.action}
-                  <label>{s.target}</label>
+                  <label>{describeTarget(s.target)}</label>
                 </div>
                 {f?.error ? (
                   <X color="#be362d" />
@@ -1023,12 +1225,81 @@ function Report({
                 () => {},
               )
             }
-            labels={r.test.steps.map((s) => s.action + ' ' + s.target)}
+            labels={r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target))}
             onJump={jump}
           />
         </div>
       </div>
     </>
+  )
+}
+/** Picker controls for repairing a step: choose a previewed target, then confirm or cancel. */
+function RepairPanel({
+  picker,
+  steps,
+  choose,
+  cancel,
+  confirm,
+}: {
+  picker: PickerState
+  steps: Step[]
+  choose: (choice: number) => void
+  cancel: () => void
+  confirm: () => void
+}) {
+  const index = steps.findIndex((s) => s.id === picker.step)
+  const step = steps[index]
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  return (
+    <section className="repair" aria-label="Repair step">
+      <h3>
+        <Crosshair /> Repair step {index + 1}
+      </h3>
+      {step && <p>Current target: {describeTarget(step.target)}</p>}
+      {picker.status === 'opening' ? (
+        <p>Opening Chromium and replaying the earlier steps…</p>
+      ) : !chosen ? (
+        <p>
+          Click the element this step should use in the Chromium window. Earlier steps were replayed
+          there and may have changed application data.
+        </p>
+      ) : (
+        <>
+          <p>The browser highlights what the selected target matches.</p>
+          {picker.candidates!.map((c, i) => (
+            <label className="candidate" key={i}>
+              <input
+                type="radio"
+                name="candidate"
+                checked={i === picker.choice}
+                onChange={() => choose(i)}
+              />
+              <span className="grow">
+                {kinds[c.by]} · {describeTarget(c)}
+              </span>
+              <span className={c.matches === 1 ? 'count' : 'count bad'}>
+                {c.matches} {c.matches === 1 ? 'match' : 'matches'}
+              </span>
+            </label>
+          ))}
+          {chosen.matches !== 1 && (
+            <p className="targetWarning" role="status">
+              <TriangleAlert />
+              {chosen.matches
+                ? 'This target matches ' + chosen.matches + ' elements. Choose one with 1 match.'
+                : 'This target matches nothing on this page.'}
+            </p>
+          )}
+        </>
+      )}
+      <div className="row">
+        <div className="grow" />
+        <button onClick={cancel}>Cancel</button>
+        <button className="primary" disabled={!step || chosen?.matches !== 1} onClick={confirm}>
+          <Check /> Confirm and save
+        </button>
+      </div>
+    </section>
   )
 }
 createRoot(document.getElementById('root')!).render(<App />)

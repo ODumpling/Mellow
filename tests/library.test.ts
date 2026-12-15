@@ -47,7 +47,7 @@ test('folder and tags are validated and normalised', () => {
 test('copied steps get new IDs and keep their fields', () => {
   const steps: Step[] = [
     createStep({ action: 'Open', target: '.', value: '' }),
-    createStep({ action: 'Fill', target: 'Search', value: 'Notebook' }),
+    createStep({ action: 'Fill', target: { by: 'label', value: 'Search' }, value: 'Notebook' }),
   ]
   const copy = copySteps(steps)
   assert.deepEqual(

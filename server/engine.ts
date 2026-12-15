@@ -1,52 +1,124 @@
-import { chromium, type Browser, type Page, type Request } from 'playwright'
+import { chromium, type Browser, type Locator, type Page, type Request } from 'playwright'
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { address, type Run, type RequestInfo } from '../src/model.ts'
-import { createStep, parseDefinition, resolve, stepDraft, type Step } from '../src/definition.ts'
-export function locate(p: Page, t: string) {
-  if (/^(css=|#|\.|\[|\/\/)/.test(t)) return p.locator(t)
-  return p
-    .getByLabel(t, { exact: true })
-    .or(p.getByText(t, { exact: true }))
-    .or(p.getByRole('button', { name: t, exact: true }))
+import {
+  address,
+  type Candidate,
+  type Frame,
+  type PickerState,
+  type Run,
+  type RequestInfo,
+} from '../src/model.ts'
+import {
+  createStep,
+  describeTarget,
+  isPageStep,
+  parseDefinition,
+  resolve,
+  stepDraft,
+  target,
+  type Step,
+  type Target,
+} from '../src/definition.ts'
+
+/** Upper bounds for every wait. Steps never sleep for a fixed time. */
+export const timeouts = { step: 3500, navigation: 15000 }
+
+type AriaRole = Parameters<Page['getByRole']>[0]
+export function locate(p: Page, t: Target): Locator {
+  switch (t.by) {
+    case 'role':
+      return p.getByRole(t.role as AriaRole, { name: t.value, exact: true })
+    case 'testid':
+      return p.getByTestId(t.value)
+    case 'label':
+      return p.getByLabel(t.value, { exact: true })
+    case 'text':
+      return p.getByText(t.value, { exact: true })
+    case 'css':
+      return p.locator(t.value)
+    case 'any':
+      return p
+        .getByLabel(t.value, { exact: true })
+        .or(p.getByText(t.value, { exact: true }))
+        .or(p.getByRole('button', { name: t.value, exact: true }))
+  }
 }
-async function perform(p: Page, s: Step, base: string, vars?: Record<string, string>) {
-  const el = locate(p, s.target)
+
+/** Waits until the target matches, then requires exactly one match. Records the count. */
+async function find(p: Page, t: Target, left: () => number, frame?: Frame) {
+  const el = locate(p, t)
+  try {
+    await el.first().waitFor({ state: 'attached', timeout: left() })
+  } catch (e) {
+    if (p.isClosed()) throw e
+    if (frame) frame.matches = 0
+    throw Error('No element matches ' + describeTarget(t) + '. Repair the step in the editor.')
+  }
+  const n = await el.count()
+  if (frame) frame.matches = n
+  if (n > 1)
+    throw Error(
+      describeTarget(t) +
+        ' matches ' +
+        n +
+        ' elements. Make the target more specific or repair it.',
+    )
+  return el
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Performs one step within a bounded time. Sets `frame.matches` for element steps. Values resolve
+ * `{{name}}` references from `vars`.
+ */
+export async function perform(
+  p: Page,
+  s: Step,
+  base: string,
+  frame?: Frame,
+  vars?: Record<string, string>,
+) {
+  const deadline = Date.now() + timeouts.step
+  const left = () => Math.max(1, deadline - Date.now())
+  if (isPageStep(s)) {
+    const url = address(base, s.target)
+    if (s.action === 'Open')
+      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
+    else await p.waitForURL(url, { timeout: left() })
+    return
+  }
   const value = () => resolve(s.value, vars)
+  const el = await find(p, s.target, left, frame)
   switch (s.action) {
-    case 'Open':
-      await p.goto(address(base, s.target), { waitUntil: 'domcontentloaded', timeout: 15000 })
-      break
     case 'Click':
-      await el.click()
+      await el.click({ timeout: left() })
       break
     case 'Fill':
-      await el.fill(value())
+      await el.fill(value(), { timeout: left() })
       break
     case 'Select':
-      await el.selectOption(value().split('\n'))
+      await el.selectOption(value().split('\n'), { timeout: left() })
       break
     case 'Press':
-      await el.press(value())
+      await el.press(value(), { timeout: left() })
       break
     case 'Check visible':
-      await el.waitFor({ state: 'visible' })
-      break
-    case 'Check URL':
-      await p.waitForURL(address(base, s.target))
+      await el.waitFor({ state: 'visible', timeout: left() })
       break
     case 'Check text': {
-      const expected = value(),
-        deadline = Date.now() + 3000
-      let actual = ''
-      do {
-        actual = await el.innerText()
-        if (actual.includes(expected)) return
-        await p.waitForTimeout(100)
-      } while (Date.now() < deadline)
-      // The unresolved value keeps variable contents out of the report.
-      throw Error('Expected “' + s.value + '” · Saw “' + actual.slice(0, 160) + '”')
+      const expected = value()
+      try {
+        await el
+          .filter({ hasText: new RegExp(escape(expected)) })
+          .waitFor({ state: 'attached', timeout: left() })
+      } catch {
+        const actual = await el.innerText({ timeout: 500 }).catch(() => '')
+        // The unresolved value keeps variable contents out of the report.
+        throw Error('Expected “' + s.value + '” · Saw “' + actual.slice(0, 160) + '”')
+      }
     }
   }
 }
@@ -77,7 +149,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     const browser = (ctrl.browser = await chromium.launch())
     if (ctrl.cancel) return
     const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
-    p.setDefaultTimeout(3500)
+    p.setDefaultTimeout(timeouts.step)
     p.on('request', (req) => {
       if (r.requests.length >= 2000) {
         r.truncated = true
@@ -131,11 +203,11 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       if (ctrl.cancel) break
       i = r.frames.length
-      const frame: Run['frames'][number] = { step: s.id, start: now(), end: 0 }
+      const frame: Frame = { step: s.id, start: now(), end: 0 }
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url, ctrl.variables)
+        await perform(p, s, r.env.url, frame, ctrl.variables)
       } catch (e) {
         if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
       }
@@ -187,6 +259,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     save()
   }
 }
+const script = (name: string) => join(process.cwd(), 'server', name)
 /** Live recorder state. While `paused`, nothing is captured. `base` is the environment URL. */
 export type Recorder = { paused?: boolean; base?: string }
 /** Open target for `url`: relative to the environment when inside it, absolute otherwise. */
@@ -223,11 +296,90 @@ export async function record(
       moved = false
       steps.push(createStep(parsed.data))
     })
-    await p.addInitScript({ path: join(process.cwd(), 'server', 'capture.js') })
+    await p.addInitScript({ path: script('locator.js') })
+    await p.addInitScript({ path: script('capture.js') })
     p.on('close', () => void browser.close())
     browser.on('disconnected', done)
-    await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
+    await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
     return browser
+  } catch (e) {
+    await browser.close()
+    throw e
+  }
+}
+
+/** Highlights every element the target matches in the picker page. */
+export async function preview(p: Page, t: Target) {
+  return locate(p, t).evaluateAll((els) =>
+    (
+      window as unknown as { mellowPicker: { highlight(e: Element[]): number } }
+    ).mellowPicker.highlight(els),
+  )
+}
+
+/**
+ * Opens a browser at the state before `steps[index]` by replaying the earlier steps, then lets the
+ * tester pick an element. Picks update `state` with candidate targets and preview the preferred one.
+ * Nothing is saved here: the editor saves a chosen target only after the tester confirms it.
+ */
+export async function openPicker(
+  base: string,
+  steps: Step[],
+  index: number,
+  state: PickerState,
+  done: () => void,
+  headless = false,
+  vars?: Record<string, string>,
+) {
+  const s = steps[index]
+  if (!s || isPageStep(s)) throw Error('Choose a step that targets an element')
+  const browser = await chromium.launch({ headless })
+  try {
+    const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+    p.setDefaultTimeout(timeouts.step)
+    if (steps[0]?.action !== 'Open')
+      await p.goto(address(base, '.'), {
+        waitUntil: 'domcontentloaded',
+        timeout: timeouts.navigation,
+      })
+    for (const [i, earlier] of steps.slice(0, index).entries())
+      try {
+        await perform(p, earlier, base, undefined, vars)
+      } catch (e) {
+        throw Error(
+          'Step ' +
+            (i + 1) +
+            ' failed before the picker opened: ' +
+            (e as Error).message.split('\n')[0],
+        )
+      }
+    let latest = 0
+    await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown) => {
+      if (frame !== p.mainFrame() || !Array.isArray(raw)) return
+      const pick = ++latest
+      const candidates: Candidate[] = []
+      for (const c of raw.slice(0, 6)) {
+        const parsed = target.safeParse(c)
+        // Text is what a Check text step verifies, so it makes a poor target for one.
+        if (!parsed.success || (s.action === 'Check text' && parsed.data.by === 'text')) continue
+        const matches = await locate(p, parsed.data)
+          .count()
+          .catch(() => 0)
+        candidates.push({ ...parsed.data, matches })
+      }
+      if (pick !== latest || !candidates.length) return
+      const unique = candidates.findIndex((c) => c.matches === 1)
+      Object.assign(state, { status: 'picked', candidates, choice: Math.max(0, unique) })
+      await preview(p, candidates[state.choice!]).catch(() => {})
+    })
+    for (const name of ['locator.js', 'picker.js']) {
+      await p.addInitScript({ path: script(name) })
+      await p.evaluate(readFileSync(script(name), 'utf8'))
+    }
+    p.on('close', () => void browser.close())
+    browser.on('disconnected', done)
+    state.status = 'ready'
+    return { browser, page: p }
   } catch (e) {
     await browser.close()
     throw e

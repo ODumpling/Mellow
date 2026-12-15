@@ -24,26 +24,8 @@
     if (e.type === 'click' ? fill || choice : !fill && !choice) return
     const secret = !!el.closest(sensitive)
     if (secret && !fill && !choice) return
-    const path = []
-    const label = el.getAttribute('aria-label')
-    const text = el.textContent?.trim()
-    const human = label || (el.matches('button,a') && text && text.length < 80 ? text : null)
-    let node = el
-    while (node) {
-      if (node.id) {
-        path.unshift('#' + CSS.escape(node.id))
-        break
-      }
-      const parent = node.parentElement
-      path.unshift(
-        node.localName +
-          ':nth-child(' +
-          (parent ? Array.from(parent.children).indexOf(node) + 1 : 1) +
-          ')',
-      )
-      node = parent
-    }
-    const target = el.id ? '#' + CSS.escape(el.id) : human || 'css=' + path.join(' > ')
+    // Preferred target that matches only this element (server/locator.js).
+    const target = window.mellowLocator.target(window.mellowLocator.resolve(choice || el))
     const value = secret
       ? variable(el)
       : choice

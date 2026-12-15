@@ -13,7 +13,8 @@ import { SCHEMA_VERSION, createStep, type Step, type StepDraft } from '../src/de
 
 test('Mellow workspace', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-test-'))
-  const { app, origin } = await start(0, dir)
+  // Headless repair picker; `picker()` returns its page so the test can pick elements.
+  const { app, origin, picker } = await start(0, dir, { headless: true })
   const browser = await chromium.launch()
   t.after(async () => {
     await browser.close()
@@ -142,7 +143,7 @@ test('Mellow workspace', async (t) => {
   })
   await t.test('report loads failed step first and prefetches neighbours', async () => {
     // Unversioned (legacy) payload: the service upgrades it and assigns step IDs.
-    const steps: StepDraft[] = [
+    const steps = [
       { action: 'Open', target: '.', value: '' },
       ...Array.from({ length: 6 }, () => ({
         action: 'Check text' as const,
@@ -260,13 +261,18 @@ test('Mellow workspace', async (t) => {
       await page.getByLabel('Search products').fill('Notebook')
       await page.getByText('Search', { exact: true }).click()
       await page.waitForTimeout(200)
+      // Recorded targets prefer accessible roles and names.
       assert.deepEqual(
-        steps.map((s) => s.action),
-        ['Open', 'Fill', 'Click'],
+        steps.map((s) => [s.action, s.target]),
+        [
+          ['Open', '.'],
+          ['Fill', { by: 'role', role: 'textbox', value: 'Search products' }],
+          ['Click', { by: 'role', role: 'button', value: 'Search' }],
+        ],
       )
       const ids = steps.map((s) => s.id)
       assert.equal(new Set(ids).size, 3)
-      const saved = await api('tests', { schema: 1, name: 'Recorded test', steps })
+      const saved = await api('tests', { schema: SCHEMA_VERSION, name: 'Recorded test', steps })
       assert.deepEqual(
         saved.steps.map((s: Step) => s.id),
         ids,
@@ -281,6 +287,110 @@ test('Mellow workspace', async (t) => {
     } finally {
       await recorder.close()
     }
+  })
+  const open = (step: Omit<Step, 'id'>) => createStep(step as never)
+  const openTest = async (name: string) => {
+    await p.goto(origin)
+    await p.locator('.tr').filter({ hasText: name }).locator('button.name').click()
+  }
+  await t.test('editor warns when a target matches several elements', async () => {
+    const saved = await api('tests', {
+      schema: SCHEMA_VERSION,
+      name: 'Ambiguous',
+      steps: [
+        open({ action: 'Open', target: '.', value: '' }),
+        open({ action: 'Click', target: { by: 'css', value: 'button' }, value: '' }),
+      ],
+    })
+    const run = await api('runs', { env: 'fixed', test: saved.id })
+    assert.equal(await finished(run.id), 'Failed')
+    const { frames } = await api('runs/' + run.id)
+    assert.equal(frames[1].matches, 2)
+    assert.match(frames[1].error, /button matches 2 elements/)
+    await openTest('Ambiguous')
+    const warning = p.locator('.targetWarning')
+    await warning.filter({ hasText: 'matched 2 elements in the last run' }).waitFor()
+    // Editing the target clears the warning: it describes the target that ran.
+    await p.getByLabel('Target').last().fill('#add')
+    await warning.waitFor({ state: 'detached' })
+  })
+  await t.test('repair a broken step with the picker', async () => {
+    const stored = async () =>
+      (await api('state')).tests.find((t: { name: string }) => t.name === 'Basket after redesign')
+    const saved = await api('tests', {
+      schema: SCHEMA_VERSION,
+      name: 'Basket after redesign',
+      steps: [
+        open({ action: 'Open', target: '.', value: '' }),
+        open({
+          action: 'Click',
+          target: { by: 'role', role: 'button', value: 'Add to basket' },
+          value: '',
+        }),
+        open({ action: 'Check text', target: { by: 'css', value: '#count' }, value: '1' }),
+      ],
+    })
+    // The changed sample app renamed the button, so the recorded target no longer matches.
+    const broken = await api('runs', { env: 'changed', test: saved.id })
+    assert.equal(await finished(broken.id), 'Failed')
+    const { frames } = await api('runs/' + broken.id)
+    assert.equal(frames[1].matches, 0)
+    assert.match(frames[1].error, /No element matches button “Add to basket”/)
+    await openTest('Basket after redesign')
+    const warning = p.locator('.targetWarning').filter({ hasText: 'matched nothing' })
+    const panel = p.getByRole('region', { name: 'Repair step' })
+    // Cancelling closes the picker and keeps the test unchanged.
+    await warning.getByRole('button', { name: 'Repair' }).click()
+    await panel.getByText('Click the element this step should use').waitFor()
+    assert.ok(picker())
+    await panel.getByRole('button', { name: 'Cancel' }).click()
+    await panel.waitFor({ state: 'detached' })
+    assert.equal(picker(), undefined)
+    // Repair opens the picker at the state before the broken step, on the run's environment.
+    await warning.getByRole('button', { name: 'Repair' }).click()
+    await panel.getByText('Click the element this step should use').waitFor()
+    const page = picker()!
+    assert.match(page.url(), /\/changed\/$/)
+    // Recording cannot start while the picker is open.
+    const busy = await fetch(origin + '/api/record', {
+      method: 'POST',
+      headers: { 'x-mellow': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ env: 'changed' }),
+    })
+    assert.equal(busy.status, 400)
+    assert.match((await busy.json()).message, /Close the repair picker first/)
+    await page.getByRole('button', { name: 'Add to bag' }).click()
+    await panel.getByText('Role and name · button “Add to bag”').waitFor()
+    await panel.getByText('1 match', { exact: true }).first().waitFor()
+    // Picking does not act on the page.
+    assert.equal(await page.locator('#count').innerText(), '0')
+    // The browser highlights the previewed match.
+    const box = (await page.getByRole('button', { name: 'Add to bag' }).boundingBox())!
+    const shown = await page.evaluate(() => (window as any).mellowPicker.highlighted())
+    assert.equal(shown.length, 1)
+    assert.ok(Math.abs(shown[0].x + 3 - box.x) < 1 && Math.abs(shown[0].width - 6 - box.width) < 1)
+    // Alternatives are listed with their match counts; choosing one previews it instead.
+    await panel.getByText('Exact text · text “Add to bag”').waitFor()
+    await panel.getByText('CSS selector · #add-item').click()
+    await p.waitForFunction(() =>
+      fetch('/api/state', { headers: { 'x-mellow': '1' } })
+        .then((r) => r.json())
+        .then((s) => s.picker?.choice === 2),
+    )
+    assert.equal((await page.evaluate(() => (window as any).mellowPicker.highlighted())).length, 1)
+    await panel.getByText('Role and name · button “Add to bag”').click()
+    assert.deepEqual((await stored()).steps[1].target, saved.steps[1].target, 'not saved yet')
+    await panel.getByRole('button', { name: 'Confirm and save' }).click()
+    await panel.waitFor({ state: 'detached' })
+    const repaired = await stored()
+    assert.deepEqual(repaired.steps[1].target, { by: 'role', role: 'button', value: 'Add to bag' })
+    assert.equal(repaired.steps[1].id, saved.steps[1].id)
+    assert.equal(repaired.version, saved.version + 1)
+    assert.equal(picker(), undefined)
+    await warning.waitFor({ state: 'detached' })
+    // The repaired step passes on the changed app.
+    const rerun = await api('runs', { env: 'changed', test: saved.id })
+    assert.equal(await finished(rerun.id), 'Passed')
   })
   await t.test('cancel queued job and pause then stop active job', async () => {
     const { tests } = await api('state')
@@ -361,17 +471,24 @@ out.textContent=pass.value==='hunter2-secret'&&plan.value==='Team'?'Welcome '+us
       [
         ['Open', '.', ''],
         ['Open', '?from=help', ''],
-        ['Fill', '#user', 'ada'],
-        ['Fill', '#pass', '{{password}}'],
-        ['Select', '#plan', 'Team'],
-        ['Click', 'Sign in', ''],
+        ['Fill', { by: 'role', role: 'textbox', value: 'User' }, 'ada'],
+        ['Fill', { by: 'label', value: 'Password' }, '{{password}}'],
+        ['Select', { by: 'role', role: 'combobox', value: 'Plan' }, 'Team'],
+        ['Click', { by: 'role', role: 'button', value: 'Sign in' }, ''],
       ],
     )
     assert.ok(!leaks(steps))
     signIn = await api('tests', {
       schema: SCHEMA_VERSION,
       name: 'Recorded sign-in',
-      steps: [...steps, createStep({ action: 'Check text', target: '#out', value: 'Welcome ada' })],
+      steps: [
+        ...steps,
+        createStep({
+          action: 'Check text',
+          target: { by: 'css', value: '#out' },
+          value: 'Welcome ada',
+        }),
+      ],
     })
     assert.equal(signIn.steps[3].value, '{{password}}')
     // Runs resolve the password from the environment and never store it.
