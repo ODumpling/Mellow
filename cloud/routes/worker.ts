@@ -75,6 +75,7 @@ const evidence = z
         images: count,
         requestChunks: count,
         requests: count,
+        excerpts: count.default(0),
         capture: z.boolean().optional(),
       })
       .strict(),

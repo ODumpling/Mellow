@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import {
   address,
   type Candidate,
+  type Dropped,
   type Frame,
   type PickerState,
   type Run,
@@ -32,6 +33,7 @@ import {
   type Target,
 } from '../src/definition.ts'
 import { excerpt, minSecretLength, redactText, redactUrl } from './redact.ts'
+import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
 export const timeouts = { step: 3500, navigation: 15000 }
@@ -289,6 +291,16 @@ export type Control = {
   bodyExcerpts?: { urls: string[]; maxChars?: number }
 }
 
+/**
+ * Evidence budget of one attempt in bytes: screenshots, request records and body excerpts. Optional
+ * evidence stops at `cap - reserve`: approved excerpts are dropped first (past 80% of that), then
+ * screenshots are taken every other step (past 90%), then none. Request records stop at
+ * `cap - reserve / 2`. The rest is for the failed step's screenshot, so it is always kept.
+ */
+export const budget = { cap: evidenceCap, reserve: failureReserve }
+/** Bytes a request record may take once saved (URL plus every other field at its longest). */
+const recordCost = (url: string) => url.length + 360
+
 // Form fields are always masked in screenshots, in every frame, and so are sensitive elements.
 const masked = 'input, textarea, [contenteditable=true], ' + sensitive
 
@@ -332,6 +344,17 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
   let i = -1,
     bytes = 0,
     closing = false
+  // Evidence left out under the budget, counted on the run and on the step it belonged to.
+  const optional = budget.cap - budget.reserve
+  function drop(kind: keyof Dropped, step = i) {
+    r.dropped ??= { images: 0, excerpts: 0, requests: 0 }
+    r.dropped[kind]++
+    r.truncated = true
+    const f = r.frames[step]
+    if (f && kind === 'excerpts') f.excerptsOmitted = (f.excerptsOmitted ?? 0) + 1
+    if (f && kind === 'requests') f.requestsOmitted = (f.requestsOmitted ?? 0) + 1
+    if (f && kind === 'images') f.imageOmitted = true
+  }
   const pending = new Map<Request, RequestInfo>()
   const seen = new Set<string>()
   // Everything recorded below is redacted as it is recorded (server/redact.ts).
@@ -359,13 +382,13 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     const p = await context.newPage()
     p.setDefaultTimeout(timeouts.step)
     p.on('request', (req) => {
-      if (r.requests.length >= 2000) {
-        r.truncated = true
-        return
-      }
+      const url = redactUrl(req.url(), secrets)
+      if (r.requests.length >= 2000 || bytes + recordCost(url) > budget.cap - budget.reserve / 2)
+        return drop('requests')
+      bytes += recordCost(url)
       const row: RequestInfo = {
         id: r.requests.length,
-        url: redactUrl(req.url(), secrets),
+        url,
         start: now(),
         method: req.method(),
         origin: i,
@@ -407,7 +430,12 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         secrets,
         ctrl.bodyExcerpts?.maxChars,
       )
-      if (text !== undefined) item.excerpt = text
+      if (text === undefined) return
+      // Optional: the first evidence dropped as the attempt nears its cap.
+      const size = Buffer.byteLength(JSON.stringify(text))
+      if (bytes + size > optional * 0.8) return drop('excerpts', item.origin)
+      bytes += size
+      item.excerpt = text
     }
     p.on('requestfinished', (req) => {
       const item = pending.get(req)
@@ -460,27 +488,39 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         frame.interrupted = true
         break
       }
-      if (ctrl.capture !== false)
+      // Near the cap, screenshots after passing steps are taken every other step. The failed
+      // step's screenshot may use the reserve, retried at a lower quality if it does not fit.
+      if (
+        ctrl.capture !== false &&
+        !frame.error &&
+        bytes > optional * 0.9 &&
+        r.frames[i - 1]?.image
+      )
+        drop('images')
+      else if (ctrl.capture !== false)
         try {
           const mask = await masks(p, secrets)
           if (!mask) frame.imageWithheld = true
-          else {
-            const img = await p.screenshot({
-              type: 'jpeg',
-              quality: 62,
-              timeout: 2000,
-              mask,
-              maskColor: '#c9cdd9',
-            })
-            const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
-            if (seen.has(hash)) frame.image = hash
-            else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
-              writeFileSync(join(dir, hash), img)
-              seen.add(hash)
-              bytes += img.length
-              frame.image = hash
-            } else r.truncated = true
-          }
+          else
+            for (const quality of frame.error ? [62, 30] : [62]) {
+              const img = await p.screenshot({
+                type: 'jpeg',
+                quality,
+                timeout: 2000,
+                mask,
+                maskColor: '#c9cdd9',
+              })
+              const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+              if (seen.has(hash)) frame.image = hash
+              else if (bytes + img.length <= (frame.error ? budget.cap : optional)) {
+                writeFileSync(join(dir, hash), img)
+                seen.add(hash)
+                bytes += img.length
+                frame.image = hash
+              }
+              if (frame.image) break
+            }
+          if (mask && !frame.image) drop('images')
         } catch {
           r.truncated = true
         }

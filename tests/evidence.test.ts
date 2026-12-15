@@ -128,7 +128,7 @@ test('failed and diagnostic attempts upload a bundle; passing attempts keep the 
   const first = m.index.evidence['0']
   assert.ok(first.requests >= 1 && first.objects.requests)
   assert.equal(m.totals.objects, m.objects.length)
-  assert.deepEqual(m.omitted, { images: 0, requestChunks: 0, requests: 0 })
+  assert.deepEqual(m.omitted, { images: 0, requestChunks: 0, requests: 0, excerpts: 0 })
   // Keys are namespaced by project, run and attempt.
   const prefix = `projects/${cloud.projectId}/runs/${failed.id}/attempts/${failed.attempts[0].id}/`
   assert.ok(files(root).every((f) => f.startsWith(join(root, prefix))))
@@ -314,7 +314,7 @@ test('the size cap keeps the failed step and marks what it left out', (t) => {
   const { run, dir, cleanup } = fixture(images, [0, 1, 2, 3, 4, 5], 4)
   t.after(cleanup)
   const full = buildBundle(run, dir)
-  assert.deepEqual(full.omitted, { images: 0, requestChunks: 0, requests: 0 })
+  assert.deepEqual(full.omitted, { images: 0, requestChunks: 0, requests: 0, excerpts: 0 })
   const chunks = full.objects
     .filter((o) => o.kind === 'requests')
     .reduce((s, o) => s + o.body.length, 0)
@@ -327,8 +327,13 @@ test('the size cap keeps the failed step and marks what it left out', (t) => {
   assert.ok(capped.index.evidence['3'].objects.image || capped.index.evidence['5'].objects.image)
   assert.deepEqual(capped.index.evidence['0'].omitted, ['image'])
   assert.ok(capped.index.evidence['0'].objects.requests)
-  // Tighter still: request chunks far from the failure go too; the failed step's stay.
-  const tight = buildBundle(run, dir, 100)
+  // Tighter still: request chunks far from the failure go too; the failed step's stay, and the
+  // cap is never exceeded.
+  const failure = full.objects
+    .filter((o) => o.name === 'steps/4.json.gz' || o.body.equals(images[4]))
+    .reduce((s, o) => s + o.body.length, 0)
+  const tight = buildBundle(run, dir, failure + 100)
+  assert.ok(tight.bytes <= failure + 100)
   assert.equal(tight.omitted.images, 5)
   assert.equal(tight.omitted.requestChunks, 5)
   assert.equal(tight.omitted.requests, 25)

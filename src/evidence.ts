@@ -6,6 +6,12 @@ import { markPolling } from './lifecycle.ts'
 // origin < 0 means setup (before the first step); origin >= frames.length means teardown.
 export type Scope = number | 'setup' | 'teardown'
 
+/** Hard cap of one attempt's evidence (PLAN.md: 10 MB for failed evidence): screenshots, request
+ * records and body excerpts. The runner keeps it while capturing and cloud bundles keep it again. */
+export const evidenceCap = 10 * 1024 * 1024
+/** Part of the cap kept for the failure: the failed step's screenshot and requests. */
+export const failureReserve = 1024 * 1024
+
 export const phase = (q: RequestInfo, steps: number): 'setup' | 'step' | 'teardown' =>
   q.origin < 0 ? 'setup' : q.origin >= steps ? 'teardown' : 'step'
 
