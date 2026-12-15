@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCloud } from './app.ts'
 import { openDb, type Db } from './db.ts'
-import { evidenceCollector, expireEvidence } from './evidence.ts'
+import { dbBackend } from './dbbackend.ts'
+import { expireEvidence } from './evidence.ts'
 import { migrate } from './migrate.ts'
 import { createQueue, type QueueOptions } from './queue.ts'
 import { fsStore, signer, storeFromEnv, type ObjectStore } from './storage.ts'
@@ -23,7 +24,7 @@ export type CloudOptions = {
   queue?: QueueOptions
   /** In-process browser workers. Default 0. */
   workers?: number
-  worker?: Omit<WorkerOptions, 'db' | 'queue'>
+  worker?: Omit<WorkerOptions, 'backend'>
   /** Evidence storage. Default: storeFromEnv(storageDir) (S3 when CLOUD_S3_BUCKET is set), or a
    * temporary directory removed on close when no storageDir is given (tests). */
   store?: ObjectStore
@@ -55,12 +56,10 @@ export async function startCloud(options: CloudOptions = {}) {
     { logger: options.logger },
   )
   const url = await app.listen({ port: options.port ?? 0, host: options.host ?? '127.0.0.1' })
-  const collect = evidenceCollector({ db, store, maxBytes: options.evidence?.maxBytes })
   const workers = startWorkers(options.workers ?? 0, {
+    evidenceMaxBytes: options.evidence?.maxBytes,
     ...options.worker,
-    db,
-    queue,
-    deps: { collect, ...options.worker?.deps },
+    backend: dbBackend({ db, queue, store }),
   })
   const days = options.evidence?.retentionDays ?? 14
   const expire = () =>

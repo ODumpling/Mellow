@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootCloud } from '../cloud/testing.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
+import { dbBackend } from '../cloud/dbbackend.ts'
 import { memoryStore } from '../server/cloud.ts'
 import { start as startApp } from '../server/index.ts'
 import { timeouts } from '../server/engine.ts'
@@ -89,7 +90,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     throw Error('Run ' + id + ' did not finish')
   }
   const worker = () => {
-    const w = startWorker({ db: cloud.db, queue: cloud.queue, root, pollMs: 30 })
+    const w = startWorker({ backend: dbBackend(cloud), root, pollMs: 30 })
     workers.push(w)
     return w
   }

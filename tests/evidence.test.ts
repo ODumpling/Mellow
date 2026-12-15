@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { bootCloud } from '../cloud/testing.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
-import { buildBundle, evidenceCollector, expireEvidence } from '../cloud/evidence.ts'
+import { buildBundle, expireEvidence } from '../cloud/evidence.ts'
+import { dbBackend } from '../cloud/dbbackend.ts'
 import { presignS3 } from '../cloud/storage.ts'
 import { isFinal } from '../cloud/attempts.ts'
 import { start as startLocal } from '../server/index.ts'
@@ -82,10 +83,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     }
     throw Error('Run did not finish')
   }
-  const collect = evidenceCollector({ db: cloud.db, store: cloud.store })
-  workers.push(
-    startWorker({ db: cloud.db, queue: cloud.queue, root, pollMs: 30, deps: { collect } }),
-  )
+  workers.push(startWorker({ backend: dbBackend(cloud), root, pollMs: 30 }))
   const evidence = (r: { id: string; attempts: { id: string }[] }, token = cloud.token) =>
     cloud.call(`/v1/runs/${r.id}/attempts/${r.attempts[0].id}/evidence`, { token })
   return { cloud, upload, run, evidence }
