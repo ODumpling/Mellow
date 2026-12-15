@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { suiteInput, type Suite } from '../../src/cloud.ts'
 import type { CloudDeps } from '../app.ts'
+import { allow } from '../auth.ts'
 import type { Queryable } from '../db.ts'
 import { notFound } from '../errors.ts'
 
@@ -52,7 +53,7 @@ export const suiteRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) =>
     return suite
   })
 
-  app.post('/suites', async (req, reply) => {
+  app.post('/suites', { preHandler: allow('tester') }, async (req, reply) => {
     const body = suiteInput.parse(req.body)
     const project = req.project.id
     const suite = await db.transaction(async (tx) => {
@@ -67,7 +68,7 @@ export const suiteRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) =>
   })
 
   /** Replace a suite's name and members. */
-  app.put('/suites/:id', async (req) => {
+  app.put('/suites/:id', { preHandler: allow('tester') }, async (req) => {
     const { id } = suiteId.parse(req.params)
     const body = suiteInput.parse(req.body)
     const project = req.project.id

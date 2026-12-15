@@ -3,6 +3,8 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** More fields of the JSON reply. */
+    readonly extra?: object,
   ) {
     super(message)
   }

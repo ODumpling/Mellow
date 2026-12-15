@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { environment } from '../../src/model.ts'
 import type { CloudDeps } from '../app.ts'
+import { allow, requireRole } from '../auth.ts'
 import { HttpError, notFound } from '../errors.ts'
 import { runNotifications, streamRun } from '../events.ts'
 import { cancelRun } from '../cancel.ts'
@@ -72,10 +73,13 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
     previewRun(db, queue, req.project.id, start.parse(req.body)),
   )
 
-  app.post('/runs', async (req, reply) => {
+  /** Start a run. Testers and admins only; for a rerun or failures of an earlier run the role is
+   * read again just before queueing, so a tester demoted meanwhile cannot start it. */
+  app.post('/runs', { preHandler: allow('tester') }, async (req, reply) => {
     const project = req.project.id
     const body = start.parse(req.body)
     const r = await resolveScope(db, project, body)
+    if (body.rerun || body.failures) await requireRole(db, req.user.id, project, 'tester')
     const id = await queue.enqueue({
       project,
       items: r.items,
@@ -111,7 +115,7 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
    * before their next step and keep the evidence collected so far (cloud/cancel.ts). Finished
    * items are left as they are. Returns the run and what was cancelled.
    */
-  app.post('/runs/:id/cancel', async (req) => {
+  app.post('/runs/:id/cancel', { preHandler: allow('tester') }, async (req) => {
     const run = await find(req.project.id, req.params)
     const { itemIds } = z
       .object({ itemIds: z.array(z.uuid()).min(1).max(500).optional() })
