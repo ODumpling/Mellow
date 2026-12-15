@@ -45,6 +45,12 @@ export type Frame = {
   image?: string
   /** No screenshot: a secret was visible and could not be masked safely. */
   imageWithheld?: boolean
+  /** No screenshot: left out to keep the attempt's evidence under its size cap. */
+  imageOmitted?: boolean
+  /** Approved body excerpts and request records of requests started in this step, left out to
+   * keep the attempt's evidence under its size cap. */
+  excerptsOmitted?: number
+  requestsOmitted?: number
   error?: string
   /** The run was stopped while this step executed, so it may not have completed. */
   interrupted?: boolean
@@ -80,11 +86,16 @@ export type Run = {
   frames: Frame[]
   requests: RequestInfo[]
   error?: string
+  /** Some evidence was not captured: left out under the size cap, or a screenshot failed. */
   truncated?: boolean
+  /** Evidence left out while capturing to stay under the size cap (server/engine.ts). */
+  dropped?: Dropped
   debug?: Debug
   /** The browser that executed it (server/browser.ts), e.g. Google Chrome 159.0.8154.59. */
   browser?: { name: string; version: string }
 }
+/** Counts of evidence the runner left out to stay under the attempt's size cap. */
+export type Dropped = { images: number; excerpts: number; requests: number }
 export type Summary = Omit<Run, 'frames' | 'requests' | 'test'> & { test: Omit<Test, 'steps'> }
 export const active = (r: Summary) => ['Queued', 'Running', 'Paused'].includes(r.status)
 export function address(base: string, path: string) {
