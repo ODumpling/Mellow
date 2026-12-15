@@ -36,7 +36,8 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { active, actions, type Step, type Run, type Test, type Env, type Summary } from './model'
-import { stepRequests } from './evidence'
+import type { Scope } from './evidence'
+import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import './style.css'
 type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
@@ -56,6 +57,54 @@ async function api<T = any>(
   const result = await res.json()
   if (!res.ok) throw Error(result.message || 'Request failed')
   return result
+}
+// Report evidence cache for the open run: resolved step evidence, in-flight fetches and images.
+let cached = ''
+const known = new Map<Scope, Evidence>(),
+  loading = new Map<Scope, Promise<Evidence>>(),
+  pictures = new Map<string, Promise<void>>()
+function forRun(run: string) {
+  if (cached === run) return
+  cached = run
+  known.clear()
+  loading.clear()
+  pictures.clear()
+}
+/** Fetch one step's evidence once. Live runs refetch because their evidence is still growing. */
+function load(run: string, scope: Scope, live = false) {
+  forRun(run)
+  const hit = !live && loading.get(scope)
+  if (hit) return hit
+  const next = api<Evidence>('runs/' + run + '/steps/' + scope).then((e) => {
+    if (cached === run) known.set(scope, e)
+    return e
+  })
+  if (!live) {
+    loading.set(scope, next)
+    next.catch(() => loading.delete(scope))
+  }
+  return next
+}
+function picture(image?: string) {
+  if (!image) return Promise.resolve()
+  let done = pictures.get(image)
+  if (!done) {
+    const img = new Image()
+    done = new Promise((resolve) => {
+      img.onload = img.onerror = () => resolve()
+    })
+    img.src = '/images/' + image
+    pictures.set(image, done)
+  }
+  return done
+}
+const focus = (r: ReportIndex) => r.failed ?? r.frames.length - 1
+/** Load the report index plus the focused (failed or last) step's requests and image. */
+async function openReport(id: string) {
+  const r = await api<ReportIndex>('runs/' + id + '/index')
+  const n = focus(r)
+  if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
+  return r
 }
 const blank = (action: Step['action'] = 'Click'): Step => ({
   action,
@@ -88,7 +137,7 @@ function App() {
   const [page, go] = useState('Tests'),
     [env, choose] = useState(''),
     [draft, edit] = useState<Test>(),
-    [run, view] = useState<Run>(),
+    [run, view] = useState<ReportIndex>(),
     [error, warn] = useState(''),
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
@@ -112,7 +161,8 @@ function App() {
     async function tick() {
       try {
         const next = await api<State>('state')
-        const detail = run && active(run) ? await api<Run>('runs/' + run.id) : undefined
+        const detail =
+          run && active(run) ? await api<ReportIndex>('runs/' + run.id + '/index') : undefined
         if (!closed) {
           set(next)
           if (detail) view((prev) => (prev?.id === detail.id ? detail : prev))
@@ -157,7 +207,7 @@ function App() {
   async function launch(test?: string, parent?: string, original = false) {
     if (!original && !selected) throw Error('Create an environment first')
     const result = await api<Run>('runs', { test, parent, env: original ? undefined : selected.id })
-    view(result)
+    view(reportIndex(result))
     go('Runs')
     filter('')
     await refresh()
@@ -535,7 +585,7 @@ function App() {
                             disabled={!last}
                             onClick={() =>
                               guard(async () => {
-                                view(await api('runs/' + last!.id))
+                                view(await openReport(last!.id))
                                 go('Runs')
                               })
                             }
@@ -577,7 +627,7 @@ function App() {
                       <button
                         key={r.id}
                         className="tr"
-                        onClick={() => guard(async () => view(await api('runs/' + r.id)))}
+                        onClick={() => guard(async () => view(await openReport(r.id)))}
                       >
                         <div>
                           {r.test.name}
@@ -702,7 +752,7 @@ function Report({
   control,
   discard,
 }: {
-  run: Run
+  run: ReportIndex
   env: Env
   back: () => void
   rerun: (original: boolean) => void
@@ -710,9 +760,10 @@ function Report({
   discard: () => void
 }) {
   const [cursor, seek] = useState<number>(),
-    [playing, play] = useState(false)
+    [playing, play] = useState(false),
+    [, loaded] = useState(0)
   const last = r.frames.length - 1
-  const index = cursor ?? Math.max(0, last)
+  const index = cursor ?? Math.max(0, focus(r))
   const frame = r.frames[index]
   const live = active(r)
   const jump = (n: number) => {
@@ -728,7 +779,27 @@ function Report({
     const timer = setTimeout(() => seek(index + 1), 1250)
     return () => clearTimeout(timer)
   }, [playing, index, last])
-  const requests = stepRequests(r, index)
+  // Selected step on demand (cached), then its neighbours once it is on screen.
+  useEffect(() => {
+    if (!frame) return
+    let current = true
+    load(r.id, index, live).then(
+      () => current && loaded((n) => n + 1),
+      () => {},
+    )
+    if (!live)
+      for (const n of [index - 1, index + 1])
+        if (r.frames[n]) {
+          load(r.id, n).catch(() => {})
+          picture(r.frames[n].image)
+        }
+    return () => {
+      current = false
+    }
+  }, [r, index])
+  const requests = (cached === r.id && known.get(index)?.requests) || []
+  const scoped = (scope: 'setup' | 'teardown') =>
+    (cached === r.id && known.get(scope)?.requests) || undefined
   return (
     <>
       <div className="row">
@@ -867,8 +938,14 @@ function Report({
             frames={r.frames}
             requests={requests}
             live={live}
-            setup={stepRequests(r, 'setup')}
-            teardown={stepRequests(r, 'teardown')}
+            setup={{ count: r.setup, list: scoped('setup') }}
+            teardown={{ count: r.teardown, list: scoped('teardown') }}
+            onOpen={(scope) =>
+              load(r.id, scope, live).then(
+                () => loaded((n) => n + 1),
+                () => {},
+              )
+            }
             labels={r.test.steps.map((s) => s.action + ' ' + s.target)}
             onJump={jump}
           />

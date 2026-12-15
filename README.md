@@ -13,11 +13,11 @@ npm run browser
 
 Choose one of these launch modes.
 
-| Command | Result |
-| --- | --- |
-| `npm run desktop` | Open Electron with a private local service. Data lives under Electron's user data directory. |
-| `npm run dev` | Build and serve the dashboard at [127.0.0.1:4173](http://127.0.0.1:4173). Data lives in `.mellow/`. |
-| `MELLOW_PORT=4173 npm run desktop` | Connect Electron to the running dashboard and use the same tests, queue and reports. |
+| Command                            | Result                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `npm run desktop`                  | Open Electron with a private local service. Data lives under Electron's user data directory.        |
+| `npm run dev`                      | Build and serve the dashboard at [127.0.0.1:4173](http://127.0.0.1:4173). Data lives in `.mellow/`. |
+| `MELLOW_PORT=4173 npm run desktop` | Connect Electron to the running dashboard and use the same tests, queue and reports.                |
 
 The standalone desktop and web workspaces are separate by default. Set `PORT` to change the web service port. Run `npm run build` after editing the frontend. Use `npm start` to serve an existing build.
 
@@ -42,6 +42,7 @@ Use exact visible text, a field label, a button name, `#id`, or `css=...` for ta
 
 - React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
 - Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run with method, URL, resource type, status or failure and Content-Length size. Each request belongs to the step active when it started and appears as in flight or completed in later steps it overlaps. Setup and teardown requests are grouped separately. Failed and slow (1s or more) requests sort first. Repeated polling (same method and URL three or more times in a step) and static assets are collapsed. Unfinished requests show as pending while the run is live and interrupted afterwards. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
+- A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
 - This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.

@@ -2,6 +2,7 @@ import type { Frame, RequestInfo } from './model'
 import { failed, group, outcome, relation, slow, sort } from './lifecycle'
 
 export const ms = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms')
+type Lazy = { count: number; list?: RequestInfo[] }
 const size = (n: number) => (n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B')
 
 /** Network panel for one report step. `requests` is the result of stepRequests() for that step. */
@@ -10,21 +11,25 @@ export function RequestPanel({
   frames,
   requests,
   live = false,
-  setup = [],
-  teardown = [],
+  setup,
+  teardown,
   labels = [],
   onJump,
+  onOpen,
 }: {
   step: number
   frames: Pick<Frame, 'start' | 'end'>[]
   requests: RequestInfo[]
   /** Run still executing: unfinished requests are Pending rather than Interrupted. */
   live?: boolean
-  setup?: RequestInfo[]
-  teardown?: RequestInfo[]
+  /** Setup and teardown groups: counts from the report index, records once loaded. */
+  setup?: Lazy
+  teardown?: Lazy
   /** Step names, used for origin links. */
   labels?: string[]
   onJump?: (step: number) => void
+  /** Load a lazy group's records the first time it is expanded. */
+  onOpen?: (scope: 'setup' | 'teardown') => void
 }) {
   const frame = frames[step]
   const { main, polling, assets } = group(requests, live)
@@ -68,13 +73,23 @@ export function RequestPanel({
       </div>
     )
   }
-  const collapsed = (title: string, list: RequestInfo[], where?: string) =>
-    list.length > 0 && (
-      <details className="requests">
+  const collapsed = (
+    title: string,
+    list?: RequestInfo[],
+    where?: string,
+    count = list?.length ?? 0,
+    open?: () => void,
+  ) =>
+    count > 0 && (
+      <details className="requests" onToggle={(e) => e.currentTarget.open && !list && open?.()}>
         <summary>
-          {title} <span className="count">{list.length}</span>
+          {title} <span className="count">{count}</span>
         </summary>
-        {sort(list, live).map((q, i) => row(q, i, where))}
+        {list ? (
+          sort(list, live).map((q, i) => row(q, i, where))
+        ) : (
+          <p className="empty">Loading…</p>
+        )}
       </details>
     )
   return (
@@ -89,8 +104,14 @@ export function RequestPanel({
       {collapsed('Background polling', polling)}
       {collapsed('Static assets', assets)}
       {!requests.length && <p className="empty">No requests during this step</p>}
-      {collapsed('Setup · before the first step', setup, 'Setup')}
-      {collapsed('Teardown · after the last step', teardown, 'Teardown')}
+      {setup &&
+        collapsed('Setup · before the first step', setup.list, 'Setup', setup.count, () =>
+          onOpen?.('setup'),
+        )}
+      {teardown &&
+        collapsed('Teardown · after the last step', teardown.list, 'Teardown', teardown.count, () =>
+          onOpen?.('teardown'),
+        )}
     </>
   )
 }
