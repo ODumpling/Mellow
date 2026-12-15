@@ -123,8 +123,15 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
 
   /** Live progress as server-sent events until the run is final. See cloud/events.ts. */
   app.get('/runs/:id/events', async (req, reply) => {
+    // Watch for the client leaving while the run loads: its close event would come before the
+    // stream listens for it, leaving the stream open.
+    let gone = false
+    const leave = () => (gone = true)
+    reply.raw.once('close', leave)
     const run = await find(req.project.id, req.params)
+    reply.raw.off('close', leave)
     reply.hijack()
+    if (gone) return void reply.raw.destroy()
     const stream = streamRun({ db, notifications, project: req.project.id, run, res: reply.raw })
     streams.add(stream)
     reply.raw.on('close', () => streams.delete(stream))

@@ -199,6 +199,9 @@ export async function resolveScope(
     }
   }
   if (!target) throw new HttpError(400, 'Choose an environment or a target')
+  // The worker restricts hosts to exactly this list, the one the preview shows: always the base
+  // URL's host plus the allowed hosts, as for environments.
+  target = { ...target, allowedHosts: effectiveHosts(target.baseUrl, target.allowedHosts ?? []) }
   return {
     scope,
     items,
@@ -303,20 +306,23 @@ async function previewChanges(
   for (const i of r.items) {
     const from = i.sourceAttempt && sources.get(i.sourceAttempt)
     if (!from) continue
+    const changes = diffInputs(from, {
+      version: i.version,
+      runner,
+      environment: environment
+        ? { id: environment.environment, name: environment.name, revision: environment.revision }
+        : null,
+      baseUrl: r.target.baseUrl,
+      allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
+      variables: r.target.variables ?? {},
+      secretRefs: Object.fromEntries(environment?.secrets.map((s) => [s.name, s.ref]) ?? []),
+      fingerprints: null,
+    })
+    // Workers run their own runner, never the requested one: a different runner comes first.
+    const runnerFirst = (c: (typeof changes)[number]) => (c.input === 'runner' ? 0 : 1)
     out.set(
       i.sourceAttempt!,
-      diffInputs(from, {
-        version: i.version,
-        runner,
-        environment: environment
-          ? { id: environment.environment, name: environment.name, revision: environment.revision }
-          : null,
-        baseUrl: r.target.baseUrl,
-        allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
-        variables: r.target.variables ?? {},
-        secretRefs: Object.fromEntries(environment?.secrets.map((s) => [s.name, s.ref]) ?? []),
-        fingerprints: null,
-      }),
+      changes.sort((a, b) => runnerFirst(a) - runnerFirst(b)),
     )
   }
   return out

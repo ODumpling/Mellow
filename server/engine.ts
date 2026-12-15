@@ -2,6 +2,7 @@ import {
   chromium,
   type Browser,
   type BrowserContext,
+  type BrowserContextOptions,
   type Locator,
   type Page,
   type Request,
@@ -267,6 +268,8 @@ export type Control = {
   context?: BrowserContext
   /** Prepares the fresh context before its page opens, e.g. to restrict hosts. */
   prepare?: (context: BrowserContext) => Promise<void>
+  /** Extra options for the fresh context, e.g. an egress proxy. */
+  contextOptions?: BrowserContextOptions
   /** Awaited before each enabled step executes, e.g. to record durably that execution began. */
   beforeStep?: (s: Step) => Promise<void>
 }
@@ -291,6 +294,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       // Requests a service worker serves bypass routing, so shared (cloud) workers block them to
       // keep the host allow list complete.
       ...(ctrl.shared ? { serviceWorkers: 'block' as const } : {}),
+      ...ctrl.contextOptions,
     }))
     await ctrl.prepare?.(context)
     const p = await context.newPage()

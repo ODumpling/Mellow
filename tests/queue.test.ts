@@ -16,6 +16,7 @@ import { bootCloud } from '../cloud/testing.ts'
 import { createQueue, type Job } from '../cloud/queue.ts'
 import { canTransition, isFinal } from '../cloud/attempts.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
+import { projectSecretVar } from '../cloud/secrets.ts'
 import { timeouts } from '../server/engine.ts'
 import { SCHEMA_VERSION, createStep, type StepDraft } from '../src/definition.ts'
 
@@ -268,7 +269,7 @@ test('missed heartbeat interrupts the attempt; dispatch is retried only before a
 
   const second = (await queue.claim('ghost', 'test'))!
   assert.equal(second.attempt, 2)
-  await queue.stepStarted(second.attemptId)
+  assert.ok(await queue.stepStarted(second, 'ghost'))
   await expire()
   assert.equal(await queue.reap(), 1)
   r = await run(id)
@@ -304,7 +305,7 @@ test('missed heartbeat interrupts the attempt; dispatch is retried only before a
   await queue.finish(a, 'w', 'infrastructure_error', { error: 'Browser failed to start' })
   const b = (await queue.claim('w', 'test'))!
   assert.equal(b.runId, infra)
-  await queue.stepStarted(b.attemptId)
+  assert.ok(await queue.stepStarted(b, 'w'))
   await queue.finish(b, 'w', 'infrastructure_error', { error: 'Browser crashed' })
   assert.deepEqual(
     (await run(infra)).attempts.map((x: { state: string }) => x.state),
@@ -345,6 +346,42 @@ test('heartbeats keep a slow attempt; a lost lease stops it and removes its temp
   assert.equal(r.attempts.length, 1, 'a step had started, so no retry')
 })
 
+test('a worker reaped before its first step executes nothing; only the retry runs', async (t) => {
+  const { cloud, upload, start, settle, worker } = await setup(t)
+  await upload('hello')
+  const requests: Record<string, string[]> = {}
+  let reaped = false
+  worker({
+    heartbeatMs: 60_000,
+    deps: {
+      async prepareContext(context, job) {
+        const urls: string[] = (requests[job.attemptId] = [])
+        context.on('request', (r) => void urls.push(r.url()))
+        if (reaped) return
+        reaped = true
+        // The lease runs out before the first step and the reaper interrupts the attempt.
+        await cloud.db.query(`UPDATE jobs SET lease_until = now() - interval '1 second'`)
+        assert.equal(await cloud.queue.reap(), 1)
+      },
+    },
+  })
+  const r = await settle(await start('hello'))
+  assert.equal(r.status, 'passed', JSON.stringify(r.attempts))
+  assert.deepEqual(
+    r.attempts.map((a: { state: string; stepStarted: number | null }) => [
+      a.state,
+      !!a.stepStarted,
+    ]),
+    [
+      ['interrupted', false],
+      ['passed', true],
+    ],
+  )
+  const [stale, retry] = r.attempts.map((a: { id: string }) => requests[a.id])
+  assert.deepEqual(stale, [], 'the stale worker sent nothing to the site')
+  assert.ok(retry.length > 0)
+})
+
 test('worker recovery removes leftover temp dirs and runs the retried attempt', async (t) => {
   const { cloud, app, root, upload, settle, worker } = await setup(t)
   await upload('hello')
@@ -383,11 +420,13 @@ test('worker recovery removes leftover temp dirs and runs the retried attempt', 
 test('runs against an environment pin its revision and resolve secrets on the worker', async (t) => {
   const { cloud, app, upload, settle, worker } = await setup(t)
   process.env.MELLOW_FINGERPRINT_KEY = 'test-fingerprint-key-0123'
-  process.env.MELLOW_TEST_GREETING = 'pinned-secret'
-  process.env.MELLOW_TEST_OTHER = 'changed-secret'
+  const greeting = projectSecretVar(cloud.projectId, 'GREETING')
+  const other = projectSecretVar(cloud.projectId, 'OTHER')
+  process.env[greeting] = 'pinned-secret'
+  process.env[other] = 'changed-secret'
   t.after(() => {
-    delete process.env.MELLOW_TEST_GREETING
-    delete process.env.MELLOW_TEST_OTHER
+    delete process.env[greeting]
+    delete process.env[other]
   })
   await upload('greet')
   const env = {
@@ -395,7 +434,7 @@ test('runs against an environment pin its revision and resolve secrets on the wo
     baseUrl: app.url,
     allowedHosts: [],
     variables: { user: 'ada' },
-    secrets: { greeting: 'env:MELLOW_TEST_GREETING' },
+    secrets: { greeting: 'env:GREETING' },
     testData: null,
   }
   const created = await cloud.call('/v1/environments', { body: env })
@@ -409,7 +448,7 @@ test('runs against an environment pin its revision and resolve secrets on the wo
   // A later edit makes revision 2; the queued run still executes revision 1.
   const edited = await cloud.call('/v1/environments/' + created.body.id, {
     method: 'PUT',
-    body: { ...env, secrets: { greeting: 'env:MELLOW_TEST_OTHER' } },
+    body: { ...env, secrets: { greeting: 'env:OTHER' } },
   })
   assert.equal(edited.body.revision, 2)
   worker()

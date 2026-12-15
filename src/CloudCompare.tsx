@@ -31,8 +31,17 @@ const inputLabels: Record<InputChange['input'], string> = {
   secret: 'Secret',
 }
 
-/** Inputs that differ from the original. Variables and secrets are named, never shown. */
-export function ChangedInputs({ changes, title }: { changes: InputChange[]; title?: string }) {
+/** Inputs that differ from the original. Variables and secrets are named, never shown. In a
+ * rerun preview, a runner change says that workers run the current runner. */
+export function ChangedInputs({
+  changes,
+  title,
+  preview,
+}: {
+  changes: InputChange[]
+  title?: string
+  preview?: boolean
+}) {
   if (!changes.length)
     return <p className="changes same">{title ?? 'Changed inputs'}: none, same as the original</p>
   return (
@@ -50,6 +59,7 @@ export function ChangedInputs({ changes, title }: { changes: InputChange[]; titl
             ) : (
               <>
                 {c.from} <ArrowRight className="inline" aria-label="to" /> {c.to}
+                {preview && c.input === 'runner' ? ' (workers run the current runner)' : ''}
               </>
             )}
           </li>
@@ -193,6 +203,7 @@ export function RerunPanel({
                 <ChangedInputs
                   title={preview.items.length > 1 ? i.name + ': changed inputs' : undefined}
                   changes={i.changes ?? []}
+                  preview
                 />
                 <label>Secret values are compared when the rerun executes.</label>
               </div>
@@ -372,6 +383,12 @@ export function CloudCompare({
                   <th scope="row">
                     {n + 1}. {s.action}
                     {s.target && <label>{s.target}</label>}
+                    {s.inB && (
+                      <label className="changes">
+                        Edited in B: {s.inB.action}
+                        {s.inB.target && ' ' + s.inB.target}
+                      </label>
+                    )}
                   </th>
                   <td>
                     <Outcome o={s.a} />

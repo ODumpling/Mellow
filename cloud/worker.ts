@@ -17,7 +17,7 @@ import { createQueue, type Job, type Queue, type RunTarget } from './queue.ts'
 import type { Outcome } from './evidence.ts'
 import { findVersion } from './routes/tests.ts'
 import { loadRevision } from './environments.ts'
-import { guardHosts } from './hostguard.ts'
+import { egressProxy, guardHosts } from './hostguard.ts'
 import { envSecrets, resolveSecrets, type SecretProvider } from './secrets.ts'
 import { cancelRequested } from './cancel.ts'
 import { runNotifications } from './events.ts'
@@ -75,7 +75,7 @@ export const restrictHosts = (context: BrowserContext, hosts: string[]) =>
 export async function resolveJobTarget(
   db: Db,
   job: Job,
-  secrets: SecretProvider = envSecrets(),
+  secrets: SecretProvider = envSecrets(job.projectId),
 ): Promise<RunTarget> {
   if (!job.environmentId || job.environmentRevision == null) return job.target
   const snapshot = await loadRevision(db, job.projectId, job.environmentId, job.environmentRevision)
@@ -154,6 +154,8 @@ function progressWriter(queue: Queue, attemptId: string, ms = 150) {
 
 /** Unknown temp directories older than this are removed by the sweep. Default 24 h. */
 export const sweepAgeMs = 24 * 60 * 60 * 1000
+/** How often an idle worker sweeps its temp root. */
+export const sweepEveryMs = 60_000
 
 /**
  * Recovery sweep: delete attempt temp directories under `root` whose attempt this database knows
@@ -212,6 +214,7 @@ export function startWorker(options: WorkerOptions) {
     current = { job, ctrl }
     let started = false
     let lost = false
+    let proxy: Awaited<ReturnType<typeof egressProxy>> | undefined
     // A cancel was requested (cloud/cancel.ts): stop before the next step and close the context.
     let cancelled = false
     let checking: Promise<boolean> | undefined
@@ -248,6 +251,11 @@ export function startWorker(options: WorkerOptions) {
       const target = await deps.resolveTarget(job)
       if (target.secretFingerprints && Object.keys(target.secretFingerprints).length)
         await queue.fingerprints(job.attemptId, target.secretFingerprints)
+      // Routing misses redirect hops; the proxy sees every connection the context opens.
+      if (target.allowedHosts) {
+        proxy = await egressProxy(target.allowedHosts)
+        ctrl.contextOptions = { proxy: { server: proxy.server } }
+      }
       const run: Run = {
         id: job.attemptId,
         test: { ...definition, id: job.testId, version: definition.revision, updated: Date.now() },
@@ -269,8 +277,12 @@ export function startWorker(options: WorkerOptions) {
           // Every step boundary checks for a cancel request, so none starts after one.
           if (await checkCancel()) return
           if (started) return
-          await queue.stepStarted(job.attemptId)
-          started = true
+          if (await queue.stepStarted(job, name)) return void (started = true)
+          if ((await checkCancel()) || lost) return
+          // The lease expired or the reaper already interrupted this attempt (a retry may be
+          // running): stop as for a lost lease, executing nothing and recording no outcome.
+          lost = ctrl.cancel = true
+          void ctrl.context?.close().catch(() => {})
         },
       } satisfies Control)
       const live = progressWriter(queue, job.attemptId)
@@ -306,6 +318,7 @@ export function startWorker(options: WorkerOptions) {
     } finally {
       clearInterval(beat)
       unsubscribe()
+      await proxy?.close().catch(() => {})
       current = undefined
       rmSync(dir, { recursive: true, force: true })
       try {
@@ -315,20 +328,25 @@ export function startWorker(options: WorkerOptions) {
   }
 
   async function loop() {
-    let recovered = false
+    let swept = 0
+    const sweepNow = async () => {
+      mkdirSync(root, { recursive: true })
+      await sweep(queue, root)
+      swept = Date.now()
+    }
     while (!stopping) {
       try {
-        // Startup recovery: temp dirs left by a crashed worker on this host expire here.
-        if (!recovered) {
-          mkdirSync(root, { recursive: true })
-          await sweep(queue, root)
-          recovered = true
-        }
-        if (await queue.reap()) await sweep(queue, root)
+        // Recovery: temp dirs left by a crashed worker on this host expire here, at startup,
+        // after reaping and periodically while idle (other workers' reaps leave dirs too).
+        if (!swept) await sweepNow()
+        if (await queue.reap()) await sweepNow()
         if (!browser?.isConnected()) browser = await chromium.launch()
         const job = await queue.claim(name, 'mellow/' + version + ' chromium/' + browser.version())
         if (job) await attempt(job, browser)
-        else await nap(pollMs)
+        else {
+          if (Date.now() - swept >= sweepEveryMs) await sweepNow()
+          await nap(pollMs)
+        }
       } catch (e) {
         console.error('Worker ' + name, e)
         await nap(pollMs)

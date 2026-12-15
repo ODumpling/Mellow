@@ -9,8 +9,9 @@ import { bootCloud } from '../cloud/testing.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
 import { evidenceCollector } from '../cloud/evidence.ts'
 import { diffInputs, type Inputs } from '../cloud/reruns.ts'
+import { projectSecretVar } from '../cloud/secrets.ts'
 import { timeouts } from '../server/engine.ts'
-import { SCHEMA_VERSION, createStep, type Step } from '../src/definition.ts'
+import { SCHEMA_VERSION, createStep, describeTarget, type Step } from '../src/definition.ts'
 import type { AttemptComparison, CloudRun, RunPreview } from '../src/cloud.ts'
 
 timeouts.step = 800
@@ -27,15 +28,26 @@ const heading = createStep({
   target: { by: 'text', value: 'Shop' },
   value: '',
 })
-const versions: Record<number, Step[]> = { 1: [openStep, basket], 2: [openStep, heading, basket] }
+// v2 also edits the basket check, keeping its ID.
+const editedBasket: Step = {
+  ...basket,
+  action: 'Check text',
+  target: { by: 'css', value: 'p' },
+  value: 'Basket 1',
+}
+const versions: Record<number, Step[]> = {
+  1: [openStep, basket],
+  2: [openStep, heading, editedBasket],
+}
 
 const SECRET_A = 'first-secret-value-123'
 const SECRET_B = 'second-secret-value-456'
 
 async function setup(t: { after(fn: () => unknown): void }) {
   process.env.MELLOW_FINGERPRINT_KEY = 'rerun-test-fingerprint-key'
-  process.env.MELLOW_RERUN_PASSWORD = SECRET_A
   const cloud = await bootCloud()
+  const secretVar = projectSecretVar(cloud.projectId, 'RERUN_PASSWORD')
+  process.env[secretVar] = SECRET_A
   // /broken/ never shows the added item; /fixed/ does.
   const site = createServer((req, res) =>
     res
@@ -51,7 +63,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     await cloud.close()
     site.close()
     rmSync(root, { recursive: true, force: true })
-    delete process.env.MELLOW_RERUN_PASSWORD
+    delete process.env[secretVar]
   })
   const collect = evidenceCollector({ db: cloud.db, store: cloud.store })
   workers.push(
@@ -80,7 +92,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     baseUrl: origin + path,
     allowedHosts: [],
     variables: { user },
-    secrets: { password: 'env:MELLOW_RERUN_PASSWORD' },
+    secrets: { password: 'env:RERUN_PASSWORD' },
     testData: null,
   })
   async function createEnv(name: string, path: string) {
@@ -101,11 +113,11 @@ async function setup(t: { after(fn: () => unknown): void }) {
     }
     throw Error('Run ' + id + ' did not finish')
   }
-  return { cloud, origin, upload, environment, createEnv, start, settle }
+  return { cloud, origin, upload, environment, createEnv, start, settle, secretVar }
 }
 
 test('a default rerun pins the original version, runner and environment revision', async (t) => {
-  const { cloud, origin, upload, environment, createEnv, start, settle } = await setup(t)
+  const { cloud, origin, upload, environment, createEnv, start, settle, secretVar } = await setup(t)
   await upload(1)
   const staging = await createEnv('Staging', '/broken/')
   const fixed = await createEnv('Fixed', '/fixed/')
@@ -126,7 +138,7 @@ test('a default rerun pins the original version, runner and environment revision
     body: environment('Staging', '/broken/', 'bob'),
   })
   assert.equal(edited.body.revision, 2)
-  process.env.MELLOW_RERUN_PASSWORD = SECRET_B
+  process.env[secretVar] = SECRET_B
 
   const rerun = { rerun: { runId: original.id } }
   const preview: RunPreview = (await cloud.call('/v1/runs/preview', { body: rerun })).body
@@ -234,6 +246,21 @@ test('a default rerun pins the original version, runner and environment revision
     assert.equal(early.status, 409)
     await settle(queued.id)
   })
+
+  await t.test('a runner upgrade since the original is listed first in the preview', async () => {
+    // The original ran on an older runner; workers have reported the current one since.
+    await cloud.db.query('UPDATE attempts SET runner_version = $2 WHERE id = $1', [
+      sourceAttempt.id,
+      'mellow/0.0.1 chromium/1.0',
+    ])
+    const p: RunPreview = (await cloud.call('/v1/runs/preview', { body: rerun })).body
+    assert.equal(p.items[0].requestedRunner, 'mellow/0.0.1 chromium/1.0')
+    assert.deepEqual(p.items[0].changes?.[0], {
+      input: 'runner',
+      from: 'mellow/0.0.1 chromium/1.0',
+      to: sourceAttempt.runnerVersion,
+    })
+  })
 })
 
 test('a rerun leaves the original attempt result and evidence unchanged', async (t) => {
@@ -322,6 +349,11 @@ test('compare aligns steps by ID and is project isolated', async (t) => {
     ],
   )
   assert.match(c.steps[2].a!.error!, /Basket 1/)
+  // A step B's version edited shows both definitions.
+  assert.deepEqual(
+    c.steps.map((s) => s.inB),
+    [undefined, undefined, { action: 'Check text', target: describeTarget(editedBasket.target) }],
+  )
   assert.deepEqual(
     c.changes.map((x) => x.input),
     ['version', 'environment', 'baseUrl'],

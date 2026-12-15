@@ -335,6 +335,8 @@ export type AttemptComparison = {
     id: string
     action: string
     target: string
+    /** B's action and target when B's version edited this step; the above are A's. */
+    inB?: { action: string; target: string }
     a: StepOutcome | null
     b: StepOutcome | null
   }[]

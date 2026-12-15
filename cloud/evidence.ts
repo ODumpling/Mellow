@@ -215,13 +215,17 @@ export function evidenceCollector({ db, store, maxBytes }: EvidenceOptions) {
     const prefix = evidencePrefix(job.projectId, job.runId, job.attemptId)
     const written: string[] = []
     try {
-      for (let i = 0; i < bundle.objects.length; i += 4)
-        await Promise.all(
+      for (let i = 0; i < bundle.objects.length; i += 4) {
+        // Settle the whole batch before failing, so every object written is known and deleted.
+        const results = await Promise.allSettled(
           bundle.objects.slice(i, i + 4).map(async (o) => {
             await store.put(prefix + o.name, o.body)
             written.push(prefix + o.name)
           }),
         )
+        const failed = results.find((r) => r.status === 'rejected')
+        if (failed) throw failed.reason
+      }
       await db.transaction(async (tx) => {
         await tx.query(
           `INSERT INTO evidence_bundles (attempt_id, project_id, run_id, reason, driver, prefix,

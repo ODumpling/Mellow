@@ -27,10 +27,15 @@ export function migrationFiles(dir = migrationsDir) {
 
 /** Apply pending migrations in order, each in its own transaction. Returns the applied IDs. */
 export async function migrate(db: Db, dir = migrationsDir) {
-  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+  // Under the migration lock: CREATE TABLE IF NOT EXISTS is not safe against a concurrent create
+  // (an API and a standalone worker starting on a fresh database).
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock(180)')
+    await tx.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
   id text PRIMARY KEY,
   applied_at timestamptz NOT NULL DEFAULT now()
 )`)
+  })
   const applied: string[] = []
   for (const m of migrationFiles(dir))
     await db.transaction(async (tx) => {

@@ -210,7 +210,7 @@ test('selected failures include infrastructure errors and interruptions', async 
     target: { baseUrl: site },
   })
   const jobs = [await queue.claim('w', 'mellow/test'), await queue.claim('w', 'mellow/test')]
-  for (const j of jobs) await queue.stepStarted(j!.attemptId)
+  for (const j of jobs) assert.ok(await queue.stepStarted(j!, 'w'))
   await queue.finish(jobs[0]!, 'w', 'infrastructure_error', { error: 'Browser crashed' })
   await queue.interrupt(jobs[1]!, 'w')
   const third = await queue.claim('w', 'mellow/test')
@@ -283,6 +283,17 @@ test('preview shows versions, browser, environment and queue position without qu
   const busy = await preview({ testId: 'hello', environment: { id: env.body.id } })
   assert.deepEqual(busy.queue, { ahead: 2, running: 0, concurrency: 2, position: 3 })
   assert.equal((await preview({ testId: 'hello', target: { baseUrl: site } })).queue.ahead, 0)
+  // Ad-hoc targets store the hosts the preview shows, the base URL's host included.
+  for (const allowedHosts of [undefined, ['api.example.com']]) {
+    const target = { baseUrl: site, allowedHosts }
+    const shown = (await preview({ testId: 'hello', target })).target.allowedHosts
+    const stored = await cloud.db.query<{ hosts: string[] }>(
+      `SELECT target->'allowedHosts' AS hosts FROM runs WHERE id = $1`,
+      [(await startRun({ testId: 'hello', target })).id],
+    )
+    assert.deepEqual(stored[0].hosts, shown)
+    assert.equal(shown[0], '127.0.0.1')
+  }
   const other = await cloud.project('Other team')
   await upload('hello', 1, other.token)
   const theirs = await preview({ testId: 'hello', target: { baseUrl: site } }, other.token)
@@ -309,7 +320,7 @@ test('preview shows versions, browser, environment and queue position without qu
   assert.match(after.browser.version ?? '', /^\d+\./)
   assert.match(after.browser.runner ?? '', /^mellow\//)
   const list = (await cloud.call('/v1/runs')).body
-  assert.equal(list.length, 3)
+  assert.equal(list.length, 5)
   assert.equal(list[0].id, third.id)
   assert.deepEqual(list[0].tests, ['Hello'])
   assert.equal(list[0].environmentName, 'Local')

@@ -324,11 +324,17 @@ export function cloudSync(
   /** Live run progress: the cloud's server-sent events, streamed through as they arrive. */
   app.get<{ Params: { id: string } }>('/api/cloud/runs/:id/events', async (req, reply) => {
     const abort = new AbortController()
+    // The response closes when the run ends or the app disconnects; stop reading upstream then.
+    // Listen before waiting for upstream, so an app that leaves early closes it too.
+    reply.raw.on('close', () => abort.abort())
     const body = await (
       await client()
     ).stream('/runs/' + encodeURIComponent(req.params.id) + '/events', abort.signal)
-    // The response closes when the run ends or the app disconnects; stop reading upstream then.
-    reply.raw.on('close', () => abort.abort())
+    if (abort.signal.aborted) {
+      await body.cancel().catch(() => {})
+      reply.hijack()
+      return
+    }
     return reply
       .header('content-type', 'text/event-stream; charset=utf-8')
       .header('cache-control', 'no-store')

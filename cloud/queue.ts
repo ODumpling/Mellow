@@ -262,23 +262,38 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       })
     },
 
-    /** Extend the worker's lease. False when the job is no longer the worker's (lease lost). */
+    /** Extend the worker's lease. False when the job is no longer the worker's or its lease
+     * already expired (lease lost: the reaper may interrupt it at any moment). */
     async heartbeat(jobId: string, worker: string) {
       const rows = await db.query(
         `UPDATE jobs SET heartbeat_at = now(), lease_until = now() + $3 * interval '1 millisecond'
- WHERE id = $1 AND worker_id = $2 AND state = 'claimed' RETURNING id`,
+ WHERE id = $1 AND worker_id = $2 AND state = 'claimed' AND lease_until > now() RETURNING id`,
         [jobId, worker, leaseMs],
       )
       return rows.length > 0
     },
 
-    /** Record that execution began. Called before the first step runs; never retried after. */
-    async stepStarted(attemptId: string) {
-      await db.query(
-        `UPDATE attempts SET step_started_at = coalesce(step_started_at, now())
- WHERE id = $1 AND state = 'running'`,
-        [attemptId],
-      )
+    /**
+     * Record that execution began. Called before the first step runs; never retried after. False,
+     * and nothing recorded, when the worker no longer holds an unexpired lease on the job, the
+     * attempt is no longer running or a cancel was requested: the worker must not execute it.
+     */
+    async stepStarted(job: Pick<Job, 'id' | 'attemptId'>, worker: string) {
+      return db.transaction(async (tx) => {
+        // Locking the job keeps the reaper (SKIP LOCKED) off it until this commits.
+        const held = await tx.query(
+          `SELECT 1 FROM jobs WHERE id = $1 AND attempt_id = $2 AND worker_id = $3
+ AND state = 'claimed' AND lease_until > now() FOR UPDATE`,
+          [job.id, job.attemptId, worker],
+        )
+        if (!held.length) return false
+        const rows = await tx.query(
+          `UPDATE attempts SET step_started_at = coalesce(step_started_at, now())
+ WHERE id = $1 AND state = 'running' AND cancel_requested_at IS NULL RETURNING id`,
+          [job.attemptId],
+        )
+        return rows.length > 0
+      })
     },
 
     /** A worker reports an attempt's outcome. False when it no longer holds the job. */
@@ -340,16 +355,6 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
         `UPDATE attempts SET secret_fingerprints = $2::text::jsonb WHERE id = $1 AND state = 'running'`,
         [attemptId, JSON.stringify(fingerprints)],
       )
-    },
-
-    /** Attempts in the given IDs that are still running. Used to keep live temp dirs. */
-    async running(attemptIds: string[]) {
-      if (!attemptIds.length) return new Set<string>()
-      const rows = await db.query<{ id: string }>(
-        `SELECT id::text FROM attempts WHERE id::text = ANY($1::text[]) AND state = 'running'`,
-        [attemptIds],
-      )
-      return new Set(rows.map((r) => r.id))
     },
 
     /** States of the attempts among the given IDs that this database knows. */

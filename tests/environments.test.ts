@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,8 +8,14 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { bootCloud } from '../cloud/testing.ts'
 import { loadRevision } from '../cloud/environments.ts'
-import { envSecrets, fingerprint, resolveSecrets, SecretError } from '../cloud/secrets.ts'
-import { guardHosts, hostMatches, urlAllowed } from '../cloud/hostguard.ts'
+import {
+  envSecrets,
+  fingerprint,
+  projectSecretVar,
+  resolveSecrets,
+  SecretError,
+} from '../cloud/secrets.ts'
+import { egressProxy, guardHosts, hostMatches, urlAllowed } from '../cloud/hostguard.ts'
 import { memoryStore } from '../server/cloud.ts'
 import { start } from '../server/index.ts'
 import type { CloudEnvironment, EnvironmentInput, ResolvedDestination } from '../src/cloud.ts'
@@ -92,8 +98,9 @@ test('cloud environments: CRUD, revisions, secret references and the resolved de
   })
 
   await t.test('resolved destination lists names and references, never values', async () => {
-    process.env.STAGING_PASSWORD = 'never-shown'
-    t.after(() => delete process.env.STAGING_PASSWORD)
+    const secretVar = projectSecretVar(cloud.projectId, 'STAGING_PASSWORD')
+    process.env[secretVar] = 'never-shown'
+    t.after(() => delete process.env[secretVar])
     const now: ResolvedDestination = (await call('/v1/environments/' + env.id + '/resolved')).body
     assert.deepEqual(now, {
       environment: env.id,
@@ -147,27 +154,48 @@ test('cloud environments: CRUD, revisions, secret references and the resolved de
       testData: { name: 'Seeded shop', data: { customer: 'ada@example.com' } },
     })
     assert.equal((await loadRevision(cloud.db, cloud.projectId, env.id)).revision, 2)
-    const a = await resolveSecrets(snap, envSecrets({ STAGING_PASSWORD: 'pw-1' }), key)
+    const staging = (value?: string) =>
+      envSecrets(cloud.projectId, {
+        [projectSecretVar(cloud.projectId, 'STAGING_PASSWORD')]: value,
+      })
+    const a = await resolveSecrets(snap, staging('pw-1'), key)
     assert.deepEqual(a.values, { password: 'pw-1' })
     assert.equal(a.fingerprints.password, fingerprint(key, 'env:STAGING_PASSWORD', 'pw-1'))
     assert.match(a.fingerprints.password, /^[0-9a-f]{64}$/)
     assert.ok(!a.fingerprints.password.includes('pw-1'))
-    const same = await resolveSecrets(snap, envSecrets({ STAGING_PASSWORD: 'pw-1' }), key)
-    const changed = await resolveSecrets(snap, envSecrets({ STAGING_PASSWORD: 'pw-2' }), key)
+    const same = await resolveSecrets(snap, staging('pw-1'), key)
+    const changed = await resolveSecrets(snap, staging('pw-2'), key)
     assert.equal(same.fingerprints.password, a.fingerprints.password)
     assert.notEqual(changed.fingerprints.password, a.fingerprints.password)
-    await assert.rejects(resolveSecrets(snap, envSecrets({}), key), (e: Error) => {
+    await assert.rejects(resolveSecrets(snap, staging(), key), (e: Error) => {
       assert.ok(e instanceof SecretError)
       assert.match(e.message, /env:STAGING_PASSWORD is not available/)
       return true
     })
-    await assert.rejects(
-      resolveSecrets(snap, envSecrets({ STAGING_PASSWORD: 'x' }), undefined),
-      /MELLOW_FINGERPRINT_KEY/,
-    )
+    await assert.rejects(resolveSecrets(snap, staging('x'), undefined), /MELLOW_FINGERPRINT_KEY/)
     // Secrets resolve on the worker only: nothing the API serves imports the resolver.
     const served = ['cloud/app.ts', ...readdirSync('cloud/routes').map((f) => 'cloud/routes/' + f)]
     for (const f of served) assert.doesNotMatch(readFileSync(f, 'utf8'), /secrets\.ts/, f)
+  })
+
+  await t.test("env secrets resolve only the project's own prefixed variables", async () => {
+    const a = crypto.randomUUID()
+    const b = crypto.randomUUID()
+    const workerEnv = {
+      DATABASE_URL: 'postgres://worker-credentials',
+      [projectSecretVar(a, 'PASSWORD')]: 'secret-of-a',
+      [projectSecretVar(b, 'PASSWORD')]: 'secret-of-b',
+    }
+    assert.match(projectSecretVar(a, 'PASSWORD'), /^MELLOW_SECRET_[0-9A-F]{32}__PASSWORD$/)
+    const resolveA = (ref: string) =>
+      resolveSecrets({ secretRefs: { s: ref } }, envSecrets(a, workerEnv), key)
+    assert.deepEqual((await resolveA('env:PASSWORD')).values, { s: 'secret-of-a' })
+    for (const ref of [
+      'env:DATABASE_URL',
+      'env:' + projectSecretVar(b, 'PASSWORD'),
+      'env:' + projectSecretVar(a, 'PASSWORD'),
+    ])
+      await assert.rejects(resolveA(ref), /is not available on this worker/, ref)
   })
 
   await t.test('deleting hides the environment but keeps its revisions loadable', async () => {
@@ -275,4 +303,48 @@ fetch('http://localhost:${offPort}/api').then(() => document.title = 'leaked', (
     [],
   )
   assert.ok(hits.includes(`127.0.0.1:${onPort}/`))
+})
+
+test('the egress proxy refuses redirect hops to hosts outside the list', async (t) => {
+  // Routing never sees redirect hops: 127.0.0.1 is allowed and redirects to localhost, which is not.
+  const hits: string[] = []
+  const listen = (handle: (url: string, res: ServerResponse) => void) =>
+    new Promise<Server>((resolve) => {
+      const s = createServer((req, res) => {
+        hits.push(req.headers.host + req.url!)
+        handle(req.url!, res)
+      })
+      s.listen(0, '127.0.0.1', () => resolve(s))
+    })
+  const outside = await listen((_, res) => res.end('outside'))
+  const offPort = (outside.address() as AddressInfo).port
+  const inside = await listen((url, res) =>
+    url === '/go'
+      ? res.writeHead(302, { location: `http://localhost:${offPort}/secret` }).end()
+      : res.writeHead(200, { 'content-type': 'text/html' }).end('<p>inside</p>'),
+  )
+  const onPort = (inside.address() as AddressInfo).port
+  const proxy = await egressProxy(['127.0.0.1'])
+  const browser = await chromium.launch()
+  t.after(async () => {
+    await browser.close()
+    await proxy.close()
+    inside.close()
+    outside.close()
+  })
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    proxy: { server: proxy.server },
+  })
+  await guardHosts(context, ['127.0.0.1'])
+  const page = await context.newPage()
+  await page.goto(`http://127.0.0.1:${onPort}/`)
+  assert.equal(await page.textContent('p'), 'inside')
+  const hop = await page.goto(`http://127.0.0.1:${onPort}/go`).catch((e: Error) => e)
+  assert.ok(hop instanceof Error || hop?.status() === 403, String(hop))
+  assert.ok(hits.includes(`127.0.0.1:${onPort}/go`), hits.join())
+  assert.deepEqual(
+    hits.filter((h) => h.startsWith('localhost')),
+    [],
+  )
 })

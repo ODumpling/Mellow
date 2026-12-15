@@ -12,9 +12,21 @@ export interface SecretProvider {
   resolve(key: string): Promise<string | undefined>
 }
 
-/** `env:NAME` from the worker's process environment. */
-export function envSecrets(env: NodeJS.ProcessEnv = process.env): SecretProvider {
-  return { scheme: 'env', resolve: async (key) => env[key] }
+/** The worker variable that holds `env:NAME` for a project: `MELLOW_SECRET_<PROJECT>__<NAME>`,
+ * PROJECT being the project ID without dashes, uppercased. */
+export const projectSecretVar = (projectId: string, name: string) =>
+  'MELLOW_SECRET_' + projectId.replace(/-/g, '').toUpperCase() + '__' + name
+
+/**
+ * `env:NAME` from the worker's process environment, scoped to one project: it resolves only
+ * `projectSecretVar(projectId, NAME)`, so a project can reach neither the worker's own settings
+ * (DATABASE_URL, CLOUD_SIGNING_KEY…) nor another project's secrets.
+ */
+export function envSecrets(
+  projectId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): SecretProvider {
+  return { scheme: 'env', resolve: async (key) => env[projectSecretVar(projectId, key)] }
 }
 
 /** Raised when a reference cannot be resolved. The message names the reference, never a value. */

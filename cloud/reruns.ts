@@ -244,17 +244,26 @@ export async function compareAttempts(
   if (!ra || !rb) return undefined
   const oa = outcomes(ra)
   const ob = outcomes(rb)
+  // A step both versions have shows a's definition; b's too when b's version edited it.
+  const inB = new Map((rb.definition?.steps ?? []).map((s) => [s.id, s]))
+  const inA = new Set((ra.definition?.steps ?? []).map((s) => s.id))
   return {
     a: view(ra),
     b: view(rb),
     changes: diffInputs(inputsOf(ra), inputsOf(rb)),
-    steps: alignSteps(ra.definition?.steps ?? [], rb.definition?.steps ?? []).map((s) => ({
-      id: s.id,
-      action: s.action,
-      target: describeTarget(s.target),
-      a: oa.get(s.id) ?? null,
-      b: ob.get(s.id) ?? null,
-    })),
+    steps: alignSteps(ra.definition?.steps ?? [], rb.definition?.steps ?? []).map((s) => {
+      const target = describeTarget(s.target)
+      const other = inA.has(s.id) ? inB.get(s.id) : undefined
+      const b = other && { action: other.action, target: describeTarget(other.target) }
+      return {
+        id: s.id,
+        action: s.action,
+        target,
+        ...(b && (b.action !== s.action || b.target !== target) ? { inB: b } : {}),
+        a: oa.get(s.id) ?? null,
+        b: ob.get(s.id) ?? null,
+      }
+    }),
   }
 }
 
