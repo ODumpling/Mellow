@@ -8,7 +8,7 @@ export type Scope = number | 'setup' | 'teardown'
 export const phase = (q: RequestInfo, steps: number): 'setup' | 'step' | 'teardown' =>
   q.origin < 0 ? 'setup' : q.origin >= steps ? 'teardown' : 'step'
 
-/** Requests to show for a step: those that started in it, plus earlier ones still in flight when it began. */
+/** Requests to show for a step: those that started in it, plus earlier ones (setup included) still in flight when it began. */
 export function stepRequests(
   run: { frames: Pick<Frame, 'start' | 'end'>[]; requests: RequestInfo[] },
   scope: Scope,
@@ -20,7 +20,6 @@ export function stepRequests(
   if (!frame) return []
   return run.requests.filter(
     (q) =>
-      q.origin === scope ||
-      (q.origin >= 0 && q.origin < scope && (q.end === undefined || q.end >= frame.start)),
+      q.origin === scope || (q.origin < scope && (q.end === undefined || q.end >= frame.start)),
   )
 }

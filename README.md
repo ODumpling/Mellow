@@ -24,7 +24,7 @@ The standalone desktop and web workspaces are separate by default. Set `PORT` to
 ## Try the failure inspector
 
 1. Leave **Demo · Staging** selected. Run **Add a notebook to the basket**. This built-in shop intentionally rejects the basket request.
-2. The report opens on the failed count check. Select **Previous step** to inspect the click and its **500 POST** request. Play, pause, stop or drag the slider to review recorded images without executing any actions.
+2. The report opens on the failed count check. Its network panel shows the slow **500 POST** basket request completing while the check waited, with a link to the click step that started it. Play, pause, stop or drag the slider to review recorded images without executing any actions.
 3. Choose **Demo · Fixed** at the top and select **Run on Demo · Fixed**. The same test should now pass. Open **Runs** to compare the two attempts.
 4. **Rerun original** executes a fresh test with the saved definition and environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
 
@@ -41,7 +41,7 @@ Use exact visible text, a field label, a button name, `#id`, or `css=...` for ta
 ## Storage and scope
 
 - React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
-- Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
+- Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run with method, URL, resource type, status or failure and Content-Length size. Each request belongs to the step active when it started and appears as in flight or completed in later steps it overlaps. Setup and teardown requests are grouped separately. Failed and slow (1s or more) requests sort first. Repeated polling (same method and URL three or more times in a step) and static assets are collapsed. Unfinished requests show as pending while the run is live and interrupted afterwards. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
 - This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.

@@ -862,7 +862,16 @@ function Report({
             />
             Step {index + 1} / {r.test.steps.length}
           </div>
-          <RequestPanel step={index} frames={r.frames} requests={requests} />
+          <RequestPanel
+            step={index}
+            frames={r.frames}
+            requests={requests}
+            live={live}
+            setup={stepRequests(r, 'setup')}
+            teardown={stepRequests(r, 'teardown')}
+            labels={r.test.steps.map((s) => s.action + ' ' + s.target)}
+            onJump={jump}
+          />
         </div>
       </div>
     </>

@@ -75,7 +75,11 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   )
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
-  app.post('/basket/demo/', async (_, res) => res.code(500).send({ ok: false }))
+  // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
+  app.post('/basket/demo/', async (_, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    return res.code(500).send({ ok: false })
+  })
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
     tests: all<Test>('test'),
