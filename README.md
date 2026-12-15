@@ -29,7 +29,7 @@ Local runs, recording, Pick element, Show in browser and Repair use the first co
 2. An installed Google Chrome or Chromium in its usual location: `/Applications` and `~/Applications` on macOS, `/usr/bin` and `/snap/bin` on Linux, Program Files and Local AppData on Windows.
 3. Playwright's managed Chromium, downloaded by `npm run browser`.
 
-An installed browser counts as compatible when it launches and its major version is at most three behind the Chromium this Playwright release ships; otherwise the next one is tried. When nothing is found, the app shows **No compatible Chrome or Chromium found** with **Download Chromium**, which runs `playwright install chromium` (about 150 MB) in the background. The sidebar names the local browser and version, and each local report shows the browser that ran it, for example `Google Chrome 159.0.8154.59`. Cloud workers use the managed Chromium unless `MELLOW_BROWSER` names another, never a host's own Chrome, and record it with each attempt as `mellow/<version> chromium/<version>`. A cloud report or comparison whose attempt ran another browser version than the local one says **Browser versions differ**, in red when the major versions differ.
+An installed browser counts as compatible when it launches and its major version is at most three behind the Chromium this Playwright release ships; otherwise the next one is tried. When nothing is found, the app shows **No compatible Chrome or Chromium found** with **Download Chromium**, which runs `playwright install chromium` (about 150 MB) in the background. The sidebar names the local browser and version, and each local report shows the browser that ran it, for example `Google Chrome 159.0.8154.59`. Cloud workers use the managed Chromium unless `MELLOW_BROWSER` names another, never a host's own Chrome, and record it with each attempt as `mellow/<version> chromium/<version>`. A cloud report or comparison whose attempt ran another browser version than the local one says **Browser versions differ**, in red when the major versions differ. Browsers that execute runs, local or cloud, start with `--run-all-compositor-stages-before-draw`, so each step screenshot waits for one complete frame instead of the next display refresh (about 17 ms instead of 30 ms).
 
 ## Try the failure inspector
 
@@ -148,7 +148,7 @@ Each step reads as a plain-language sentence above its fields, for example Click
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves its run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values other than variable references are stored as plain text. Evidence is redacted before it is saved (see [Redaction](#redaction)), but only secrets Mellow knows about: text the application shows that is sensitive for other reasons stays in errors, check values and screenshots. There is no secret vault.
 - This local web service binds to IPv4 loopback. It has no user authentication or tenant isolation of its own (the cloud API authenticates users, see [Users, roles and access](#users-roles-and-access)). Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. The cloud API (see [Cloud](#cloud)) syncs published versions and runs them on queued browser workers. No hosted service or infrastructure is provisioned.
-- See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
+- See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Every performance budget is benchmarked (see [Benchmarks](#benchmarks)).
 
 ## Cloud
 
@@ -368,11 +368,13 @@ npm run smoke
 
 The first command type-checks, builds and exercises the UI and runner with Chromium in a temporary workspace. The smoke test opens Electron, verifies the library and executes the fixed demo through its utility process. It requires a graphical session.
 
-## Benchmark capture cost
+## Benchmarks
 
 ```sh
-npm run bench               # 30 paired trials, about 6 minutes
-npm run bench -- --trials 3 # quick check
+npm run bench                     # capture cost: 30 paired trials, about 6 minutes
+npm run bench -- --trials 3       # quick check
+npm run bench:report              # report and app start: about 3 minutes
+npm run bench:report -- --trials 3 --app-trials 2
 ```
 
-The benchmark runs the 30-step reference journey at `/reference/staging/` (about 200 requests, fails at step 29) and its passing variant at `/reference/fixed/`, with capture on and off in alternating order. It prints median overhead, evidence size, upload volume, Chromium memory and temporary disk against the budgets in [the roadmap](PLAN.md#proposed-acceptance-budgets), and writes `bench/results/latest.json`. See [bench/RESULTS.md](bench/RESULTS.md) for a recorded run.
+Both use the 30-step reference journey at `/reference/staging/` (about 200 requests, fails at step 29) and Playwright's Chromium, never an installed Chrome, so results stay comparable. `npm run bench` runs the journey and its passing variant at `/reference/fixed/` with capture on and off in alternating order. It prints median overhead, the evidence a cloud worker uploads, Chromium memory and temporary disk, and writes `bench/results/latest.json`. `npm run bench:report` builds the app, runs the journey once locally and once on a cloud worker, then opens each failed report in a fresh browser context under a throttled network (Chromium network emulation: 20 Mbps, 50 ms per request, plus 50 ms per request from the desktop service to the cloud). It times the failed step on screen and five moves to prefetched neighbouring steps. Then it launches the Electron app on a fresh workspace (set with `MELLOW_WORKSPACE`) until a test is open in the editor, or the service in Chromium when the Electron binary is not installed. It writes `bench/results/report.json`. Both print p95 or median values against the budgets in [the roadmap](PLAN.md#proposed-acceptance-budgets). See [bench/RESULTS.md](bench/RESULTS.md) for recorded runs, the method and the reference laptop. `tests/bench.test.ts` runs a reduced version of each, checking structure only.
