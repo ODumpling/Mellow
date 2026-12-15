@@ -8,6 +8,7 @@ import type { RequestInfo } from './model'
 import type { ReportIndex } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import { StateBadge } from './CloudRuns'
+import { BrowserMismatch } from './LocalBrowser'
 import { date } from './ui'
 
 // Report of one cloud attempt, from its evidence manifest (cloud/evidence.ts, proxied by the
@@ -161,6 +162,7 @@ export function CloudReport({
           {attempt.result ? ' · ' + ms(attempt.result.duration) : ''}
           {attempt.runnerVersion ? ' · ' + attempt.runnerVersion : ''}
         </label>
+        <BrowserMismatch api={api} runner={attempt.runnerVersion} />
       </div>
       {close}
     </div>

@@ -79,6 +79,7 @@ import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
 import { DraftBar, Versions, useAutosave } from './Publish'
 import { CloudPage } from './CloudPanel'
+import { BrowserNotice, LocalBrowser, browserName } from './LocalBrowser'
 import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
@@ -615,7 +616,10 @@ function App() {
         <div className="local">
           <Monitor />
           <div>
-            Local workspace<label>{running ? 'Run in progress' : 'Chromium runner'}</label>
+            Local workspace
+            <label>
+              {running ? 'Run in progress' : <LocalBrowser api={api} fallback="Chromium runner" />}
+            </label>
           </div>
         </div>
       </aside>
@@ -642,6 +646,7 @@ function App() {
           </div>
         </header>
         <main>
+          <BrowserNotice api={api} />
           {error && (
             <div className="error">
               {error}
@@ -1602,6 +1607,7 @@ function Report({
       <p>
         {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
         {r.duration ? ' · ' + ms(r.duration) : ''}
+        {r.browser ? ' · ' + browserName(r.browser) : ''}
         {r.parent ? ' · Rerun' : ''}
         {r.debug ? ' · Debug session' : ''}
       </p>

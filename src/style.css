@@ -1329,3 +1329,10 @@ svg.inline {
   justify-content: space-between;
   align-items: center;
 }
+.mismatch {
+  color: #8a5200;
+  font-weight: 560;
+}
+.mismatch.major {
+  color: #c93841;
+}

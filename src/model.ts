@@ -80,6 +80,8 @@ export type Run = {
   error?: string
   truncated?: boolean
   debug?: Debug
+  /** The browser that executed it (server/browser.ts), e.g. Google Chrome 159.0.8154.59. */
+  browser?: { name: string; version: string }
 }
 export type Summary = Omit<Run, 'frames' | 'requests' | 'test'> & { test: Omit<Test, 'steps'> }
 export const active = (r: Summary) => ['Queued', 'Running', 'Paused'].includes(r.status)
