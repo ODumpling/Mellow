@@ -487,6 +487,41 @@ fieldset {
 .network div {
   flex: 1;
 }
+.network > span {
+  white-space: nowrap;
+}
+.network .meta {
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+  color: #77758a;
+}
+.network .link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #6140d1;
+  font-weight: 560;
+  text-decoration: underline;
+  white-space: normal;
+}
+.tag {
+  color: #4b4862;
+  font-weight: 600;
+}
+.note {
+  margin: 0;
+  padding: 9px 17px;
+  font-size: 12px;
+  border-bottom: 1px solid #efeff5;
+}
+.requests summary {
+  padding: 11px 17px;
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+  border-bottom: 1px solid #efeff5;
+}
 .error {
   padding: 12px 16px;
   border-radius: 10px;

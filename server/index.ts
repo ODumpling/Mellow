@@ -15,8 +15,10 @@ import {
   type Run,
   type Step,
 } from '../src/model.ts'
+import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
 import { execute, record, type Control } from './engine.ts'
 import { examples, demo } from './demo.ts'
+import { reference } from './reference.ts'
 
 export async function start(port = 4173, root = resolve('.mellow')) {
   const app = Fastify()
@@ -75,7 +77,11 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   )
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
-  app.post('/basket/demo/', async (_, res) => res.code(500).send({ ok: false }))
+  // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
+  app.post('/basket/demo/', async (_, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    return res.code(500).send({ ok: false })
+  })
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
     tests: all<Test>('test'),
@@ -161,6 +167,12 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
   )
+  app.get<{ Params: { id: string } }>('/api/runs/:id/index', async (req) =>
+    reportIndex(get<Run>('run', req.params.id)),
+  )
+  app.get<{ Params: { id: string; scope: string } }>('/api/runs/:id/steps/:scope', async (req) =>
+    stepEvidence(get<Run>('run', req.params.id), parseScope(req.params.scope)),
+  )
   app.post<{ Params: { id: string; action: string } }>('/api/runs/:id/:action', async (req) => {
     const { id: key, action } = req.params,
       ctrl = jobs.get(key)
@@ -196,7 +208,15 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     return steps
   })
   await app.register(files, { root: resolve('dist') })
-  await app.register(files, { root: images, prefix: '/images/', decorateReply: false })
+  // Images are content-addressed, so a prefetched image is reused when its step is shown.
+  await app.register(files, {
+    root: images,
+    prefix: '/images/',
+    decorateReply: false,
+    maxAge: '365d',
+    immutable: true,
+  })
+  await app.register(reference)
   app.addHook('onClose', async () => {
     for (const c of jobs.values()) {
       c.cancel = true

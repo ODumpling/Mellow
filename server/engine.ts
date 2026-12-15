@@ -43,10 +43,20 @@ async function perform(p: Page, s: Step, base: string) {
     }
   }
 }
-export type Control = { browser?: Browser; paused?: boolean; cancel?: boolean; once?: boolean }
+// capture: false skips screenshots and request recording (capture-cost benchmark baseline).
+export type Control = {
+  browser?: Browser
+  paused?: boolean
+  cancel?: boolean
+  once?: boolean
+  capture?: boolean
+}
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
-  let i = 0,
-    bytes = 0
+  // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
+  let i = -1,
+    bytes = 0,
+    closing = false
+  const pending = new Map<Request, RequestInfo>()
   const seen = new Set<string>()
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
@@ -57,36 +67,50 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     if (ctrl.cancel) return
     const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
     p.setDefaultTimeout(3500)
-    const pending = new Map<Request, RequestInfo>()
     p.on('request', (req) => {
       if (r.requests.length >= 2000) {
         r.truncated = true
         return
       }
       const u = new URL(req.url())
-      const row = {
+      const row: RequestInfo = {
+        id: r.requests.length,
         url: (u.origin + u.pathname).slice(0, 500),
         start: now(),
         method: req.method(),
         origin: i,
+        type: req.resourceType(),
       }
       pending.set(req, row)
       r.requests.push(row)
     })
     p.on('response', (res) => {
       const item = pending.get(res.request())
-      if (item) item.status = res.status()
+      if (!item) return
+      // Headers received. Chromium may never report the body finished if the page leaves it unread.
+      item.end = now()
+      item.status = res.status()
+      const len = Number(res.headers()['content-length'])
+      if (len >= 0) item.bytes = len
     })
-    function finish(req: Request) {
+    function finish(req: Request, failure?: string) {
       const item = pending.get(req)
-      if (item) {
+      if (!item) return
+      pending.delete(req)
+      // Aborts caused by closing the browser are capture ending, not application failures.
+      if (failure && (closing || ctrl.cancel)) {
+        if (item.end === undefined) item.interrupted = true
+      } else {
         item.end = now()
         item.status ??= 0
-        pending.delete(req)
+        if (failure) item.failure = failure.slice(0, 200)
       }
     }
-    p.on('requestfinished', finish)
-    p.on('requestfailed', finish)
+    p.on('requestfinished', (req) => finish(req))
+    p.on('requestfailed', (req) => finish(req, req.failure()?.errorText || 'Failed'))
+    if (ctrl.capture === false)
+      for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
+        p.removeAllListeners(e)
     for (const s of r.test.steps) {
       if (ctrl.paused) {
         r.status = 'Paused'
@@ -106,25 +130,26 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       frame.end = now()
       if (ctrl.cancel) break
-      try {
-        const img = await p.screenshot({
-          type: 'jpeg',
-          quality: 62,
-          timeout: 2000,
-          mask: [p.locator('input, textarea, [contenteditable=true]')],
-          maskColor: '#c9cdd9',
-        })
-        const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
-        if (seen.has(hash)) frame.image = hash
-        else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
-          writeFileSync(join(dir, hash), img)
-          seen.add(hash)
-          bytes += img.length
-          frame.image = hash
-        } else r.truncated = true
-      } catch {
-        r.truncated = true
-      }
+      if (ctrl.capture !== false)
+        try {
+          const img = await p.screenshot({
+            type: 'jpeg',
+            quality: 62,
+            timeout: 2000,
+            mask: [p.locator('input, textarea, [contenteditable=true]')],
+            maskColor: '#c9cdd9',
+          })
+          const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+          if (seen.has(hash)) frame.image = hash
+          else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
+            writeFileSync(join(dir, hash), img)
+            seen.add(hash)
+            bytes += img.length
+            frame.image = hash
+          } else r.truncated = true
+        } catch {
+          r.truncated = true
+        }
       if (frame.error) {
         r.status = 'Failed'
         return
@@ -139,7 +164,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     r.error = (e as Error).message.split('\n')[0]
     r.status = 'Failed'
   } finally {
+    i = r.frames.length
+    closing = true
     await ctrl.browser?.close().catch(() => {})
+    for (const item of pending.values()) if (item.end === undefined) item.interrupted = true
     if (ctrl.cancel) {
       r.status = 'Cancelled'
       delete r.error

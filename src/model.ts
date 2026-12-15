@@ -36,6 +36,16 @@ export type RequestInfo = {
   end?: number
   status?: number
   origin: number
+  /** Capture order within the run. */
+  id?: number
+  /** Playwright resource type, e.g. document, fetch, image. */
+  type?: string
+  /** Browser failure text, e.g. net::ERR_CONNECTION_REFUSED. */
+  failure?: string
+  /** Response size from Content-Length when sent. */
+  bytes?: number
+  /** Still unfinished when capture ended. */
+  interrupted?: boolean
 }
 export type Frame = { start: number; end: number; image?: string; error?: string }
 export type Run = {
