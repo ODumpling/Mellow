@@ -144,6 +144,14 @@ export type RunScope =
   | { kind: 'test' }
   | { kind: 'suite'; suiteId: string; name: string }
   | { kind: 'failures'; runId: string }
+  | {
+      kind: 'rerun'
+      runId: string
+      /** Original: the versions the earlier run executed. Latest: each test's latest version. */
+      version: 'original' | 'latest'
+      /** Original: the earlier run's environment revision (or target). Other: chosen explicitly. */
+      environment: 'original' | 'other'
+    }
 
 /** Start (or preview) a run: exactly one of `testId`, `suiteId` and `failures`. */
 export type RunRequest = {
@@ -153,6 +161,9 @@ export type RunRequest = {
   /** Re-run the failed, infrastructure-error and interrupted items of a run (or the listed ones)
    * at their versions. Without an environment or target, the earlier run's destination is used. */
   failures?: { runId: string; itemIds?: string[] }
+  /** Run tests of a finished run again (default: all), pinned to their original inputs: the same
+   * versions and, without an environment or target, the same environment revision. */
+  rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest' }
   environment?: { id: string; revision?: number }
   target?: { baseUrl: string; variables?: Record<string, string>; allowedHosts?: string[] }
 }
@@ -191,6 +202,11 @@ export type CloudRunItem = {
   version: number
   /** The item of an earlier run this one re-runs. */
   sourceItemId: string | null
+  /** The attempt it re-runs (the source item's latest when queued) and that attempt's runner. */
+  sourceAttemptId: string | null
+  requestedRunner: string | null
+  /** Rerun items: inputs that differ from the source attempt. Names only, never values. */
+  changes?: InputChange[]
   /** State of the latest attempt. */
   status: RunState
   /** Queued jobs ahead of this item's queued attempt in its environment. */
@@ -229,7 +245,18 @@ export type CloudRun = Omit<CloudRunSummary, 'baseUrl' | 'tests'> & {
 /** What starting a run would do. Nothing is queued. */
 export type RunPreview = {
   scope: RunScope
-  items: { testId: string; name: string; version: number; latest: number; pinned: boolean }[]
+  items: {
+    testId: string
+    name: string
+    version: number
+    latest: number
+    pinned: boolean
+    /** Reruns: inputs that would differ from the original attempt. Secret values are compared
+     * when the rerun executes, so secret changes are not known yet. */
+    changes?: InputChange[]
+    /** Reruns: the runner the original attempt ran with. */
+    requestedRunner?: string | null
+  }[]
   /** The browser workers run, as last reported by a worker of this project. */
   browser: { name: 'chromium'; version: string | null; runner: string | null }
   /** The resolved environment revision, or null for an ad-hoc target. */
@@ -244,6 +271,82 @@ export type RunPreview = {
     /** Estimated queue position of the first item (1 = next). */
     position: number
   }
+}
+
+/**
+ * An input of a rerun that differs from the attempt it re-runs, or between two compared attempts.
+ * Variables, secret references and secrets are named only; their values never appear.
+ */
+export type InputChange =
+  | {
+      input: 'version' | 'runner' | 'environment' | 'revision' | 'baseUrl' | 'allowedHosts'
+      from: string
+      to: string
+    }
+  | {
+      input: 'variable' | 'secretRef' | 'secret'
+      name: string
+      change: 'added' | 'removed' | 'changed'
+    }
+
+/** What one attempt ran with. Variable and secret names only. */
+export type AttemptInputs = {
+  attemptId: string
+  runId: string
+  itemId: string
+  testId: string
+  name: string
+  number: number
+  state: RunState
+  version: number
+  /** The runner that executed it, and for a rerun the runner of the attempt it re-runs. */
+  runner: string | null
+  requestedRunner: string | null
+  sourceAttemptId: string | null
+  environment: { id: string; name: string | null; revision: number } | null
+  baseUrl: string
+  allowedHosts: string[]
+  variables: string[]
+  secrets: string[]
+  error: string | null
+  duration: number | null
+  created: number
+  finished: number | null
+}
+
+/** One step's outcome in an attempt. */
+export type StepOutcome = {
+  status: string
+  duration: number
+  error?: string
+  expected?: string
+  actual?: string
+}
+
+/** Two attempts side by side (`GET /v1/compare?a=&b=`): inputs, what changed from a to b, and
+ * per-step outcomes aligned by step ID. A step only one version has is null on the other side. */
+export type AttemptComparison = {
+  a: AttemptInputs
+  b: AttemptInputs
+  changes: InputChange[]
+  steps: {
+    id: string
+    action: string
+    target: string
+    a: StepOutcome | null
+    b: StepOutcome | null
+  }[]
+}
+
+/** An attempt to choose for comparison (`GET /v1/compare/attempts?testId=`). */
+export type AttemptChoice = {
+  attemptId: string
+  runId: string
+  number: number
+  state: RunState
+  version: number
+  environment: string | null
+  created: number
 }
 
 /** Server-sent events of `GET /v1/runs/:id/events`. Each `run` event is a full snapshot. */

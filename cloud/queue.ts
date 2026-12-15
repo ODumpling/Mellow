@@ -46,6 +46,9 @@ export type EnqueueItem = {
   version: number
   /** The item of an earlier run this one re-runs. */
   sourceItem?: string | null
+  /** The attempt of that item it re-runs, and the runner version that attempt ran with. */
+  sourceAttempt?: string | null
+  runner?: string | null
 }
 
 export type EnqueueInput = {
@@ -195,9 +198,18 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
         }
         for (const [position, it] of items.entries()) {
           const [item] = await q.query<{ id: string }>(
-            `INSERT INTO run_items (run_id, project_id, position, test_id, version, source_item_id)
- VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
-            [run.id, input.project, position, it.test, it.version, it.sourceItem ?? null],
+            `INSERT INTO run_items (run_id, project_id, position, test_id, version, source_item_id,
+ source_attempt_id, requested_runner) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
+            [
+              run.id,
+              input.project,
+              position,
+              it.test,
+              it.version,
+              it.sourceItem ?? null,
+              it.sourceAttempt ?? null,
+              it.runner ?? null,
+            ],
           )
           await addAttempt(
             q,
@@ -310,6 +322,15 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       await db.query(
         `UPDATE attempts SET progress = $2::text::jsonb WHERE id = $1 AND state = 'running'`,
         [attemptId, JSON.stringify(progress)],
+      )
+    },
+
+    /** Record the HMAC fingerprints of the secrets a running attempt resolved (never values), so a
+     * rerun can tell which secrets changed. */
+    async fingerprints(attemptId: string, fingerprints: Record<string, string>) {
+      await db.query(
+        `UPDATE attempts SET secret_fingerprints = $2::text::jsonb WHERE id = $1 AND state = 'running'`,
+        [attemptId, JSON.stringify(fingerprints)],
       )
     },
 

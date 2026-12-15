@@ -313,6 +313,14 @@ export function cloudSync(
     handler: async (req) =>
       (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
   })
+  /** Two attempts side by side, and attempts of a test to choose from. Read only. */
+  app.get('/api/cloud/compare*', async (req, reply) => {
+    try {
+      return await (await client()).call(req.url.slice('/api/cloud'.length))
+    } catch (e) {
+      return relay(reply, e)
+    }
+  })
   /** Live run progress: the cloud's server-sent events, streamed through as they arrive. */
   app.get<{ Params: { id: string } }>('/api/cloud/runs/:id/events', async (req, reply) => {
     const abort = new AbortController()
