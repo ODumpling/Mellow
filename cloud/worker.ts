@@ -329,10 +329,15 @@ export function startWorker(options: WorkerOptions) {
 
   async function loop() {
     let swept = 0
+    // A failed sweep is logged and retried next period; it never stops the worker claiming jobs.
     const sweepNow = async () => {
-      mkdirSync(root, { recursive: true })
-      await sweep(queue, root)
       swept = Date.now()
+      try {
+        mkdirSync(root, { recursive: true })
+        await sweep(queue, root)
+      } catch (e) {
+        console.error('Worker ' + name + ' could not sweep ' + root, e)
+      }
     }
     while (!stopping) {
       try {

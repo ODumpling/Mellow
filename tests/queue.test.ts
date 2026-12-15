@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -415,6 +416,22 @@ test('worker recovery removes leftover temp dirs and runs the retried attempt', 
     ['interrupted', 'passed'],
   )
   await until(() => !existsSync(held) && readdirSync(root).length === 0)
+})
+
+test('a failing temp-dir sweep does not stop the worker claiming jobs', async (t) => {
+  const { root, upload, start, settle, worker } = await setup(t)
+  await upload('hello')
+  // An unreadable directory under the temp root makes every sweep throw.
+  const locked = join(root, 'locked')
+  mkdirSync(locked, { recursive: true })
+  chmodSync(locked, 0o000)
+  t.mock.method(console, 'error', () => {})
+  worker()
+  try {
+    assert.equal((await settle(await start('hello'))).status, 'passed')
+  } finally {
+    chmodSync(locked, 0o700) // before setup's cleanup removes the temp root
+  }
 })
 
 test('runs against an environment pin its revision and resolve secrets on the worker', async (t) => {
