@@ -673,3 +673,89 @@ fieldset {
     margin-top: 10px;
   }
 }
+/* Local debugger */
+.step .gutter {
+  color: #795ed9;
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 30px;
+  padding: 4px 9px;
+  background: #f3efff;
+  border-radius: 7px;
+}
+.step .gutter.on {
+  color: white;
+  background: #c93841;
+}
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #c93841;
+}
+.line em {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+}
+.milestones {
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.milestone {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #f2f2f6;
+  color: #6e6b80;
+}
+.milestone svg {
+  width: 15px;
+}
+.milestone .link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+}
+.milestone span {
+  font-weight: 500;
+}
+.mode {
+  margin: 0;
+  padding: 8px 17px;
+  font-size: 12px;
+  color: #77758a;
+  border-bottom: 1px solid #efeff5;
+}
+.mode.live {
+  border: 0;
+  padding: 0 6px;
+  color: #6550bb;
+  font-weight: 600;
+}
+.risks {
+  margin: 0 0 16px;
+  padding-left: 18px;
+}
+.risks li {
+  margin-bottom: 8px;
+}
+.risks label {
+  display: block;
+  font-size: 12px;
+  color: #77758a;
+}

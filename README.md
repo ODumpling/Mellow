@@ -46,6 +46,14 @@ Values of Fill, Select, Press and Check text steps can refer to environment vari
 
 **Run all** queues the tests shown in the library. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
 
+## Debug locally
+
+- **Breakpoints.** In the editor, select a step's number to pause before that step. **Save & debug** then runs the test and holds before each marked step. Breakpoints belong to this browser's debug session: they are kept per test in local storage, never saved in the test definition, and ignored by **Run**, **Run all** and reruns.
+- **While paused.** **Step** executes exactly the next step and pauses again. **Resume** continues to the next breakpoint or the end. **Stop run** cancels without executing the held step. The report header labels this **Live execution** and names the step it is paused before. The image player underneath is always **Historical review**: it shows recorded images and never sends actions.
+- **Run to here.** The arrow button on an editor step, or **Run to step N** on a finished report, starts a new run in a fresh browser session. It executes from step 1 through the chosen step, then pauses there so you can step, resume or stop. From a report it reuses that report's test snapshot and environment. Choosing the last step simply runs to the end.
+- **Data-change warning.** Before Run to here executes, Mellow lists the steps that may change application data and asks you to confirm. A step may change data when it is a **Click**, **Fill**, **Select** or **Press**, or when it sent a request other than GET, HEAD or OPTIONS in one of the test's last 10 runs (same environment first, matched by step ID). **Open** and check steps are treated as read-only unless an earlier run shows otherwise. The service refuses an unconfirmed Run to here with such steps. The heuristic cannot see server-side effects of GET requests or steps that never ran before. Mellow never repeats an action on its own: re-execution only starts when you choose it.
+- **Run summary.** Every report shows the **Last success**, the last step that completed before the first failure, and the **First failure**. Each links to its step, and both are marked in the step list. A step interrupted by **Stop run** does not count as a success.
+
 ## Organise the library
 
 Search the library by name and filter by folder, tag and last result. Filters combine and are saved in the workspace, so they return after a restart. **Last result** is the latest passed or failed run of the current test revision on the selected environment. Queued, running and cancelled runs do not count, and editing a test resets it to **Never run**.

@@ -33,6 +33,8 @@ import {
   ExternalLink,
   Braces,
   ChevronsUpDown,
+  ArrowRightToLine,
+  Bug,
 } from 'lucide-react'
 import { active, type Run, type Env, type Summary } from './model'
 import {
@@ -52,6 +54,8 @@ import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
 import { Status, date } from './ui'
+import { INTERACTIONS, succeeded, type Risk } from './debugger'
+import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
 import './style.css'
 type State = {
   tests: Test[]
@@ -126,6 +130,16 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
+// Local debugger breakpoints per test: run state for this viewer, never saved in the definition.
+const BREAKPOINTS = 'mellow.breakpoints'
+function storedBreakpoints(): Record<string, string[]> {
+  try {
+    return JSON.parse(localStorage.getItem(BREAKPOINTS) || '{}')
+  } catch {
+    return {}
+  }
+}
+type RunOptions = { breakpoints?: string[]; through?: string; confirmed?: boolean }
 const blank = (action: Step['action'] = 'Click'): StepDraft => ({
   action,
   target: action === 'Open' ? '.' : '',
@@ -150,6 +164,19 @@ function App() {
     [busy, wait] = useState(false)
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState('')
+  const [breaks, setBreaks] = useState(storedBreakpoints),
+    [ask, confirmRun] = useState<Confirmation>()
+  const breakpoints = (test: string) => breaks[test] ?? []
+  function mark(test: string, steps?: string[]) {
+    setBreaks((prev) => {
+      const next = { ...prev, [test]: steps ?? [] }
+      if (!steps?.length) delete next[test]
+      try {
+        localStorage.setItem(BREAKPOINTS, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
   const editEnv = (e?: Env) => {
     configure(e)
     setVars(
@@ -161,7 +188,11 @@ function App() {
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
-  const refresh = async () => set(await api('state'))
+  const refresh = async () => {
+    const next = await api<State>('state')
+    set(next)
+    return next
+  }
   const guard = async (fn: () => Promise<void>) => {
     warn('')
     try {
@@ -221,21 +252,60 @@ function App() {
     )
     warn('')
   }
-  async function save() {
+  async function save(close = true) {
     if (!draft) return
     parseDefinition(draft)
     const t = await api<Test>('tests', draft)
+    // Breakpoints of a new test move to its saved ID. Removed steps lose theirs.
+    const ids = new Set(t.steps.map((s) => s.id))
+    if (breakpoints(draft.id).length) {
+      if (!draft.id) mark('')
+      mark(
+        t.id,
+        breakpoints(draft.id).filter((b) => ids.has(b)),
+      )
+    }
     edit(undefined)
-    await refresh()
+    const next = await refresh()
+    if (!close) edit(next.tests.find((x) => x.id === t.id) ?? t)
     return t
   }
-  async function launch(test?: string, parent?: string, original = false) {
+  async function launch(test?: string, parent?: string, original = false, options?: RunOptions) {
     if (!original && !selected) throw Error('Create an environment first')
-    const result = await api<Run>('runs', { test, parent, env: original ? undefined : selected.id })
+    const result = await api<Run>('runs', {
+      test,
+      parent,
+      env: original ? undefined : selected.id,
+      ...options,
+    })
+    edit(undefined)
     view(reportIndex(result))
     go('Runs')
     filter('')
     await refresh()
+  }
+  /** Run to here: a fresh session through `steps[through]`, after a warning when it may change data. */
+  async function runToHere(steps: Step[], through: number, test?: string, parent?: string) {
+    const original = !!parent
+    if (!original && !selected) throw Error('Create an environment first')
+    const target = { test, parent, env: original ? undefined : selected.id }
+    const { risks } = await api<{ risks: Risk[] }>('risks', {
+      ...target,
+      through: steps[through].id,
+    })
+    const start = (confirmed: boolean) =>
+      launch(test, parent, original, { through: steps[through].id, confirmed })
+    if (!risks.length) return start(false)
+    confirmRun({
+      steps,
+      through,
+      risks,
+      run: () =>
+        guard(async () => {
+          confirmRun(undefined)
+          await start(true)
+        }),
+    })
   }
   const remove = (type: string, item: Env) =>
     guard(async () => {
@@ -357,12 +427,14 @@ function App() {
                   disabled={lock}
                   onClick={() =>
                     guard(async () => {
+                      const marks = breakpoints(draft.id)
                       const t = await save()
-                      if (t) await launch(t.id)
+                      if (t) await launch(t.id, undefined, false, { breakpoints: marks })
                     })
                   }
                 >
-                  <Play /> Save & run
+                  {breakpoints(draft.id).length ? <Bug /> : <Play />}
+                  {breakpoints(draft.id).length ? 'Save & debug' : 'Save & run'}
                 </button>
               </div>
               <input
@@ -431,6 +503,16 @@ function App() {
                     ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
                     : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector. Use {{name}} in a value for an environment variable.'}
               </p>
+              <p>
+                Select a step number to pause before that step when you run from the editor. Run to
+                here starts a fresh browser and executes through a step, then pauses.
+                {breakpoints(draft.id).length > 0 &&
+                  ' Pauses before step ' +
+                    draft.steps
+                      .flatMap((s, i) => (breakpoints(draft.id).includes(s.id) ? [i + 1] : []))
+                      .join(', ') +
+                    '.'}
+              </p>
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
                   const change = (steps: Step[]) => edit({ ...draft, steps })
@@ -444,7 +526,22 @@ function App() {
                   }
                   return (
                     <div className="step row" key={s.id}>
-                      <b>{i + 1}</b>
+                      <button
+                        className={'gutter' + (breakpoints(draft.id).includes(s.id) ? ' on' : '')}
+                        title={'Pause before step ' + (i + 1)}
+                        aria-pressed={breakpoints(draft.id).includes(s.id)}
+                        onClick={() => {
+                          const marks = breakpoints(draft.id)
+                          mark(
+                            draft.id,
+                            marks.includes(s.id)
+                              ? marks.filter((b) => b !== s.id)
+                              : [...marks, s.id],
+                          )
+                        }}
+                      >
+                        {i + 1}
+                      </button>
                       <select
                         aria-label="Action"
                         value={s.action}
@@ -511,6 +608,17 @@ function App() {
                           </button>
                         </>
                       )}
+                      <button
+                        title="Run to here"
+                        onClick={() =>
+                          guard(async () => {
+                            const t = await save(false)
+                            if (t) await runToHere(t.steps, i, t.id)
+                          })
+                        }
+                      >
+                        <ArrowRightToLine />
+                      </button>
                       <button title="Move up" disabled={!i} onClick={() => move(-1)}>
                         <ArrowUp />
                       </button>
@@ -575,6 +683,7 @@ function App() {
                 })
               }
               rerun={(original) => guard(() => launch(undefined, run.id, original))}
+              runToHere={(n) => guard(() => runToHere(run.test.steps, n, undefined, run.id))}
               control={(action) =>
                 guard(async () => {
                   await api('runs/' + run.id + '/' + action, {})
@@ -648,7 +757,7 @@ function App() {
                   runs={state.runs}
                   env={selected?.id}
                   guard={guard}
-                  refresh={refresh}
+                  refresh={async () => void (await refresh())}
                   open={openTest}
                   run={(id) => launch(id)}
                   report={async (id) => {
@@ -746,6 +855,7 @@ function App() {
           )}
         </main>
       </div>
+      {ask && <RunToHereDialog ask={ask} cancel={() => confirmRun(undefined)} />}
       {environment && (
         <div className="overlay">
           <form
@@ -818,6 +928,7 @@ function Report({
   env,
   back,
   rerun,
+  runToHere,
   control,
   discard,
 }: {
@@ -825,6 +936,7 @@ function Report({
   env: Env
   back: () => void
   rerun: (original: boolean) => void
+  runToHere: (step: number) => void
   control: (action: string) => void
   discard: () => void
 }) {
@@ -837,6 +949,9 @@ function Report({
   const index = cursor ?? Math.max(0, focus(r))
   const frame = r.frames[index]
   const live = active(r)
+  // While paused, the next step to execute. Steps run in order, so it follows the last frame.
+  const next = r.status === 'Paused' ? r.frames.length : undefined
+  const marks = new Set(r.debug?.breakpoints)
   const jump = (n: number) => {
     play(false)
     seek(n)
@@ -883,6 +998,16 @@ function Report({
         <div className="grow" />
         {live ? (
           <>
+            <span className="mode live">
+              Live execution
+              {next !== undefined && r.test.steps[next]
+                ? ' · paused before step ' +
+                  (next + 1) +
+                  (INTERACTIONS.includes(r.test.steps[next].action)
+                    ? ', which may change data'
+                    : '')
+                : ''}
+            </span>
             {r.status === 'Paused' && (
               <button onClick={() => control('step')}>
                 <SkipForward />
@@ -905,6 +1030,15 @@ function Report({
             <button title="Delete report" onClick={discard}>
               <Trash2 />
             </button>
+            {frame && (
+              <button
+                title="Start a fresh browser session and execute through the selected step"
+                onClick={() => runToHere(index)}
+              >
+                <ArrowRightToLine />
+                Run to step {index + 1}
+              </button>
+            )}
             {env?.url !== r.env.url && (
               <button onClick={() => rerun(false)}>
                 <Play />
@@ -926,7 +1060,9 @@ function Report({
         {r.env.name} · {r.env.url} · v{r.test.version} · {date(r.created)}{' '}
         {r.duration ? ' · ' + ms(r.duration) : ''}
         {r.parent ? ' · Rerun' : ''}
+        {r.debug ? ' · Debug session' : ''}
       </p>
+      <Milestones r={r} jump={jump} />
       {r.error && <div className="error">{r.error}</div>}
       {r.truncated && <p>Some evidence was unavailable or exceeded the capture limit.</p>}
       <div className="report">
@@ -955,12 +1091,16 @@ function Report({
               >
                 <Icon />
                 <div className="grow">
+                  {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
                   {i + 1}. {s.action}
                   <label>{s.target}</label>
+                  {i === r.passed && <em className="Passed">Last success</em>}
+                  {i === r.failed && <em className="Failed">First failure</em>}
+                  {i === next && <em className="Paused">Paused before this step</em>}
                 </div>
                 {f?.error ? (
                   <X color="#be362d" />
-                ) : f?.end && !(r.status === 'Cancelled' && i === last) ? (
+                ) : f && succeeded(f) ? (
                   <Check color="#008464" />
                 ) : null}
               </button>
@@ -978,6 +1118,9 @@ function Report({
               </span>
             )}
           </div>
+          <p className="mode">
+            Historical review · recorded images only, no actions are sent to the application.
+          </p>
           <div className="row player">
             <button title="Previous step" disabled={!index} onClick={() => jump(index - 1)}>
               <SkipBack />

@@ -51,6 +51,22 @@ test('Mellow workspace', async (t) => {
       await new Promise((resolve) => setTimeout(resolve, 150))
     }
   }
+  // Poll a run's index until `done` holds. Fails instead of hanging when it never does.
+  const until = async (run: string, done: (r: any) => boolean, what = 'expected state') => {
+    let r: any
+    for (let i = 0; i < 120; i++) {
+      r = await api('runs/' + run + '/index')
+      if (done(r)) return r
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.fail('Run ' + run + ' never reached ' + what + ': ' + r?.status)
+  }
+  const post = (path: string, body: unknown) =>
+    fetch(origin + '/api/' + path, {
+      method: 'POST',
+      headers: { 'x-mellow': '1', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
   await t.test('author, update and delete', async () => {
     await p.goto(origin)
     await btn('New test').click()
@@ -289,19 +305,155 @@ test('Mellow workspace', async (t) => {
     const b = await api('runs', { test: tests[0].id, env: 'demo' })
     await api('runs/' + b.id + '/stop', {})
     assert.equal((await api('runs/' + b.id)).status, 'Cancelled')
-    await p.waitForFunction(
-      async (id) =>
-        (await (await fetch('/api/runs/' + id, { headers: { 'x-mellow': '1' } })).json()).status ===
-        'Paused',
-      a.id,
-    )
+    // Paused while queued: the run starts, then holds before its first step.
+    const paused = await until(a.id, (r) => r.status === 'Paused', 'Paused')
+    assert.equal(paused.frames.length, 0)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal((await api('runs/' + a.id + '/index')).frames.length, 0, 'paused run held')
     await api('runs/' + a.id + '/stop', {})
-    await p.waitForFunction(
-      async (id) =>
-        (await (await fetch('/api/runs/' + id, { headers: { 'x-mellow': '1' } })).json()).status ===
-        'Cancelled',
-      a.id,
+    const stopped = await until(a.id, (r) => r.status === 'Cancelled', 'Cancelled')
+    assert.equal(stopped.frames.length, 0)
+    // The queued run that was stopped never executed.
+    assert.equal((await api('runs/' + b.id + '/index')).frames.length, 0)
+  })
+  await t.test('breakpoints pause before a step; step, resume and stop while paused', async () => {
+    const { tests } = await api('state')
+    const search = tests.find((x: { name: string }) => x.name === 'Search the stationery shop')
+    const [open, fill, click, check] = search.steps.map((s: Step) => s.id)
+    const run = await api('runs', { test: search.id, env: 'fixed', breakpoints: [click] })
+    assert.deepEqual(run.debug, { breakpoints: [click] })
+    // Holds before the Click step: Open and Fill have run.
+    let r = await until(run.id, (x) => x.status === 'Paused', 'the breakpoint')
+    assert.deepEqual(
+      r.frames.map((f: { step: string }) => f.step),
+      [open, fill],
     )
+    assert.equal(r.passed, 1)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal((await api('runs/' + run.id + '/index')).frames.length, 2, 'held at breakpoint')
+    // Step executes exactly the Click step, then holds again.
+    await api('runs/' + run.id + '/step', {})
+    r = await until(run.id, (x) => x.status === 'Paused' && x.frames.length === 3, 'one step')
+    assert.equal(r.frames[2].step, click)
+    assert.equal(r.passed, 2)
+    await api('runs/' + run.id + '/resume', {})
+    r = await until(run.id, (x) => x.status === 'Passed', 'Passed')
+    assert.equal(r.frames.at(-1).step, check)
+    assert.equal(r.passed, 3)
+    assert.equal(r.failed, undefined)
+    // Stopping while paused cancels without executing the held step.
+    const held = await api('runs', { test: search.id, env: 'fixed', breakpoints: [fill] })
+    await until(held.id, (x) => x.status === 'Paused', 'the breakpoint')
+    await api('runs/' + held.id + '/stop', {})
+    r = await until(held.id, (x) => x.status === 'Cancelled', 'Cancelled')
+    assert.deepEqual(
+      r.frames.map((f: { step: string }) => f.step),
+      [open],
+    )
+    assert.equal(r.passed, 0)
+    // Unknown breakpoints are refused.
+    assert.equal(
+      (await post('runs', { test: search.id, env: 'fixed', breakpoints: ['x'] })).status,
+      400,
+    )
+  })
+  await t.test('run to here warns about data changes and starts a fresh session', async () => {
+    const { tests } = await api('state')
+    const basket = tests.find((x: { name: string }) => x.name === 'Add a notebook to the basket')
+    const [open, click, check] = basket.steps.map((s: Step) => s.id)
+    // Open alone changes nothing: no warning, and it pauses after the chosen step.
+    assert.deepEqual(
+      (await api('risks', { test: basket.id, env: 'demo', through: open })).risks,
+      [],
+    )
+    const first = await api('runs', { test: basket.id, env: 'demo', through: open })
+    let r = await until(first.id, (x) => x.status === 'Paused', 'Paused')
+    assert.deepEqual(
+      r.frames.map((f: { step: string }) => f.step),
+      [open],
+    )
+    await api('runs/' + first.id + '/stop', {})
+    await until(first.id, (x) => x.status === 'Cancelled', 'Cancelled')
+    // The Click step acts on the page, and sent a POST in the earlier failed demo run.
+    const { risks } = await api('risks', { test: basket.id, env: 'demo', through: click })
+    assert.deepEqual(risks, [
+      {
+        step: click,
+        index: 1,
+        reasons: ['Click acts on the page', 'Sent POST /basket/demo/ in an earlier run'],
+      },
+    ])
+    const refused = await post('runs', { test: basket.id, env: 'demo', through: click })
+    assert.equal(refused.status, 400)
+    assert.match((await refused.json()).message, /may change data: step 2/)
+    // Confirmed: a new run executes from the first step in a new browser, through the Click.
+    const run = await api('runs', { test: basket.id, env: 'demo', through: click, confirmed: true })
+    assert.notEqual(run.id, first.id)
+    assert.deepEqual(run.debug, { breakpoints: [], through: click })
+    r = await until(run.id, (x) => x.status === 'Paused', 'Paused')
+    assert.deepEqual(
+      r.frames.map((f: { step: string }) => f.step),
+      [open, click],
+    )
+    const { requests } = await api('runs/' + run.id)
+    assert.ok(requests.some((q: any) => q.origin === 0 && q.type === 'document'))
+    await api('runs/' + run.id + '/stop', {})
+    r = await until(run.id, (x) => x.status === 'Cancelled', 'Cancelled')
+    assert.equal(r.frames.length, 2)
+    // Through the last step, the run simply finishes.
+    const whole = await api('runs', {
+      test: basket.id,
+      env: 'fixed',
+      through: check,
+      confirmed: true,
+    })
+    r = await until(whole.id, (x) => !['Queued', 'Running', 'Paused'].includes(x.status), 'the end')
+    assert.equal(r.status, 'Passed')
+  })
+  await t.test('debug from the editor and report', async () => {
+    await p.goto(origin)
+    await p.getByText('Add a notebook to the basket').click()
+    await p.getByTitle('Pause before step 3').click()
+    assert.equal(await p.getByTitle('Pause before step 3').getAttribute('aria-pressed'), 'true')
+    await p.getByText('Pauses before step 3.').waitFor()
+    await btn('Save & debug').click()
+    // Live: held before the check, with live controls labelled apart from historical review.
+    await p.getByText('Paused before this step').waitFor()
+    await p.getByText('Live execution · paused before step 3').waitFor()
+    await p.getByText(/^Historical review/).waitFor()
+    const summary = p.locator('.milestones')
+    await summary.getByRole('button', { name: 'Step 2 · Click Add to basket' }).waitFor()
+    await summary.getByText('None so far').waitFor()
+    await btn('Step').click()
+    await p.locator('.reportTitle').getByText('Failed', { exact: true }).waitFor({ timeout: 14000 })
+    await summary.getByRole('button', { name: 'Step 3 · Check text #count' }).waitFor()
+    await summary.getByRole('button', { name: 'Step 2 · Click Add to basket' }).click()
+    await p.locator('.line.current').filter({ hasText: 'Last success' }).waitFor()
+    await p.locator('.line').filter({ hasText: 'First failure' }).waitFor()
+    // Run to here from the report warns first; cancelling starts nothing.
+    const before = (await api('state')).runs.length
+    await btn('Run to step 2').click()
+    const dialog = p.getByRole('dialog', { name: 'Run to here' })
+    await dialog.getByText('2. Click Add to basket').waitFor()
+    await dialog.getByText(/Sent POST \/basket\/demo\/ in an earlier run/).waitFor()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal((await api('state')).runs.length, before)
+    await btn('Run to step 2').click()
+    await dialog.getByRole('button', { name: 'Run to here' }).click()
+    await p.getByText('Live execution · paused before step 3').waitFor()
+    await p.getByText(/· Rerun · Debug session/).waitFor()
+    await btn('Stop run').click()
+    await p.locator('.reportTitle').getByText('Cancelled', { exact: true }).waitFor()
+    // Breakpoints are editor state, never saved in the test definition.
+    const stored = (await api('state')).tests.find(
+      (x: { name: string }) => x.name === 'Add a notebook to the basket',
+    )
+    assert.ok(!JSON.stringify(stored).includes('breakpoint'))
+    await p.goto(origin)
+    await p.getByText('Add a notebook to the basket').click()
+    await p.getByTitle('Pause before step 3').click()
+    await btn('Save & run').waitFor()
   })
   // Sign-in fixture: the form only welcomes the user with the right password and plan.
   const login = `<!doctype html><title>Login</title><form><input id=user aria-label=User>

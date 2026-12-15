@@ -39,6 +39,15 @@ export type Frame = {
   end: number
   image?: string
   error?: string
+  /** The run was stopped while this step executed, so it may not have completed. */
+  interrupted?: boolean
+}
+/** Local debugger session for a run. Not part of the test definition. */
+export type Debug = {
+  /** Step IDs to pause before. */
+  breakpoints: string[]
+  /** Run to here: pause after this step. */
+  through?: string
 }
 export type Run = {
   id: string
@@ -52,6 +61,7 @@ export type Run = {
   requests: RequestInfo[]
   error?: string
   truncated?: boolean
+  debug?: Debug
 }
 export type Summary = Omit<Run, 'frames' | 'requests' | 'test'> & { test: Omit<Test, 'steps'> }
 export const active = (r: Summary) => ['Queued', 'Running', 'Paused'].includes(r.status)

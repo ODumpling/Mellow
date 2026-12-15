@@ -22,6 +22,8 @@ import { execute, record, type Control, type Recorder } from './engine.ts'
 import { examples, demo } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
+import { debugOptions, session } from './debugger.ts'
+import { risks } from '../src/debugger.ts'
 
 export async function start(port = 4173, root = resolve('.mellow')) {
   const app = Fastify()
@@ -176,20 +178,42 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       if (/^[a-f0-9]{64}\.jpg$/.test(filename)) unlinkSync(join(images, filename))
     return { ok: true }
   })
-  app.post('/api/runs', async (req) => {
-    const body = z
-      .object({
-        test: z.string().optional(),
-        env: z.string().optional(),
-        parent: z.string().optional(),
-      })
-      .parse(req.body)
+  const runTarget = z.object({
+    test: z.string().optional(),
+    env: z.string().optional(),
+    parent: z.string().optional(),
+  })
+  /** The test and environment a new run uses: the current test, or a report's snapshot. */
+  function target(body: z.infer<typeof runTarget>) {
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const current = runnable(store, parent?.test.id ?? body.test ?? '')
     const test = parent?.test ?? loadTest(current)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
+    return { parent, test, env }
+  }
+  /** Recent runs of a test with step evidence, same environment first. */
+  function previous(test: string, env: string): Run[] {
+    return db
+      .prepare(
+        `SELECT data FROM items WHERE kind='run' AND json_extract(data,'$.test.id')=?
+ AND json_array_length(data,'$.frames')>0
+ ORDER BY json_extract(data,'$.env.id')=? DESC, json_extract(data,'$.created') DESC LIMIT 10`,
+      )
+      .all(test, env)
+      .map((row) => JSON.parse(String(row.data)))
+  }
+  // Run to here warning: steps up to the chosen one that may change data.
+  app.post('/api/risks', async (req) => {
+    const body = runTarget.extend({ through: z.string() }).parse(req.body)
+    const { test, env } = target(body)
+    return { risks: risks(test.steps, body.through, previous(test.id, env.id)) }
+  })
+  app.post('/api/runs', async (req) => {
+    const body = runTarget.extend(debugOptions.shape).parse(req.body)
+    const { parent, test, env } = target(body)
+    const debugging = session(test, body, body.through ? previous(test.id, env.id) : undefined)
     // Variable values stay in the environment. Runs resolve them when they start.
     const { variables: _, ...snapshot } = env
     if (jobs.size >= 100) throw Error('Queue full. Wait for existing runs to finish.')
@@ -203,8 +227,9 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       duration: 0,
       frames: [],
       requests: [],
+      ...(debugging ? { debug: debugging.debug } : {}),
     }
-    const ctrl: Control = {}
+    const ctrl: Control = { ...debugging?.control }
     jobs.set(run.id, ctrl)
     put('run', run)
     tail = tail

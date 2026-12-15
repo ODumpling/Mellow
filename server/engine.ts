@@ -59,6 +59,10 @@ export type Control = {
   capture?: boolean
   /** Environment variables for `{{name}}` references, read when the run starts. Never saved. */
   variables?: Record<string, string>
+  /** Local debugger: step IDs to pause before. */
+  breakpoints?: Set<string>
+  /** Local debugger, Run to here: pause after this step. */
+  through?: string
 }
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
@@ -123,6 +127,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
         p.removeAllListeners(e)
     for (const s of steps) {
+      // Breakpoint: pause before this step. Step or resume then executes it.
+      if (ctrl.breakpoints?.has(s.id)) ctrl.paused = true
       if (ctrl.paused) {
         r.status = 'Paused'
         save()
@@ -140,7 +146,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
       }
       frame.end = now()
-      if (ctrl.cancel) break
+      if (ctrl.cancel) {
+        frame.interrupted = true
+        break
+      }
       if (ctrl.capture !== false)
         try {
           const img = await p.screenshot({
@@ -165,7 +174,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         r.status = 'Failed'
         return
       }
-      if (ctrl.once) {
+      // Step once, or Run to here reached its step: pause before the next step.
+      if (ctrl.once || s.id === ctrl.through) {
         ctrl.once = false
         ctrl.paused = true
       }
