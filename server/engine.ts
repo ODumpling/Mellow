@@ -309,12 +309,15 @@ const recordCost = (url: string) => url.length + 360
 
 // Form fields are always masked in screenshots, in every frame, and so are sensitive elements.
 const masked = 'input, textarea, [contenteditable=true], ' + sensitive
+// Content whose text cannot be inspected, masked whole once the run has known secrets.
+const opaque = 'canvas, embed, object'
 
 /**
  * Screenshot masks: form fields, sensitive elements and any text showing a secret, in every
- * frame. Undefined when safe masking cannot be established: a frame cannot be inspected, or a
- * secret still shows in visible text outside every mask (e.g. broken by a space, which no text
- * match finds). The image is then withheld.
+ * frame, and canvases and embedded objects once there are secrets. Undefined when safe masking
+ * cannot be established: a frame cannot be inspected, or a secret still shows in visible text
+ * outside every mask (e.g. broken by a space, which no text match finds). The image is then
+ * withheld.
  */
 async function masks(p: Page, secrets: Set<string>) {
   const values = [...secrets].filter((v) => v.trim().length >= minSecretLength)
@@ -323,6 +326,7 @@ async function masks(p: Page, secrets: Set<string>) {
   for (const f of p.frames()) {
     let cover = f.locator(masked)
     for (const v of values) cover = cover.or(f.getByText(v))
+    if (values.length) cover = cover.or(f.locator(opaque))
     list.push(cover)
     if (!values.length) continue
     // Visible text outside the masked elements, without whitespace. No named helpers: page

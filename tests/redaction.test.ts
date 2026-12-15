@@ -413,3 +413,30 @@ test('the saved test snapshot omits literal sensitive values and query values', 
   // A rerun restores redacted steps from the definition they came from.
   assert.deepEqual(restoreSteps(run.test.steps, original), original)
 })
+
+test('screenshots mask canvases once the run has known secrets', async (t) => {
+  // The canvas draws the password, which no DOM text inspection can find.
+  const server = createServer((_, res) =>
+    res
+      .writeHead(200, { 'content-type': 'text/html' })
+      .end(
+        `<body style="margin:0;background:#fff"><canvas id="c" width="900" height="120"></canvas>` +
+          `<label>Password <input type="password"></label><script>const g = c.getContext('2d');` +
+          `g.font = '900 90px sans-serif'; g.fillText(${JSON.stringify(PASSWORD)}, 0, 100)</script></body>`,
+      ),
+  )
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  t.after(() => server.close())
+  const { run, dir } = await runSteps(
+    t,
+    'http://127.0.0.1:' + (server.address() as { port: number }).port + '/',
+    [
+      { action: 'Open', target: '.', value: '' },
+      { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+    ],
+  )
+  assert.equal(run.status, 'Passed')
+  const [before, after] = run.frames.map((f) => readFileSync(join(dir, f.image!)))
+  assert.ok((await darkPixels(before)) > 2000)
+  assert.ok((await darkPixels(after)) < 200)
+})
