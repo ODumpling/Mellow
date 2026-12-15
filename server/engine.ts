@@ -31,6 +31,7 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
+import { excerpt, minSecretLength, redactText, redactUrl } from './redact.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
 export const timeouts = { step: 3500, navigation: 15000 }
@@ -110,7 +111,8 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
 /**
  * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
- * `vars`. Check request steps read the requests captured so far in `requests`.
+ * `vars`. Check request steps read the requests captured so far in `requests`. A value typed into
+ * a sensitive field is added to `secrets`, so evidence recorded from then on redacts it.
  */
 export async function perform(
   p: Page,
@@ -119,6 +121,7 @@ export async function perform(
   frame?: Frame,
   vars?: Record<string, string>,
   requests?: readonly RequestInfo[],
+  secrets?: Set<string>,
 ) {
   const deadline = Date.now() + timeouts.step
   const left = () => Math.max(1, deadline - Date.now())
@@ -181,6 +184,11 @@ export async function perform(
       })
     throw e
   }
+  if (secrets && ['Fill', 'Select', 'Press'].includes(s.action) && variablesIn(s.value).length)
+    if (await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true)) {
+      secrets.add(value())
+      for (const name of variablesIn(s.value)) if (vars?.[name]) secrets.add(vars[name])
+    }
   switch (s.action) {
     case 'Click':
       await el.click({ timeout: left() })
@@ -272,6 +280,52 @@ export type Control = {
   contextOptions?: BrowserContextOptions
   /** Awaited before each enabled step executes, e.g. to record durably that execution began. */
   beforeStep?: (s: Step) => Promise<void>
+  /** Secret values (e.g. resolved cloud secrets) redacted from all evidence and masked in
+   * screenshots. Values typed into sensitive fields are added while the run executes. */
+  secrets?: string[]
+  /** Response body excerpts, off by default: only requests whose URL (origin and path, relative
+   * to the environment URL or absolute) starts with one of `urls`, approved explicitly for this
+   * run, keep a redacted text excerpt of at most `maxChars` (default 1000, at most 4000). */
+  bodyExcerpts?: { urls: string[]; maxChars?: number }
+}
+
+// Form fields are always masked in screenshots, in every frame, and so are sensitive elements.
+const masked = 'input, textarea, [contenteditable=true], ' + sensitive
+
+/**
+ * Screenshot masks: form fields, sensitive elements and any text showing a secret, in every
+ * frame. Undefined when safe masking cannot be established: a frame cannot be inspected, or a
+ * secret still shows in visible text outside every mask (e.g. broken by a space, which no text
+ * match finds). The image is then withheld.
+ */
+async function masks(p: Page, secrets: Set<string>) {
+  const values = [...secrets].filter((v) => v.trim().length >= minSecretLength)
+  const flat = values.map((v) => v.replace(/\s+/g, '').toLowerCase())
+  const list: Locator[] = []
+  for (const f of p.frames()) {
+    let cover = f.locator(masked)
+    for (const v of values) cover = cover.or(f.getByText(v))
+    list.push(cover)
+    if (!values.length) continue
+    // Visible text outside the masked elements, without whitespace. No named helpers: page
+    // functions cannot reference code outside them.
+    const exposed = await cover
+      .evaluateAll((els, vs) => {
+        const skip = ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']
+        const walk = document.createTreeWalker(document.body ?? document, NodeFilter.SHOW_TEXT)
+        let text = ''
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const parent = n.parentElement
+          if (!parent || skip.includes(parent.tagName) || !parent.checkVisibility()) continue
+          if (!els.some((e) => e.contains(n))) text += (n as Text).data
+        }
+        text = text.replace(/\s+/g, '').toLowerCase()
+        return vs.some((v) => text.includes(v))
+      }, flat)
+      .catch(() => true)
+    if (exposed) return undefined
+  }
+  return list
 }
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
@@ -280,6 +334,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     closing = false
   const pending = new Map<Request, RequestInfo>()
   const seen = new Set<string>()
+  // Everything recorded below is redacted as it is recorded (server/redact.ts).
+  const secrets = new Set(ctrl.secrets?.filter(Boolean))
+  const clean = (text: string) => redactText(text, secrets)
+  const excerpts: Promise<void>[] = []
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
   try {
@@ -287,6 +345,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     save()
     // The runner consumes the same validated definition the editor saves.
     const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
+    const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
     const browser = ctrl.shared ?? (ctrl.browser = await chromium.launch())
     if (ctrl.cancel) return
     const context = (ctrl.context = await browser.newContext({
@@ -304,10 +363,9 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         r.truncated = true
         return
       }
-      const u = new URL(req.url())
       const row: RequestInfo = {
         id: r.requests.length,
-        url: (u.origin + u.pathname).slice(0, 500),
+        url: redactUrl(req.url(), secrets),
         start: now(),
         method: req.method(),
         origin: i,
@@ -335,10 +393,28 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       } else {
         item.end = now()
         item.status ??= 0
-        if (failure) item.failure = failure.slice(0, 200)
+        if (failure) item.failure = clean(failure).slice(0, 200)
       }
     }
-    p.on('requestfinished', (req) => finish(req))
+    /** A redacted excerpt of an approved response body (Control.bodyExcerpts). */
+    async function bodyExcerpt(req: Request, item: RequestInfo) {
+      const res = await req.response()
+      if (!res) return
+      const body = (await res.body()).subarray(0, 64 * 1024).toString('utf8')
+      const text = excerpt(
+        body,
+        res.headers()['content-type'] ?? '',
+        secrets,
+        ctrl.bodyExcerpts?.maxChars,
+      )
+      if (text !== undefined) item.excerpt = text
+    }
+    p.on('requestfinished', (req) => {
+      const item = pending.get(req)
+      finish(req)
+      if (item && approved.some((a) => item.url.startsWith(a)))
+        excerpts.push(bodyExcerpt(req, item).catch(() => {}))
+    })
     p.on('requestfailed', (req) => finish(req, req.failure()?.errorText || 'Failed'))
     if (ctrl.capture === false)
       for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
@@ -373,10 +449,12 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url, frame, ctrl.variables, r.requests)
+        await perform(p, s, r.env.url, frame, ctrl.variables, r.requests, secrets)
       } catch (e) {
-        if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
+        if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
       }
+      if (frame.expected !== undefined) frame.expected = clean(frame.expected)
+      if (frame.actual !== undefined) frame.actual = clean(frame.actual)
       frame.end = now()
       if (ctrl.cancel) {
         frame.interrupted = true
@@ -384,21 +462,25 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       if (ctrl.capture !== false)
         try {
-          const img = await p.screenshot({
-            type: 'jpeg',
-            quality: 62,
-            timeout: 2000,
-            mask: [p.locator('input, textarea, [contenteditable=true]')],
-            maskColor: '#c9cdd9',
-          })
-          const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
-          if (seen.has(hash)) frame.image = hash
-          else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
-            writeFileSync(join(dir, hash), img)
-            seen.add(hash)
-            bytes += img.length
-            frame.image = hash
-          } else r.truncated = true
+          const mask = await masks(p, secrets)
+          if (!mask) frame.imageWithheld = true
+          else {
+            const img = await p.screenshot({
+              type: 'jpeg',
+              quality: 62,
+              timeout: 2000,
+              mask,
+              maskColor: '#c9cdd9',
+            })
+            const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+            if (seen.has(hash)) frame.image = hash
+            else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
+              writeFileSync(join(dir, hash), img)
+              seen.add(hash)
+              bytes += img.length
+              frame.image = hash
+            } else r.truncated = true
+          }
         } catch {
           r.truncated = true
         }
@@ -414,10 +496,11 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     }
     r.status = 'Passed'
   } catch (e) {
-    r.error = (e as Error).message.split('\n')[0]
+    r.error = clean((e as Error).message.split('\n')[0])
     r.status = 'Failed'
   } finally {
     i = r.frames.length
+    await Promise.allSettled(excerpts)
     closing = true
     await ctrl.context?.close().catch(() => {})
     if (!ctrl.shared) await ctrl.browser?.close().catch(() => {})

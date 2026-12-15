@@ -31,6 +31,9 @@ export type RequestInfo = {
   bytes?: number
   /** Still unfinished when capture ended. */
   interrupted?: boolean
+  /** Redacted text excerpt of the response body, only for URLs the run approved (redaction in
+   * server/redact.ts). Bodies are never recorded otherwise. */
+  excerpt?: string
 }
 export type Frame = {
   /** Stable ID of the executed step. Absent in runs recorded before schema versions. */
@@ -38,6 +41,8 @@ export type Frame = {
   start: number
   end: number
   image?: string
+  /** No screenshot: a secret was visible and could not be masked safely. */
+  imageWithheld?: boolean
   error?: string
   /** The run was stopped while this step executed, so it may not have completed. */
   interrupted?: boolean
