@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   FlaskConical,
@@ -34,13 +34,20 @@ import {
   Keyboard,
   CircleCheck,
   ExternalLink,
+  TriangleAlert,
 } from 'lucide-react'
 import { active, type Run, type Env, type Summary } from './model'
 import {
   SCHEMA_VERSION,
   actions,
   createStep,
+  describeTarget,
+  isPageAction,
+  isPageStep,
+  locatorKinds,
   parseDefinition,
+  type Action,
+  type LocatorKind,
   type Step,
   type StepDraft,
   type Test,
@@ -49,7 +56,13 @@ import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import './style.css'
-type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
+type State = {
+  tests: Test[]
+  envs: Env[]
+  runs: Summary[]
+  recording: boolean
+  steps: Step[]
+}
 async function api<T = any>(
   url: string,
   data?: unknown,
@@ -115,11 +128,50 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
-const blank = (action: Step['action'] = 'Click'): StepDraft => ({
-  action,
-  target: action === 'Open' ? '.' : '',
-  value: '',
-})
+const blank = (action: Action = 'Click'): StepDraft =>
+  isPageAction(action)
+    ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+    : { action: action as 'Click', target: { by: 'text', value: '' }, value: '' }
+const kinds: Record<LocatorKind, string> = {
+  role: 'Role and name',
+  testid: 'Test ID',
+  label: 'Label',
+  text: 'Exact text',
+  css: 'CSS selector',
+  any: 'Text, label or button',
+}
+const hints: Record<LocatorKind, string> = {
+  role: 'Accessible name',
+  testid: 'data-testid value',
+  label: 'Field label',
+  text: 'Exact visible text',
+  css: 'CSS selector, e.g. #count',
+  any: 'Text, label or button name',
+}
+const roles = [
+  'button',
+  'link',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'checkbox',
+  'radio',
+  'heading',
+  'img',
+  'tab',
+  'menuitem',
+  'option',
+  'switch',
+  'listitem',
+  'cell',
+  'dialog',
+]
+/** Target problems found by a run: 0 matches means broken, more than 1 means ambiguous. */
+type Findings = {
+  run: string
+  env: string
+  steps: Record<string, { target: string; matches: number }>
+}
 const date = (n: number) =>
   new Date(n).toLocaleString(undefined, {
     month: 'short',
@@ -152,9 +204,34 @@ function App() {
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false)
   const [environment, configure] = useState<Env>()
+  const [findings, setFindings] = useState<Findings>()
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
+  // Target problems from the latest finished run of the open test. Step IDs are stable, so they
+  // still apply after reorders; a step whose target has changed since is no longer flagged.
+  const lastRun = draft?.id
+    ? state.runs.find((r) => r.test.id === draft.id && !active(r))
+    : undefined
+  useEffect(() => {
+    if (!lastRun) return
+    let current = true
+    api<ReportIndex>('runs/' + lastRun.id + '/index').then(
+      (r) => {
+        const steps: Findings['steps'] = {}
+        for (const f of r.frames) {
+          const s = r.test.steps.find((x) => x.id === f.step)
+          if (s && f.matches !== undefined && f.matches !== 1)
+            steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
+        }
+        if (current) setFindings({ run: r.id, env: r.env.id, steps })
+      },
+      () => {},
+    )
+    return () => {
+      current = false
+    }
+  }, [lastRun?.id])
   const refresh = async () => set(await api('state'))
   const guard = async (fn: () => Promise<void>) => {
     warn('')
@@ -379,9 +456,9 @@ function App() {
                           edit({ ...draft, steps: [...draft.steps, ...extra] })
                           setRec(false)
                         } else {
-                          if (draft.steps[0]?.action !== 'Open')
-                            throw Error('Start with an Open step')
-                          await api('record', { env: selected.id, path: draft.steps[0].target })
+                          const first = draft.steps[0]
+                          if (first?.action !== 'Open') throw Error('Start with an Open step')
+                          await api('record', { env: selected.id, path: first.target })
                           setRec(true)
                         }
                       } finally {
@@ -401,65 +478,135 @@ function App() {
               <p>
                 {rec
                   ? 'Interact with the Chromium window. Finish recording to append captured clicks and fields.'
-                  : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector.'}
+                  : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector.'}
               </p>
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
                   const change = (steps: Step[]) => edit({ ...draft, steps })
-                  const patch = (update: Partial<StepDraft>) =>
-                    change(draft.steps.map((v, j) => (j === i ? { ...v, ...update } : v)))
+                  const patch = (update: Partial<Step>) =>
+                    change(draft.steps.map((v, j) => (j === i ? ({ ...v, ...update } as Step) : v)))
                   const move = (by: number) => {
                     const a = [...draft.steps]
                     a.splice(i, 1)
                     a.splice(i + by, 0, s)
                     change(a)
                   }
+                  const finding = findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
+                  const flagged =
+                    finding && finding.target === JSON.stringify(s.target) ? finding : undefined
                   return (
-                    <div className="step row" key={s.id}>
-                      <b>{i + 1}</b>
-                      <select
-                        aria-label="Action"
-                        value={s.action}
-                        onChange={(e) => patch(blank(e.target.value as Step['action']))}
-                      >
-                        {actions.map((a) => (
-                          <option key={a}>{a}</option>
-                        ))}
-                      </select>
-                      <input
-                        aria-label="Target"
-                        className="grow"
-                        placeholder={
-                          s.action === 'Open' ? 'Path or URL' : 'Text, label or selector'
-                        }
-                        value={s.target}
-                        onChange={(e) => patch({ target: e.target.value })}
-                      />
-                      {['Check text', 'Fill', 'Press'].includes(s.action) && (
-                        <input
-                          aria-label="Value"
-                          placeholder={s.action === 'Press' ? 'Key, e.g. Enter' : 'Value'}
-                          value={s.value}
-                          onChange={(e) => patch({ value: e.target.value })}
-                        />
+                    <Fragment key={s.id}>
+                      <div className="step row">
+                        <b>{i + 1}</b>
+                        <select
+                          aria-label="Action"
+                          value={s.action}
+                          onChange={(e) => {
+                            const action = e.target.value as Action
+                            // Keep the target when switching between element actions.
+                            patch(
+                              isPageAction(action) === isPageAction(s.action)
+                                ? { action, value: '' }
+                                : blank(action),
+                            )
+                          }}
+                        >
+                          {actions.map((a) => (
+                            <option key={a}>{a}</option>
+                          ))}
+                        </select>
+                        {isPageStep(s) ? (
+                          <input
+                            aria-label="Target"
+                            className="grow"
+                            placeholder="Path or URL"
+                            value={s.target}
+                            onChange={(e) => patch({ target: e.target.value })}
+                          />
+                        ) : (
+                          <>
+                            <select
+                              aria-label="Find by"
+                              value={s.target.by}
+                              onChange={(e) => {
+                                const by = e.target.value as LocatorKind
+                                const { role: _, ...rest } = s.target
+                                patch({
+                                  target:
+                                    by === 'role'
+                                      ? { ...rest, by, role: s.target.role ?? 'button' }
+                                      : { ...rest, by },
+                                })
+                              }}
+                            >
+                              {locatorKinds.map((k) => (
+                                <option key={k} value={k}>
+                                  {kinds[k]}
+                                </option>
+                              ))}
+                            </select>
+                            {s.target.by === 'role' && (
+                              <select
+                                aria-label="Role"
+                                value={s.target.role}
+                                onChange={(e) =>
+                                  patch({ target: { ...s.target, role: e.target.value } })
+                                }
+                              >
+                                {[...new Set([...roles, s.target.role!])].map((r) => (
+                                  <option key={r}>{r}</option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              aria-label="Target"
+                              className="grow"
+                              placeholder={hints[s.target.by]}
+                              value={s.target.value}
+                              onChange={(e) =>
+                                patch({ target: { ...s.target, value: e.target.value } })
+                              }
+                            />
+                          </>
+                        )}
+                        {['Check text', 'Fill', 'Press'].includes(s.action) && (
+                          <input
+                            aria-label="Value"
+                            placeholder={s.action === 'Press' ? 'Key, e.g. Enter' : 'Value'}
+                            value={s.value}
+                            onChange={(e) => patch({ value: e.target.value })}
+                          />
+                        )}
+                        <button title="Move up" disabled={!i} onClick={() => move(-1)}>
+                          <ArrowUp />
+                        </button>
+                        <button
+                          title="Move down"
+                          disabled={i === draft.steps.length - 1}
+                          onClick={() => move(1)}
+                        >
+                          <ArrowDown />
+                        </button>
+                        <button
+                          title="Delete step"
+                          onClick={() => change(draft.steps.filter((_, j) => i !== j))}
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                      {flagged && (
+                        <div className="targetWarning row" role="status">
+                          <TriangleAlert />
+                          <span className="grow">
+                            {flagged.matches
+                              ? 'This target matched ' +
+                                flagged.matches +
+                                ' elements in the last run. Make it more specific.'
+                              : 'This target matched nothing in the last run.'}
+                          </span>
+                        </div>
                       )}
-                      <button title="Move up" disabled={!i} onClick={() => move(-1)}>
-                        <ArrowUp />
-                      </button>
-                      <button
-                        title="Move down"
-                        disabled={i === draft.steps.length - 1}
-                        onClick={() => move(1)}
-                      >
-                        <ArrowDown />
-                      </button>
-                      <button
-                        title="Delete step"
-                        onClick={() => change(draft.steps.filter((_, j) => i !== j))}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
+                    </Fragment>
                   )
                 })}
                 <button
@@ -906,7 +1053,7 @@ function Report({
                 <Icon />
                 <div className="grow">
                   {i + 1}. {s.action}
-                  <label>{s.target}</label>
+                  <label>{describeTarget(s.target)}</label>
                 </div>
                 {f?.error ? (
                   <X color="#be362d" />
@@ -973,7 +1120,7 @@ function Report({
                 () => {},
               )
             }
-            labels={r.test.steps.map((s) => s.action + ' ' + s.target)}
+            labels={r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target))}
             onJump={jump}
           />
         </div>

@@ -6,12 +6,14 @@ import { z } from 'zod'
 // Evolving the format:
 // - Optional, additive fields (e.g. a step `disabled` flag or `timeout`) can be added to the step
 //   schema without a version bump: older definitions simply lack them.
-// - Changing the shape or meaning of existing fields (e.g. a structured target, variable references
-//   in values, checks with typed expectations) bumps SCHEMA_VERSION and adds a migration from the
-//   previous version to `migrations`. Stored tests and run snapshots upgrade on service start.
+// - Changing the shape or meaning of existing fields (e.g. variable references in values, checks
+//   with typed expectations) bumps SCHEMA_VERSION and adds a migration from the previous version
+//   to `migrations`. Stored tests and run snapshots upgrade on service start.
+//
+// History: 1 added stable step IDs. 2 replaced element target strings with structured targets.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -30,16 +32,59 @@ export const stepId = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,64}$/, 'Step IDs use 1-64 letters, digits, - or _')
 
-const stepFields = {
-  action: z.enum(actions),
-  /** Open/Check URL: path or URL. Others: exact text, label, button name, #id or css=… */
+/** Actions whose target is a path or URL. Every other action targets an element. */
+export const pageActions = ['Open', 'Check URL'] as const
+const elementActions = ['Click', 'Fill', 'Press', 'Check text', 'Check visible'] as const
+export const isPageAction = (a: Action) => (pageActions as readonly Action[]).includes(a)
+
+/**
+ * How an element target is found, in the recorder's order of preference: accessible role and
+ * name, stable test ID (`data-testid`), field label, exact visible text, then CSS selector.
+ * `any` is the schema 1 behaviour for plain text: a field label, exact text or button name.
+ */
+export const locatorKinds = ['role', 'testid', 'label', 'text', 'css', 'any'] as const
+export type LocatorKind = (typeof locatorKinds)[number]
+export const target = z
+  .object({
+    by: z.enum(locatorKinds),
+    /** ARIA role such as button or textbox. Required with `by: 'role'`, absent otherwise. */
+    role: z
+      .string()
+      .regex(/^[a-z]{2,30}$/, 'Use an ARIA role such as button')
+      .optional(),
+    /** Accessible name, test ID, label, exact text, CSS selector or plain text, per `by`. */
+    value: z.string().trim().min(1, 'Enter a target for every step').max(2000),
+  })
+  .superRefine((t, ctx) => {
+    if ((t.by === 'role') !== (t.role !== undefined))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['role'],
+        message: t.by === 'role' ? 'Choose a role' : 'Only role targets have a role',
+      })
+  })
+export type Target = z.infer<typeof target>
+
+const value = z.string().max(4000)
+const pageStep = {
+  action: z.enum(pageActions),
+  /** Path or URL, resolved against the environment. */
   target: z.string().trim().min(1, 'Enter a target for every step').max(2000),
-  /** Fill text, Press key or expected text for Check text. Empty otherwise. */
-  value: z.string().max(4000),
+  /** Unused. Empty. */
+  value,
 }
-export const step = z.object({ id: stepId, ...stepFields })
+const elementStep = {
+  action: z.enum(elementActions),
+  target,
+  /** Fill text, Press key or expected text for Check text. Empty otherwise. */
+  value,
+}
+export const step = z.discriminatedUnion('action', [
+  z.object({ id: stepId, ...pageStep }),
+  z.object({ id: stepId, ...elementStep }),
+])
 /** A step before it has an ID, as sent by the recorder. */
-export const stepDraft = z.object(stepFields)
+export const stepDraft = z.discriminatedUnion('action', [z.object(pageStep), z.object(elementStep)])
 
 export const definition = z.object({
   schema: z.literal(SCHEMA_VERSION),
@@ -66,6 +111,10 @@ export const storedTest = definition.extend({
 
 export type Step = z.infer<typeof step>
 export type StepDraft = z.infer<typeof stepDraft>
+/** Narrows a step to one whose target is a path or URL. */
+export const isPageStep = <T extends StepDraft>(
+  s: T,
+): s is Extract<T, { action: (typeof pageActions)[number] }> => isPageAction(s.action)
 export type Definition = z.infer<typeof definition>
 export type Test = z.infer<typeof storedTest>
 
@@ -74,6 +123,35 @@ export const newStepId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 
 
 /** A new step with a fresh ID. */
 export const createStep = (fields: StepDraft): Step => ({ id: newStepId(), ...fields })
+
+/**
+ * Reads a schema 1 string target. `css=…`, `#id`, `.class`, `[attr]` and `//xpath` are selectors.
+ * Other text keeps its original meaning: a field label, exact visible text or button name.
+ */
+export function legacyTarget(text: string): Target {
+  const t = text.trim()
+  if (t.startsWith('css=')) return { by: 'css', value: t.slice(4) }
+  if (/^(#|\.|\[|\/\/)/.test(t)) return { by: 'css', value: t }
+  return { by: 'any', value: t }
+}
+
+/** Plain-language description of a target, e.g. button “Add to basket”. */
+export function describeTarget(t: Step['target']): string {
+  if (typeof t === 'string') return t
+  const quoted = '“' + t.value + '”'
+  switch (t.by) {
+    case 'role':
+      return t.role + ' ' + quoted
+    case 'testid':
+      return 'test ID ' + quoted
+    case 'label':
+      return 'field ' + quoted
+    case 'text':
+      return 'text ' + quoted
+    default:
+      return t.value
+  }
+}
 
 type Raw = Record<string, unknown>
 
@@ -99,6 +177,19 @@ function assignIds(steps: unknown): unknown {
 const migrations: Record<number, (d: Raw) => Raw> = {
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
+  // 1: string targets. Element targets become structured target descriptions with the same meaning.
+  1: (d) => ({
+    ...d,
+    schema: 2,
+    steps: Array.isArray(d.steps)
+      ? d.steps.map((s: unknown) => {
+          if (!s || typeof s !== 'object') return s
+          const { action, target } = s as Raw
+          if (typeof target !== 'string' || isPageAction(action as Action)) return s
+          return { ...(s as Raw), target: legacyTarget(target) }
+        })
+      : d.steps,
+  }),
 }
 
 /** Schema version of raw stored data. Unversioned data is version 0. */

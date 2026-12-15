@@ -11,6 +11,7 @@ import { gzipSync } from 'node:zlib'
 import { execute } from '../server/engine.ts'
 import { journey, reference } from '../server/reference.ts'
 import type { Run } from '../src/model.ts'
+import { SCHEMA_VERSION } from '../src/definition.ts'
 
 const KB = 1024,
   MB = KB * KB
@@ -94,7 +95,7 @@ async function attempt(
     id: variant + '-' + capture,
     test: {
       id: 'reference',
-      schema: 1,
+      schema: SCHEMA_VERSION,
       name: 'Reference journey',
       version: 1,
       updated: 0,

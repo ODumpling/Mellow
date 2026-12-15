@@ -33,6 +33,8 @@ export type Frame = {
   end: number
   image?: string
   error?: string
+  /** Elements the step's target matched. 0 means not found; more than 1 is ambiguous. */
+  matches?: number
 }
 export type Run = {
   id: string

@@ -1,6 +1,7 @@
-import type { StepDraft } from '../src/definition.ts'
-// Unversioned seeds: they go through the same migration as stored legacy tests.
-export const examples: [string, StepDraft[]][] = [
+import type { Action } from '../src/definition.ts'
+// Unversioned seeds with schema 1 string targets: they go through the same migrations as stored
+// legacy tests.
+export const examples: [string, { action: Action; target: string; value: string }[]][] = [
   [
     'Add a notebook to the basket',
     [

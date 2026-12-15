@@ -427,6 +427,23 @@ fieldset {
 .step input:not(.grow) {
   width: 21%;
 }
+.step select {
+  max-width: 24%;
+}
+.targetWarning {
+  gap: 8px;
+  margin: -4px 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #fff6e6;
+  color: #8a5200;
+  font-size: 13px;
+}
+.targetWarning svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
 .stop {
   color: #c93841;
 }

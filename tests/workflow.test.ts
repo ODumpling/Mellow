@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright'
 import { start } from '../server/index.ts'
 import { record } from '../server/engine.ts'
-import { createStep, type Step, type StepDraft } from '../src/definition.ts'
+import { SCHEMA_VERSION, createStep, type Step } from '../src/definition.ts'
 
 test('Mellow workspace', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-test-'))
@@ -75,7 +75,7 @@ test('Mellow workspace', async (t) => {
     await btn('Save').click()
     await p.getByText('Edited').waitFor()
     const after = await stored('Edited')
-    assert.equal(after.schema, 1)
+    assert.equal(after.schema, SCHEMA_VERSION)
     assert.deepEqual(
       after.steps.map((s: Step) => [s.id, s.action]),
       [
@@ -138,7 +138,7 @@ test('Mellow workspace', async (t) => {
   })
   await t.test('report loads failed step first and prefetches neighbours', async () => {
     // Unversioned (legacy) payload: the service upgrades it and assigns step IDs.
-    const steps: StepDraft[] = [
+    const steps = [
       { action: 'Open', target: '.', value: '' },
       ...Array.from({ length: 6 }, () => ({
         action: 'Check text' as const,
@@ -256,13 +256,18 @@ test('Mellow workspace', async (t) => {
       await page.getByLabel('Search products').fill('Notebook')
       await page.getByText('Search', { exact: true }).click()
       await page.waitForTimeout(200)
+      // Recorded targets prefer accessible roles and names.
       assert.deepEqual(
-        steps.map((s) => s.action),
-        ['Open', 'Fill', 'Click'],
+        steps.map((s) => [s.action, s.target]),
+        [
+          ['Open', '.'],
+          ['Fill', { by: 'role', role: 'textbox', value: 'Search products' }],
+          ['Click', { by: 'role', role: 'button', value: 'Search' }],
+        ],
       )
       const ids = steps.map((s) => s.id)
       assert.equal(new Set(ids).size, 3)
-      const saved = await api('tests', { schema: 1, name: 'Recorded test', steps })
+      const saved = await api('tests', { schema: SCHEMA_VERSION, name: 'Recorded test', steps })
       assert.deepEqual(
         saved.steps.map((s: Step) => s.id),
         ids,
@@ -277,6 +282,32 @@ test('Mellow workspace', async (t) => {
     } finally {
       await recorder.close()
     }
+  })
+  const open = (step: Omit<Step, 'id'>) => createStep(step as never)
+  const openTest = async (name: string) => {
+    await p.goto(origin)
+    await p.locator('.tr').filter({ hasText: name }).locator('button.name').click()
+  }
+  await t.test('editor warns when a target matches several elements', async () => {
+    const saved = await api('tests', {
+      schema: SCHEMA_VERSION,
+      name: 'Ambiguous',
+      steps: [
+        open({ action: 'Open', target: '.', value: '' }),
+        open({ action: 'Click', target: { by: 'css', value: 'button' }, value: '' }),
+      ],
+    })
+    const run = await api('runs', { env: 'fixed', test: saved.id })
+    assert.equal(await finished(run.id), 'Failed')
+    const { frames } = await api('runs/' + run.id)
+    assert.equal(frames[1].matches, 2)
+    assert.match(frames[1].error, /button matches 2 elements/)
+    await openTest('Ambiguous')
+    const warning = p.locator('.targetWarning')
+    await warning.filter({ hasText: 'matched 2 elements in the last run' }).waitFor()
+    // Editing the target clears the warning: it describes the target that ran.
+    await p.getByLabel('Target').last().fill('#add')
+    await warning.waitFor({ state: 'detached' })
   })
   await t.test('cancel queued job and pause then stop active job', async () => {
     const { tests } = await api('state')
