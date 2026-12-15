@@ -341,10 +341,26 @@ export type CloudRunItem = {
   attempts: CloudAttempt[]
 }
 
+/** The webhook push or pull request that queued a run (GitHub or Azure DevOps integrations). */
+export type CloudRunSource = {
+  integrationId: string | null
+  provider: 'github' | 'azure_devops'
+  repo: string
+  branch: string | null
+  commitSha: string | null
+  prNumber: number | null
+  actor: string | null
+  commitMessage: string | null
+  /** The commit, pull request or push to link to. */
+  commitUrl: string | null
+}
+
 export type CloudRunSummary = {
   id: string
   scope: RunScope
   sourceRunId: string | null
+  /** The push or pull request that queued it; null for runs started by hand or through the API. */
+  source: CloudRunSource | null
   environmentId: string | null
   environmentRevision: number | null
   environmentName: string | null

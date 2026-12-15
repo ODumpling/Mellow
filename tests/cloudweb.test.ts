@@ -391,6 +391,24 @@ test('Cloud Web App serving, auth sign-up, API tokens, and GitHub & Azure DevOps
     const prJson = (await prRes.json()) as { ok: boolean; runId: string }
     assert.ok(prJson.runId)
 
+    // The run carries the pull request that queued it, alone and in the run list (#52).
+    const prSource = {
+      integrationId: gh.id,
+      provider: 'github',
+      repo: 'acme/web-app',
+      branch: 'feat/discount',
+      commitSha: 'deadbeef12345678',
+      prNumber: 77,
+      actor: 'ada',
+      commitMessage: 'Add checkout discount',
+      commitUrl: 'https://github.com/acme/web-app/pull/77',
+    }
+    const prRun = await api(`/v1/runs/${prJson.runId}`, { token })
+    assert.equal(prRun.status, 200, prRun.text)
+    assert.deepEqual(prRun.body.source, prSource)
+    const listed = await api('/v1/runs', { token })
+    assert.deepEqual(listed.body.find((r: any) => r.id === prJson.runId)?.source, prSource)
+
     // Claim and finish the attempt as failed -> triggers outbound status, PR comment & issue!
     const claimed = await api('/v1/worker/claim', {
       token: workerTok.body.token,
@@ -405,6 +423,14 @@ test('Cloud Web App serving, auth sign-up, API tokens, and GitHub & Azure DevOps
       body: { state: 'failed', error: 'Button missing', result: { steps: [] } },
     })
     assert.equal(fin.status, 200)
+
+    // A run started by hand has no source. Cancelled so later webhook runs claim their own jobs.
+    const manual = await api('/v1/runs', { token, body: { suiteId, environment: { id: envId } } })
+    assert.equal(manual.status, 201, manual.text)
+    assert.equal(manual.body.source, null)
+    const manualListed = await api('/v1/runs', { token })
+    assert.equal(manualListed.body.find((r: any) => r.id === manual.body.id)?.source, null)
+    assert.equal((await api(`/v1/runs/${manual.body.id}/cancel`, { token, body: {} })).status, 200)
 
     await waitFor(
       () =>
