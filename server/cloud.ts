@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply } from 'fastify'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { Version, VersionInfo } from '../src/publishing.ts'
@@ -121,9 +121,31 @@ export function cloudClient({ url, token }: Credentials) {
       throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
     return data as T
   }
+  /** GET a binary resource under /v1, following redirects (signed evidence links). */
+  async function download(path: string) {
+    let res: Response
+    try {
+      res = await fetch(url + '/v1' + path, {
+        headers: { authorization: 'Bearer ' + token },
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch (e) {
+      throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
+    }
+    // fetch already undid any content-encoding (gzipped request chunks).
+    return {
+      type: res.headers.get('content-type') ?? 'application/octet-stream',
+      body: Buffer.from(await res.arrayBuffer()),
+    }
+  }
   return {
     /** Any API path under /v1, e.g. for the environment pass-through routes. */
     call,
+    download,
     project: () => call<{ id: string; name: string }>('/project'),
     tests: () => call<CloudTest[]>('/tests'),
     version: (test: string, n: number) =>
@@ -220,6 +242,46 @@ export function cloudSync(
     url: '/api/cloud/environments*',
     handler: async (req) =>
       (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
+  })
+  /** Evidence of a cloud attempt: the manifest with every object's link pointing at the route
+   * below, which fetches the object through its short-lived signed link. */
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  // Object names of a bundle (cloud/storage.ts objectName).
+  const objectName = /^(steps\/(\d{1,4}|setup|teardown)\.json\.gz|images\/[0-9a-f]{64}\.jpg)$/
+  // Keep the cloud's status (404 for another project's attempt) instead of the generic 400.
+  const relay = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof CloudError && e.status)
+      return reply.code(e.status).send({ message: e.message })
+    throw e
+  }
+  const evidencePath = (p: { runId: string; attemptId: string }) => {
+    if (!uuid.test(p.runId) || !uuid.test(p.attemptId))
+      throw new CloudError('Attempt not found', 404)
+    return '/runs/' + p.runId + '/attempts/' + p.attemptId + '/evidence'
+  }
+  type Attempt = { Params: { runId: string; attemptId: string; '*'?: string } }
+  app.get<Attempt>('/api/cloud/runs/:runId/attempts/:attemptId/evidence', async (req, reply) => {
+    try {
+      const path = evidencePath(req.params)
+      const m = await (await client()).call<{ objects?: { name: string; url: string }[] }>(path)
+      for (const o of m.objects ?? []) o.url = '/api/cloud' + path + '/' + o.name
+      return m
+    } catch (e) {
+      return relay(reply, e)
+    }
+  })
+  app.get<Attempt>('/api/cloud/runs/:runId/attempts/:attemptId/evidence/*', async (req, reply) => {
+    try {
+      const name = req.params['*'] ?? ''
+      if (!objectName.test(name)) throw new CloudError('Evidence object not found', 404)
+      const o = await (await client()).download(evidencePath(req.params) + '/' + name)
+      return reply
+        .header('content-type', o.type)
+        .header('cache-control', 'private, max-age=300')
+        .send(o.body)
+    } catch (e) {
+      return relay(reply, e)
+    }
   })
   return { upload }
 }

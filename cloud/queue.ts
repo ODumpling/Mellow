@@ -34,6 +34,8 @@ export type Job = {
   /** Attempt number within the run, and its dispatch try (1 unless retried before execution). */
   attempt: number
   dispatch: number
+  /** Upload detailed evidence even when the attempt passes. */
+  diagnostic: boolean
 }
 
 export type EnqueueInput = {
@@ -45,6 +47,8 @@ export type EnqueueInput = {
   environmentRevision?: number | null
   /** Concurrency limit for the run's environment. Defaults to the queue's limit. */
   concurrency?: number
+  /** Upload detailed evidence even when attempts pass. */
+  diagnostic?: boolean
 }
 
 export type QueueOptions = {
@@ -65,7 +69,8 @@ export const environmentKey = (input: Pick<EnqueueInput, 'environmentId' | 'targ
 const jobColumns = `j.id::text, j.attempt_id::text AS "attemptId", a.run_id::text AS "runId",
  j.project_id::text AS "projectId", r.test_id AS "testId", a.test_version AS version,
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
- j.environment_key AS "environmentKey", r.target, a.number AS attempt, a.dispatch`
+ j.environment_key AS "environmentKey", r.target, a.number AS attempt, a.dispatch,
+ r.diagnostic`
 const jobFrom = 'jobs j JOIN attempts a ON a.id = j.attempt_id JOIN runs r ON r.id = a.run_id'
 
 export function createQueue(db: Db, options: QueueOptions = {}) {
@@ -145,7 +150,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       const insert = async (q: Queryable) => {
         const [run] = await q.query<{ id: string }>(
           `INSERT INTO runs (project_id, test_id, version, environment_id, environment_revision,
- target) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb) RETURNING id::text`,
+ target, diagnostic) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7) RETURNING id::text`,
           [
             input.project,
             input.test,
@@ -153,6 +158,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
             input.environmentId ?? null,
             input.environmentRevision ?? null,
             JSON.stringify(input.target),
+            input.diagnostic ?? false,
           ],
         )
         await addAttempt(q, run.id, input.project, input.version, {

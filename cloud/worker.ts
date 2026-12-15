@@ -6,6 +6,7 @@ import type { Run } from '../src/model.ts'
 import { execute, type Control } from '../server/engine.ts'
 import type { Db } from './db.ts'
 import { createQueue, type Job, type Queue, type RunTarget } from './queue.ts'
+import type { Outcome } from './evidence.ts'
 import { findVersion } from './routes/tests.ts'
 import { loadRevision } from './environments.ts'
 import { guardHosts } from './hostguard.ts'
@@ -27,9 +28,10 @@ export type WorkerDeps = {
   prepareContext?(context: BrowserContext, job: Job, target: RunTarget): Promise<void>
   /** Called on every progress change of the attempt (status, step started or finished). */
   progress?(job: Job, run: Run): void
-  /** Called after execution with the attempt's temp directory (screenshots, report.json) before
-   * it is deleted, e.g. to upload evidence. Errors are logged and do not change the outcome. */
-  collect?(job: Job, run: Run, dir: string): Promise<void>
+  /** Called after execution with the attempt's temp directory (screenshots, report.json) and its
+   * outcome, before the outcome is recorded and the directory deleted: the evidence upload
+   * (cloud/evidence.ts). Errors are logged and do not change the outcome. */
+  collect?(job: Job, run: Run, dir: string, outcome: Outcome): Promise<void>
 }
 
 export type WorkerOptions = {
@@ -177,12 +179,11 @@ export function startWorker(options: WorkerOptions) {
       } satisfies Control)
       await execute(run, ctrl, dir, () => deps.progress?.(job, run))
       writeFileSync(join(dir, 'report.json'), JSON.stringify(run))
-      if (lost) return
-      await deps.collect?.(job, run, dir).catch((e) => console.error('Evidence upload failed', e))
       // Not started and not passed means the browser could not run it: a dispatch failure, which
       // the queue retries. A crashed browser mid-run is an infrastructure error too.
-      const state =
-        run.status === 'Passed'
+      const state = lost
+        ? undefined
+        : run.status === 'Passed'
           ? 'passed'
           : run.status === 'Cancelled'
             ? stopping
@@ -191,6 +192,11 @@ export function startWorker(options: WorkerOptions) {
             : !started || !b.isConnected()
               ? 'infrastructure_error'
               : 'failed'
+      // Upload before recording the outcome, so a final attempt's evidence is already listed.
+      await deps
+        .collect?.(job, run, dir, state ?? 'interrupted')
+        .catch((e) => console.error('Evidence upload failed', e))
+      if (lost) return
       if (!state) await queue.interrupt(job, name)
       else await queue.finish(job, name, state, { error: run.error ?? null, result: summary(run) })
     } catch (e) {
@@ -261,15 +267,20 @@ export function startWorkers(count: number, options: WorkerOptions) {
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const { openDb } = await import('./db.ts')
   const { migrate } = await import('./migrate.ts')
+  const { evidenceCollector, evidenceOptions } = await import('./evidence.ts')
+  const { storeFromEnv, storageDir } = await import('./storage.ts')
   const databaseUrl = process.env.DATABASE_URL || undefined
   const db = await openDb({
     url: databaseUrl,
     dataDir: databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud'),
   })
   await migrate(db)
+  // Evidence goes to the same store as the API's: S3, or a CLOUD_STORAGE_DIR both can reach.
+  const store = storeFromEnv(storageDir())
   const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 1), {
     db,
     queue: createQueue(db, queueOptions()),
+    deps: { collect: evidenceCollector({ db, store, ...evidenceOptions() }) },
   })
   console.log('Mellow cloud workers: ' + workers.map((w) => w.name).join(', '))
   for (const signal of ['SIGINT', 'SIGTERM'] as const)
