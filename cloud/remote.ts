@@ -2,7 +2,7 @@ import { remoteBackend, apiUrl } from './remotebackend.ts'
 import { fingerprintKey } from './secrets.ts'
 import { startWorkers } from './worker.ts'
 
-// `npm run worker:remote` runs CLOUD_WORKERS (default 1) customer-hosted workers (#41). They reach
+// `npm run worker:remote` runs CLOUD_WORKERS (default 2) customer-hosted workers (#41). They reach
 // the cloud only through outbound HTTPS to MELLOW_API_URL with the worker token
 // MELLOW_WORKER_TOKEN, and claim only that token's project and pool. No database or storage
 // credentials. Secret references resolve from this process's environment
@@ -15,7 +15,7 @@ async function main() {
   // Fail at start rather than on the first job with secrets.
   if (process.env.MELLOW_FINGERPRINT_KEY) fingerprintKey()
   const backend = await remoteBackend({ url, token })
-  const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 1), {
+  const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 2), {
     backend,
     evidenceMaxBytes: backend.evidenceMaxBytes,
   })

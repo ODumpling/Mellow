@@ -7,7 +7,7 @@ import { createQueue } from './queue.ts'
 import { storeFromEnv, storageDir } from './storage.ts'
 import { queueOptions, startWorkers } from './worker.ts'
 
-// `npm run cloud:worker` runs CLOUD_WORKERS (default 1) workers as their own process against
+// `npm run cloud:worker` runs CLOUD_WORKERS (default 2) workers as their own process against
 // DATABASE_URL (dbBackend: database and object store reached directly).
 
 const databaseUrl = process.env.DATABASE_URL || undefined
@@ -18,7 +18,7 @@ const db = await openDb({
 await migrate(db)
 // Evidence goes to the same store as the API's: S3, or a CLOUD_STORAGE_DIR both can reach.
 const store = storeFromEnv(storageDir())
-const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 1), {
+const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 2), {
   backend: dbBackend({ db, queue: createQueue(db, queueOptions()), store }),
   evidenceMaxBytes: evidenceOptions().maxBytes,
 })
