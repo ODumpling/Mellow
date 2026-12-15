@@ -459,3 +459,17 @@ test('cookie header lines lose every value; only JSON and plain text excerpts ar
   assert.ok(excerpt('{"a":1}', 'application/problem+json; charset=utf-8'))
   assert.ok(excerpt('ok', 'text/plain;charset=utf-8'))
 })
+
+test('request checks match the real URL; only the redacted outcome is saved', async (t) => {
+  const app = await site(t)
+  const { run, saved } = await runSteps(t, app.url, [
+    { action: 'Open', target: '.', value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+    { action: 'Click', target: role('Sign in'), value: '' },
+    { action: 'Check request', target: 'api/items/' + PASSWORD, value: '200' },
+  ])
+  assert.equal(run.status, 'Passed', run.frames.at(-1)?.error)
+  const check = run.frames.at(-1)!
+  assert.match(check.actual!, /\/api\/items\/\[redacted\] → 200/)
+  assertClean('saved run', saved.at(-1)!.snapshot, [PASSWORD])
+})
