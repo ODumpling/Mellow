@@ -11,7 +11,8 @@
     "desktop": "npm run build && env -u ELECTRON_RUN_AS_NODE electron .",
     "test": "npm run build && tsx --test tests/*.test.ts",
     "browser": "playwright install chromium",
-    "smoke": "MELLOW_SMOKE=1 npm run desktop"
+    "smoke": "MELLOW_SMOKE=1 npm run desktop",
+    "bench": "tsx bench/capture.ts"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",

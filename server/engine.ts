@@ -43,7 +43,14 @@ async function perform(p: Page, s: Step, base: string) {
     }
   }
 }
-export type Control = { browser?: Browser; paused?: boolean; cancel?: boolean; once?: boolean }
+// capture: false skips screenshots and request recording (capture-cost benchmark baseline).
+export type Control = {
+  browser?: Browser
+  paused?: boolean
+  cancel?: boolean
+  once?: boolean
+  capture?: boolean
+}
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
   let i = -1,
@@ -101,6 +108,9 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     }
     p.on('requestfinished', (req) => finish(req))
     p.on('requestfailed', (req) => finish(req, req.failure()?.errorText || 'Failed'))
+    if (ctrl.capture === false)
+      for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
+        p.removeAllListeners(e)
     for (const s of r.test.steps) {
       if (ctrl.paused) {
         r.status = 'Paused'
@@ -120,25 +130,26 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       frame.end = now()
       if (ctrl.cancel) break
-      try {
-        const img = await p.screenshot({
-          type: 'jpeg',
-          quality: 62,
-          timeout: 2000,
-          mask: [p.locator('input, textarea, [contenteditable=true]')],
-          maskColor: '#c9cdd9',
-        })
-        const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
-        if (seen.has(hash)) frame.image = hash
-        else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
-          writeFileSync(join(dir, hash), img)
-          seen.add(hash)
-          bytes += img.length
-          frame.image = hash
-        } else r.truncated = true
-      } catch {
-        r.truncated = true
-      }
+      if (ctrl.capture !== false)
+        try {
+          const img = await p.screenshot({
+            type: 'jpeg',
+            quality: 62,
+            timeout: 2000,
+            mask: [p.locator('input, textarea, [contenteditable=true]')],
+            maskColor: '#c9cdd9',
+          })
+          const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+          if (seen.has(hash)) frame.image = hash
+          else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
+            writeFileSync(join(dir, hash), img)
+            seen.add(hash)
+            bytes += img.length
+            frame.image = hash
+          } else r.truncated = true
+        } catch {
+          r.truncated = true
+        }
       if (frame.error) {
         r.status = 'Failed'
         return

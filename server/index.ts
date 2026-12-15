@@ -17,6 +17,7 @@ import {
 } from '../src/model.ts'
 import { execute, record, type Control } from './engine.ts'
 import { examples, demo } from './demo.ts'
+import { reference } from './reference.ts'
 
 export async function start(port = 4173, root = resolve('.mellow')) {
   const app = Fastify()
@@ -201,6 +202,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   })
   await app.register(files, { root: resolve('dist') })
   await app.register(files, { root: images, prefix: '/images/', decorateReply: false })
+  await app.register(reference)
   app.addHook('onClose', async () => {
     for (const c of jobs.values()) {
       c.cancel = true
