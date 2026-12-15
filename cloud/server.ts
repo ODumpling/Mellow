@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCloud } from './app.ts'
 import { openDb, type Db } from './db.ts'
-import { evidenceCollector, expireEvidence } from './evidence.ts'
+import { dbBackend } from './dbbackend.ts'
+import { expireEvidence } from './evidence.ts'
 import { migrate } from './migrate.ts'
 import { createQueue, type QueueOptions } from './queue.ts'
 import { fsStore, signer, storeFromEnv, type ObjectStore } from './storage.ts'
@@ -23,7 +24,11 @@ export type CloudOptions = {
   queue?: QueueOptions
   /** In-process browser workers. Default 0. */
   workers?: number
-  worker?: Omit<WorkerOptions, 'db' | 'queue'>
+  /** How often the API interrupts attempts whose lease expired, in ms. Default half the lease, at
+   * most 5 s; 0 disables it. Workers reap too, but remote workers cannot (cloud/routes/worker.ts),
+   * so with only remote workers this is what reaps. */
+  reapMs?: number
+  worker?: Omit<WorkerOptions, 'backend'>
   /** Evidence storage. Default: storeFromEnv(storageDir) (S3 when CLOUD_S3_BUCKET is set), or a
    * temporary directory removed on close when no storageDir is given (tests). */
   store?: ObjectStore
@@ -51,21 +56,28 @@ export async function startCloud(options: CloudOptions = {}) {
     options.store ??
     (scratch ? fsStore(scratch, signer(randomBytes(32))) : storeFromEnv(options.storageDir!))
   const app = await buildCloud(
-    { db, queue, store, publicUrl: options.publicUrl },
+    {
+      db,
+      queue,
+      store,
+      publicUrl: options.publicUrl,
+      evidenceMaxBytes: options.evidence?.maxBytes,
+    },
     { logger: options.logger },
   )
   const url = await app.listen({ port: options.port ?? 0, host: options.host ?? '127.0.0.1' })
-  const collect = evidenceCollector({ db, store, maxBytes: options.evidence?.maxBytes })
   const workers = startWorkers(options.workers ?? 0, {
+    evidenceMaxBytes: options.evidence?.maxBytes,
     ...options.worker,
-    db,
-    queue,
-    deps: { collect, ...options.worker?.deps },
+    backend: dbBackend({ db, queue, store }),
   })
   const days = options.evidence?.retentionDays ?? 14
   const expire = () =>
     expireEvidence(db, store, days).catch((e) => console.error('Evidence retention failed', e))
   const retention = days > 0 ? setInterval(expire, 60 * 60 * 1000).unref() : undefined
+  const reapMs = options.reapMs ?? Math.min(5000, Math.floor(queue.leaseMs / 2))
+  const reap = () => queue.reap().catch((e) => console.error('Reaping expired leases failed', e))
+  const reaper = reapMs > 0 ? setInterval(reap, reapMs).unref() : undefined
   return {
     url,
     app,
@@ -75,6 +87,7 @@ export async function startCloud(options: CloudOptions = {}) {
     workers,
     async close() {
       clearInterval(retention)
+      clearInterval(reaper)
       await Promise.all(workers.map((w) => w.stop()))
       await app.close()
       if (!options.db) await db.close()

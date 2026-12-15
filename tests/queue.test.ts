@@ -16,6 +16,7 @@ import { bootCloud } from '../cloud/testing.ts'
 import { createQueue, type Job } from '../cloud/queue.ts'
 import { canTransition, isFinal } from '../cloud/attempts.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
+import { dbBackend } from '../cloud/dbbackend.ts'
 import { projectSecretVar } from '../cloud/secrets.ts'
 import { timeouts } from '../server/engine.ts'
 import { SCHEMA_VERSION, createStep, type StepDraft } from '../src/definition.ts'
@@ -124,7 +125,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     throw Error('Run ' + id + ' did not finish')
   }
   const worker = (options: Partial<Parameters<typeof startWorker>[0]> = {}) => {
-    const w = startWorker({ db: cloud.db, queue: cloud.queue, root, pollMs: 30, ...options })
+    const w = startWorker({ backend: dbBackend(cloud), root, pollMs: 30, ...options })
     workers.push(w)
     return w
   }
@@ -320,7 +321,7 @@ test('heartbeats keep a slow attempt; a lost lease stops it and removes its temp
   // A reaper running all the time: the 1 s step outlives the lease but the heartbeat extends it.
   const reaper = setInterval(() => void queue.reap().catch(() => {}), 50)
   t.after(() => clearInterval(reaper))
-  const w = worker({ queue, heartbeatMs: 60 })
+  const w = worker({ backend: dbBackend({ ...cloud, queue }), heartbeatMs: 60 })
   const slow = await settle(await start('slow1'))
   assert.equal(slow.status, 'passed')
   assert.equal(slow.attempts.length, 1)

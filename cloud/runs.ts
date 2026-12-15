@@ -46,6 +46,8 @@ export type ResolvedScope = {
   target: RunTarget
   environmentId: string | null
   environmentRevision: number | null
+  /** The environment revision's worker pool; null (hosted workers) for an ad-hoc target. */
+  workerPool: string | null
 }
 
 type Latest = { test: string; name: string; latest: number }
@@ -182,6 +184,7 @@ export async function resolveScope(
 
   let target = destination.target
   let environmentRevision: number | null = null
+  let workerPool: string | null = null
   if (destination.environment) {
     // Pin the revision now so later edits never change this run. Secret references stay
     // references; the worker resolves them when the attempt executes.
@@ -192,6 +195,7 @@ export async function resolveScope(
       destination.environment.revision,
     )
     environmentRevision = snapshot.revision
+    workerPool = snapshot.workerPool
     target = {
       baseUrl: snapshot.baseUrl,
       variables: snapshot.variables,
@@ -209,6 +213,7 @@ export async function resolveScope(
     target,
     environmentId: destination.environment?.id ?? null,
     environmentRevision,
+    workerPool,
   }
 }
 
@@ -276,6 +281,7 @@ export async function previewRun(
     })),
     browser: await lastBrowser(db, project),
     environment,
+    workerPool: r.workerPool,
     target: {
       baseUrl: r.target.baseUrl,
       allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
@@ -312,6 +318,7 @@ async function previewChanges(
       environment: environment
         ? { id: environment.environment, name: environment.name, revision: environment.revision }
         : null,
+      pool: r.workerPool,
       baseUrl: r.target.baseUrl,
       allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
       variables: r.target.variables ?? {},
@@ -337,13 +344,14 @@ type RunRow = {
   environmentId: string | null
   environmentRevision: number | null
   environmentName: string | null
+  workerPool: string | null
   target: RunTarget
   diagnostic: boolean
   created: number
 }
 const runColumns = `r.id::text, r.scope, r.source_run_id::text AS "sourceRunId",
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
- er.name AS "environmentName", r.target, r.diagnostic, ${ms('r.created_at')} AS created`
+ er.name AS "environmentName", r.worker_pool AS "workerPool", r.target, r.diagnostic, ${ms('r.created_at')} AS created`
 const runFrom = `runs r LEFT JOIN environment_revisions er
  ON er.project_id = r.project_id AND er.environment_id::text = r.environment_id
  AND er.number = r.environment_revision`

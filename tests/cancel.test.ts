@@ -8,7 +8,7 @@ import type { BrowserContext } from 'playwright'
 import { bootCloud } from '../cloud/testing.ts'
 import { createQueue } from '../cloud/queue.ts'
 import { isFinal } from '../cloud/attempts.ts'
-import { evidenceCollector } from '../cloud/evidence.ts'
+import { dbBackend } from '../cloud/dbbackend.ts'
 import { startWorker, sweep, type Worker, type WorkerDeps } from '../cloud/worker.ts'
 import { start as startLocal } from '../server/index.ts'
 import { memoryStore } from '../server/cloud.ts'
@@ -92,15 +92,8 @@ async function setup(t: { after(fn: () => unknown): void }) {
     }
     throw Error('Run ' + id + ' did not finish')
   }
-  const collect = evidenceCollector({ db: cloud.db, store: cloud.store })
   const worker = (deps: Partial<WorkerDeps> = {}) => {
-    const w = startWorker({
-      db: cloud.db,
-      queue: cloud.queue,
-      root,
-      pollMs: 30,
-      deps: { collect, ...deps },
-    })
+    const w = startWorker({ backend: dbBackend(cloud), root, pollMs: 30, deps })
     workers.push(w)
     return w
   }

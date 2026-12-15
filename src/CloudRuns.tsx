@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import {
   failedStates,
+  poolLabel,
   readEvents,
   type CloudEnvironment,
   type CloudListing,
@@ -461,6 +462,17 @@ export function CloudRuns({
                   </p>
                 </div>
                 <div>
+                  <small>Workers</small>
+                  <p>
+                    {poolLabel(preview.workerPool)}
+                    <label>
+                      {preview.workerPool
+                        ? 'Your workers with a token for this pool'
+                        : "Mellow's hosted workers run it"}
+                    </label>
+                  </p>
+                </div>
+                <div>
                   <small>Queue</small>
                   <p>
                     {preview.queue.ahead
@@ -524,7 +536,8 @@ export function CloudRuns({
                     {run.environmentName
                       ? run.environmentName + ' revision ' + run.environmentRevision
                       : 'Ad-hoc target'}{' '}
-                    · {run.target.baseUrl} · {date(run.created)} · {countLine(run.counts)}
+                    · {run.target.baseUrl} · {poolLabel(run.workerPool)} · {date(run.created)} ·{' '}
+                    {countLine(run.counts)}
                   </label>
                 </div>
                 {['queued', 'running'].includes(run.status) && (

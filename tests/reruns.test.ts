@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootCloud } from '../cloud/testing.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
-import { evidenceCollector } from '../cloud/evidence.ts'
+import { dbBackend } from '../cloud/dbbackend.ts'
 import { diffInputs, type Inputs } from '../cloud/reruns.ts'
 import { projectSecretVar } from '../cloud/secrets.ts'
 import { timeouts } from '../server/engine.ts'
@@ -65,10 +65,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
     rmSync(root, { recursive: true, force: true })
     delete process.env[secretVar]
   })
-  const collect = evidenceCollector({ db: cloud.db, store: cloud.store })
-  workers.push(
-    startWorker({ db: cloud.db, queue: cloud.queue, root, pollMs: 30, deps: { collect } }),
-  )
+  workers.push(startWorker({ backend: dbBackend(cloud), root, pollMs: 30 }))
   async function upload(number: number, token = cloud.token) {
     const res = await cloud.call('/v1/tests/basket/versions/' + number, {
       method: 'PUT',
@@ -382,6 +379,7 @@ test('changed inputs compare runners and secrets only when both are known', () =
     version: 1,
     runner: 'mellow/0.1.0 chromium/1',
     environment: { id: 'e', name: 'Staging', revision: 1 },
+    pool: null,
     baseUrl: 'https://s.example.com/',
     allowedHosts: ['s.example.com'],
     variables: { a: '1', gone: 'x' },

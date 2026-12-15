@@ -182,6 +182,62 @@ Secrets are stored as references, never values: `password=env:STAGING_PASSWORD` 
 
 Workers use `loadRevision` ([cloud/environments.ts](cloud/environments.ts)), `resolveSecrets` with a pluggable `SecretProvider` ([cloud/secrets.ts](cloud/secrets.ts)) and `guardHosts` ([cloud/hostguard.ts](cloud/hostguard.ts)). The API never imports the secret resolver.
 
+### Worker pools and worker tokens
+
+Environments on a private network run on a **customer worker pool** instead of the hosted workers. An environment's **Worker pool** field (`workerPool` in the API: lowercase letters, digits and dashes; empty or `null` for hosted workers) is part of its revision, so changing it writes a new revision. Runs, attempts and jobs record the pool when they are queued: a rerun pinned to the original revision keeps that revision's pool, and a rerun against another revision lists a changed pool among its changed inputs (`Workers: Pool onprem → Hosted workers`). The run preview and every run show `workerPool`; the app shows **Hosted workers** or **Pool onprem**. Hosted workers claim only jobs without a pool, and a pool's workers claim only that project's jobs for that pool (`queue.claim(worker, runner, { project, pool })`, or `startWorker({ pool })`); per-environment concurrency limits apply to both. Jobs of a pool wait until one of its workers claims them. Run a pool's workers with `npm run worker:remote` (see below).
+
+A pool's workers authenticate with **worker tokens**, kept apart from project API tokens: each is scoped to one project and one pool, stored only as a SHA-256 hash and shown once when created. A worker token is refused by the project API, and a project token is not a worker token. `authenticateWorker` ([cloud/workertokens.ts](cloud/workertokens.ts)) returns a token's `{ project, pool }`, or nothing once it is revoked. Manage them with the project token:
+
+| Endpoint                       | Purpose                                                                            |
+| ------------------------------ | ---------------------------------------------------------------------------------- |
+| `POST /v1/worker-tokens`       | `{ "pool": "onprem", "name": "Office" }`. Returns the token with its value, once.  |
+| `GET /v1/worker-tokens`        | The project's worker tokens with pool, prefix, last use and revocation; no values. |
+| `DELETE /v1/worker-tokens/:id` | Revoke. Workers using it can no longer authenticate.                               |
+
+### Customer-hosted worker
+
+A customer-hosted worker runs inside your network, next to the environments it tests, and reaches the cloud only through outbound HTTPS. It has no database or storage credentials: it claims, reports and uploads evidence through the worker API with a worker token, and runs only that token's project and pool.
+
+1. Create a worker token for the pool with the project API token: `POST /v1/worker-tokens` with `{ "pool": "onprem", "name": "Office" }`. Keep the returned `token`; it is shown once.
+2. Set the pool on each environment the worker should run: **Worker pool** `onprem` on the **Cloud** page, or `"workerPool": "onprem"` in the API. Runs against it now wait for that pool's workers; hosted workers never take them.
+3. Start the worker on a host that can reach those environments:
+
+```sh
+MELLOW_API_URL=https://mellow.example.com MELLOW_WORKER_TOKEN=mlwk_… \
+MELLOW_FINGERPRINT_KEY=… MELLOW_SECRET_<PROJECT>__STAGING_PASSWORD=… \
+npm run worker:remote
+```
+
+| Variable                          | Default               | Purpose                                                                     |
+| --------------------------------- | --------------------- | --------------------------------------------------------------------------- |
+| `MELLOW_API_URL`                  | required              | Cloud API origin. `https://`; `http://` only to `localhost` or `127.0.0.1`. |
+| `MELLOW_WORKER_TOKEN`             | required              | Worker token of the pool (`mlwk_…`).                                        |
+| `CLOUD_WORKERS`                   | `1`                   | Workers in this process, each with its own Chromium.                        |
+| `MELLOW_WORKER_TMP`               | `<tmp>/mellow-worker` | Root for per-attempt temporary evidence.                                    |
+| `MELLOW_FINGERPRINT_KEY`          | none                  | HMAC key (16+ characters) of secret fingerprints. Needed for secrets.       |
+| `MELLOW_SECRET_<PROJECT>__<NAME>` | none                  | Value of the secret reference `env:<NAME>` (see Cloud environments).        |
+
+The worker learns the lease and the evidence cap from the API at start and exits if the token is refused. It needs outbound HTTPS to `MELLOW_API_URL` and access to the hosts its tests target (each environment's base URL and allowed hosts); it accepts no inbound connections. Evidence objects are uploaded to the API, which writes them to the cloud's store, so the worker needs no route to S3.
+
+How it is secured:
+
+- **Tokens.** Worker routes (`/v1/worker/…`, [cloud/routes/worker.ts](cloud/routes/worker.ts)) accept only worker tokens, and project routes refuse them. Every request checks the token, so a revoked token is refused on its next request.
+- **Scope.** The pool comes from the token, never the request. Every attempt operation looks the attempt up by ID and checks the token's project and pool and the worker that claimed it (`Mellow-Worker` header); anything else is not found. The pool is the trust boundary: `Mellow-Worker` names a worker but is not a credential, so anyone holding the pool's token can act for any of its workers. The test version and environment revision come from the attempt, not the request, and evidence is written under the attempt's own prefix with object names and SHA-256 hashes checked and the cap enforced on the server (`CLOUD_EVIDENCE_MAX_BYTES`).
+- **Secrets.** The API returns the environment revision with secret references unresolved. The worker resolves them from its own environment, and only HMAC fingerprints are sent back. The worker never sends a resolved value as such, but anything the application shows or receives can carry one into the evidence it reports: step results and errors, captured requests and screenshots. Redacting those is tracked in #27. The egress guard and per-attempt proxy apply as on hosted workers. Use the same `MELLOW_FINGERPRINT_KEY` as other workers of the project if reruns should compare fingerprints across them.
+- **Leases.** The cloud reaps expired leases itself, every few seconds even with `CLOUD_WORKERS=0`. A worker that loses its network is interrupted after the lease, and its job dispatched again if no step started. Requests time out and transient failures are retried, so a brief outage neither finishes nor interrupts an attempt. Cancel requests arrive with the heartbeat (every 2 s at most), with no `LISTEN` connection.
+
+| Endpoint (worker token)                                | Purpose                                                                      |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `GET /v1/worker`                                       | The token's project and pool, the lease and the evidence cap.                |
+| `POST /v1/worker/claim`                                | `{ "runner" }`. Claim the pool's next job, or `{ "job": null }`.             |
+| `POST /v1/worker/attempts/:id/heartbeat`               | Extend the lease. `{ held, cancelRequested }`.                               |
+| `POST /v1/worker/attempts/:id/step-started`            | Record that execution began. `{ started }`; false means do not run it.       |
+| `POST /v1/worker/attempts/:id/{progress,fingerprints}` | Live step progress; secret fingerprints.                                     |
+| `POST /v1/worker/attempts/:id/{finish,interrupt}`      | Report the outcome, or give the job up.                                      |
+| `GET /v1/worker/attempts/:id/{test,revision,cancel}`   | Pinned test version; pinned environment revision (references only); cancel.  |
+| `PUT /v1/worker/attempts/:id/evidence`                 | The bundle built by the worker: index plus base64 objects.                   |
+| `POST /v1/worker/states`                               | `{ attemptIds }`: states of the pool's attempts among them (temp-dir sweep). |
+
 ### Cloud runs
 
 ```sh
@@ -213,13 +269,13 @@ curl -N -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4180/v1/runs/<run id>
 
 The attempt **Report** ([src/CloudReport.tsx](src/CloudReport.tsx)) opens at the failed or interrupted step and loads its screenshot and requests first, its neighbours next and other steps when selected. It marks steps a cancel or failure kept from running as not run and counts evidence left out under the size cap. Passing attempts show their step summary only.
 
-The queue lives in PostgreSQL ([cloud/queue.ts](cloud/queue.ts)); there is no separate broker. Workers ([cloud/worker.ts](cloud/worker.ts)) claim jobs with `FOR UPDATE SKIP LOCKED`, at most `CLOUD_ENV_CONCURRENCY` running per project environment (or per target origin without an environment), and heartbeat a lease while executing. Each worker keeps one Chromium and gives every attempt a fresh browser context and its own temporary directory, both removed when the attempt ends. Attempt states are `queued`, `running`, `passed`, `failed`, `cancelled`, `infrastructure_error` and `interrupted` ([cloud/attempts.ts](cloud/attempts.ts)). When a lease expires the attempt becomes `interrupted`; a new attempt is queued only if no step had started (at most three dispatch tries), so a test that may have changed data is never repeated automatically. Workers delete temporary directories of attempts their database knows and that are no longer running, on start, after interrupting attempts and every minute while idle. Directories of attempts the database does not know are kept for 24 hours, so cloud instances that share `MELLOW_WORKER_TMP` with separate databases never delete each other's. `npm run cloud:worker` runs workers as their own process against `DATABASE_URL` (PGlite data cannot be shared between processes) and the same evidence store.
+The queue lives in PostgreSQL ([cloud/queue.ts](cloud/queue.ts)); there is no separate broker. Workers ([cloud/worker.ts](cloud/worker.ts)) claim jobs with `FOR UPDATE SKIP LOCKED`, at most `CLOUD_ENV_CONCURRENCY` running per project environment (or per target origin without an environment), and heartbeat a lease while executing. Each worker keeps one Chromium and gives every attempt a fresh browser context and its own temporary directory, both removed when the attempt ends. Attempt states are `queued`, `running`, `passed`, `failed`, `cancelled`, `infrastructure_error` and `interrupted` ([cloud/attempts.ts](cloud/attempts.ts)). When a lease expires the attempt becomes `interrupted`; a new attempt is queued only if no step had started (at most three dispatch tries), so a test that may have changed data is never repeated automatically. Workers delete temporary directories of attempts their database knows and that are no longer running, on start, after interrupting attempts and every minute while idle. Directories of attempts the database does not know are kept for 24 hours, so cloud instances that share `MELLOW_WORKER_TMP` with separate databases never delete each other's. `npm run cloud:worker` runs workers as their own process against `DATABASE_URL` (PGlite data cannot be shared between processes) and the same evidence store. Workers reach the queue, database and evidence store only through a backend interface ([cloud/workerbackend.ts](cloud/workerbackend.ts)); the database-backed one is [cloud/dbbackend.ts](cloud/dbbackend.ts) and the HTTPS one of customer-hosted workers [cloud/remotebackend.ts](cloud/remotebackend.ts). The API also reaps expired leases itself, so jobs of remote workers are reaped with `CLOUD_WORKERS=0`. Workers build evidence bundles and resolve secrets themselves.
 
 ### Cloud reruns and comparison
 
 `POST /v1/runs` with `rerun: { runId, itemIds?, version? }` runs tests of a finished run again (default: all of them), pinned to their original inputs: each test at the version it ran, the original environment revision (or ad-hoc target) and, as the requested runner, the runner the original attempt used. `version: "latest"` and an explicit `environment` or `target` are the opt-outs. Each new item links to the item and attempt it re-runs (`sourceItemId`, `sourceAttemptId`); the original run, its attempts and their evidence are never changed, and the rerun gets its own attempts and bundles. Workers run their own runner, so a different runner shows up as a changed input rather than being faked; the preview lists it first when this project's workers last reported a runner other than the original's.
 
-Each rerun item lists its **changed inputs** against the attempt it re-runs: test version, runner, environment and revision, base URL, allowed hosts, and variables, secret references and secrets by name only (`added`, `removed`, `changed`). Workers keep each resolved secret's HMAC fingerprint on the attempt (never a value; never returned), so a rotated secret shows as `Secret password changed`. The preview lists the same changes before anything is queued; secrets are compared once the rerun executes.
+Each rerun item lists its **changed inputs** against the attempt it re-runs: test version, runner, environment and revision, worker pool, base URL, allowed hosts, and variables, secret references and secrets by name only (`added`, `removed`, `changed`). Workers keep each resolved secret's HMAC fingerprint on the attempt (never a value; never returned), so a rotated secret shows as `Secret password changed`. The preview lists the same changes before anything is queued; secrets are compared once the rerun executes.
 
 | Endpoint                                  | Purpose                                                                                                                             |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |

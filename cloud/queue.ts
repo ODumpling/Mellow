@@ -6,6 +6,8 @@ import type { Db, Queryable } from './db.ts'
 // test execution) and, for each, a first attempt and a job. Workers claim jobs with SELECT … FOR UPDATE SKIP LOCKED, holding a lease that their
 // heartbeat extends. A job whose lease expires is reaped: its attempt becomes `interrupted` and,
 // when no step had started, a new attempt is queued (a dispatch retry, bounded by maxDispatches).
+// A job queued for a worker pool (the environment revision's, #39) is claimed only by that pool's
+// workers; hosted workers claim only jobs without a pool.
 
 /** Where a run executes. `variables` resolve `{{name}}` references; `allowedHosts` (exact host
  * names or `*.example.com`) restricts every browser request when given. */
@@ -31,6 +33,8 @@ export type Job = {
   environmentId: string | null
   environmentRevision: number | null
   environmentKey: string
+  /** The worker pool it was queued for; null for hosted workers. */
+  workerPool: string | null
   /** The run target snapshot stored when the run was enqueued. */
   target: RunTarget
   /** Attempt number within the item, and its dispatch try (1 unless retried before execution). */
@@ -65,6 +69,8 @@ export type EnqueueInput = {
   target: RunTarget
   environmentId?: string | null
   environmentRevision?: number | null
+  /** The worker pool whose workers run its jobs (the environment revision's). Null: hosted. */
+  workerPool?: string | null
   /** Concurrency limit for the run's environment. Defaults to the queue's limit. */
   concurrency?: number
   /** Upload detailed evidence even when attempts pass. */
@@ -82,6 +88,9 @@ export type QueueOptions = {
 
 export type Queue = ReturnType<typeof createQueue>
 
+/** A customer worker pool: its workers claim only jobs of this project queued for this pool. */
+export type WorkerPool = { project: string; pool: string }
+
 /** Jobs that share a key share a concurrency limit: the environment, else the target's origin. */
 export const environmentKey = (input: Pick<EnqueueInput, 'environmentId' | 'target'>) =>
   input.environmentId ? 'env:' + input.environmentId : 'url:' + new URL(input.target.baseUrl).origin
@@ -90,7 +99,8 @@ const jobColumns = `j.id::text, j.attempt_id::text AS "attemptId", a.run_id::tex
  a.item_id::text AS "itemId", j.project_id::text AS "projectId", i.test_id AS "testId",
  a.test_version AS version,
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
- j.environment_key AS "environmentKey", r.target, a.number AS attempt, a.dispatch,
+ j.environment_key AS "environmentKey", j.worker_pool AS "workerPool", r.target,
+ a.number AS attempt, a.dispatch,
  r.diagnostic`
 const jobFrom = `jobs j JOIN attempts a ON a.id = j.attempt_id JOIN runs r ON r.id = a.run_id
  JOIN run_items i ON i.id = a.item_id`
@@ -104,19 +114,20 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
   async function addAttempt(
     tx: Queryable,
     item: { run: string; item: string; project: string; version: number },
-    job: { environment_key: string; max_concurrency: number },
+    job: { environment_key: string; max_concurrency: number; worker_pool: string | null },
     dispatch = 1,
   ) {
     const [attempt] = await tx.query<{ id: string }>(
-      `INSERT INTO attempts (run_id, item_id, project_id, number, dispatch, test_version)
- SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5 FROM attempts WHERE item_id = $2
+      `INSERT INTO attempts (run_id, item_id, project_id, number, dispatch, test_version,
+ worker_pool)
+ SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5, $6 FROM attempts WHERE item_id = $2
  RETURNING id::text`,
-      [item.run, item.item, item.project, dispatch, item.version],
+      [item.run, item.item, item.project, dispatch, item.version, job.worker_pool],
     )
     await tx.query(
-      `INSERT INTO jobs (project_id, attempt_id, environment_key, max_concurrency)
- VALUES ($1, $2, $3, $4)`,
-      [item.project, attempt.id, job.environment_key, job.max_concurrency],
+      `INSERT INTO jobs (project_id, attempt_id, environment_key, max_concurrency, worker_pool)
+ VALUES ($1, $2, $3, $4, $5)`,
+      [item.project, attempt.id, job.environment_key, job.max_concurrency, job.worker_pool],
     )
     return attempt.id
   }
@@ -142,11 +153,12 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       test_version: number
       environment_key: string
       max_concurrency: number
+      worker_pool: string | null
     }>(
       `DELETE FROM jobs j USING attempts a WHERE j.id = $1 AND a.id = j.attempt_id
  AND j.state = 'claimed' AND ($2::text IS NULL OR j.worker_id = $2)
  RETURNING j.attempt_id::text, a.run_id::text, a.item_id::text, j.project_id::text, a.test_version,
- j.environment_key, j.max_concurrency`,
+ j.environment_key, j.max_concurrency, j.worker_pool`,
       [jobId, worker],
     )
     if (!job) return false
@@ -188,8 +200,8 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       const insert = async (q: Queryable) => {
         const [run] = await q.query<{ id: string }>(
           `INSERT INTO runs (project_id, environment_id, environment_revision, target, scope,
- source_run_id, diagnostic) VALUES ($1, $2, $3, $4::text::jsonb, $5::text::jsonb, $6, $7)
- RETURNING id::text`,
+ source_run_id, diagnostic, worker_pool)
+ VALUES ($1, $2, $3, $4::text::jsonb, $5::text::jsonb, $6, $7, $8) RETURNING id::text`,
           [
             input.project,
             input.environmentId ?? null,
@@ -198,11 +210,13 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
             JSON.stringify(input.scope ?? { kind: 'test' }),
             input.sourceRun ?? null,
             input.diagnostic ?? false,
+            input.workerPool ?? null,
           ],
         )
         const job = {
           environment_key: environmentKey(input),
           max_concurrency: input.concurrency ?? concurrency,
+          worker_pool: input.workerPool ?? null,
         }
         for (const [position, it] of items.entries()) {
           const [item] = await q.query<{ id: string }>(
@@ -234,15 +248,24 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
      * Claim the oldest queued job whose environment is below its concurrency limit, counted from
      * jobs currently claimed (running attempts) in the same project and environment. Claims are
      * serialised by an advisory lock so concurrent workers never both take the last free slot.
+     * Hosted workers (no `pool`) claim only jobs without a pool; a pool's workers claim only jobs
+     * of that project queued for that pool.
      */
-    async claim(worker: string, runnerVersion: string): Promise<Job | undefined> {
+    async claim(
+      worker: string,
+      runnerVersion: string,
+      pool: WorkerPool | null = null,
+    ): Promise<Job | undefined> {
       return db.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(200)')
         const [next] = await tx.query<{ id: string; attempt_id: string }>(
           `SELECT j.id::text, j.attempt_id::text FROM jobs j WHERE j.state = 'queued'
+ AND CASE WHEN $1::text IS NULL THEN j.worker_pool IS NULL
+ ELSE j.project_id::text = $1 AND j.worker_pool = $2 END
  AND (SELECT count(*) FROM jobs c WHERE c.state = 'claimed' AND c.project_id = j.project_id
  AND c.environment_key = j.environment_key) < j.max_concurrency
  ORDER BY j.seq LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,
+          [pool?.project ?? null, pool?.pool ?? null],
         )
         if (!next) return undefined
         await tx.query(
