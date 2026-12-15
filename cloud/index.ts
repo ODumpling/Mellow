@@ -1,4 +1,5 @@
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { createProject } from './auth.ts'
 import { openDb } from './db.ts'
 import { migrate } from './migrate.ts'
@@ -39,6 +40,8 @@ async function main() {
     return
   }
   if (command) throw Error('Unknown command ' + command)
+  const webDir = resolve('dist')
+  const hasWebUi = existsSync(join(webDir, 'cloud.html'))
   const cloud = await startCloud({
     databaseUrl,
     dataDir,
@@ -48,6 +51,7 @@ async function main() {
     workers: Number(process.env.CLOUD_WORKERS ?? 2),
     storageDir: storageDir(),
     publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
+    webDir: hasWebUi ? webDir : undefined,
     evidence: evidenceOptions(),
   })
   // First start: create a project so a token is available straight away. Shown only once.
@@ -57,9 +61,9 @@ async function main() {
     console.log('Created project ' + project.name + '. API token (shown once): ' + token)
   }
   console.log(
-    'Mellow cloud API ready at ' +
+    'Mellow cloud ready at ' +
       cloud.url +
-      ' (' +
+      (hasWebUi ? ' (Web UI + API, ' : ' (API only — run `npm run build` for Web UI, ') +
       where +
       ', ' +
       cloud.workers.length +

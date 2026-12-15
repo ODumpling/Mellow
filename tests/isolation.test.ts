@@ -175,9 +175,50 @@ test('projects and tenants are isolated on every route', async (t) => {
   ok(await call('/v1/runs/' + purgedA.id + '/cancel', { token: A, body: {} }))
   ok(await call('/v1/purge', { token: A, body: { runIds: [purgedA.id] } }))
   secretIds.add(purgedA.id)
+  const tokenA = ok(await call('/v1/tokens', { token: A, body: { name: 'A CI token' } }), 201)
+  const ghA = ok(
+    await call('/v1/integrations', {
+      token: A,
+      body: {
+        provider: 'github',
+        name: 'A GitHub',
+        enabled: true,
+        config: { owner: 'acme-a', repo: 'web-a', suiteId: suite.id, environmentId: env.id },
+      },
+    }),
+    201,
+  )
+  const adoA = ok(
+    await call('/v1/integrations', {
+      token: A,
+      body: {
+        provider: 'azure_devops',
+        name: 'A ADO',
+        enabled: true,
+        config: {
+          organization: 'org-a',
+          project: 'proj-a',
+          repository: 'repo-a',
+          suiteId: suite.id,
+          environmentId: env.id,
+        },
+      },
+    }),
+    201,
+  )
   const manifest = ok(await call(`/v1/runs/${run1.id}/attempts/${attempt1}/evidence`, { token: A }))
   const object = manifest.objects[0] as { name: string; url: string }
-  for (const id of [projectA, env.id, suite.id, workerA.id, poolY.id, tester.member.userId])
+  for (const id of [
+    projectA,
+    env.id,
+    suite.id,
+    workerA.id,
+    poolY.id,
+    tester.member.userId,
+    tokenA.id,
+    ghA.id,
+    adoA.id,
+  ])
     secretIds.add(id)
   for (const id of [adminA.id, run1.id, run2.id, run3.id, attempt1, attempt2]) secretIds.add(id)
   secretIds.add(run3.attempts[0].id)
@@ -248,6 +289,24 @@ test('projects and tenants are isolated on every route', async (t) => {
   /** One check per route. `write` checks change B and run after every read check. */
   const checks: Record<string, { write?: true; run: (who: Who) => Promise<void> }> = {
     'GET /health': { run: async () => void ok(await call('/health')) },
+    'GET /v1/auth-config': {
+      run: async () => {
+        const cfg = ok(await call('/v1/auth-config'))
+        assert.equal(typeof cfg.allowRegistration, 'boolean')
+      },
+    },
+    'GET /v1/admin/settings': {
+      run: async (w) => {
+        const cfg = ok(await call('/v1/admin/settings', w))
+        assert.equal(typeof cfg.allowRegistration, 'boolean')
+      },
+    },
+    'PUT /v1/admin/settings': {
+      write: true,
+      run: async (w) => {
+        ok(await call('/v1/admin/settings', { ...w, method: 'PUT', body: { allowRegistration: true } }))
+      },
+    },
     'POST /v1/sign-in': {
       // A user of B only cannot sign in to A, and is not told about it.
       run: async () => {
@@ -256,6 +315,138 @@ test('projects and tenants are isolated on every route', async (t) => {
         })
         assert.equal(r.status, 409, r.text)
         assert.ok(!r.text.includes(projectA))
+      },
+    },
+    'POST /v1/sign-up': {
+      write: true,
+      // Self-registration creates a brand new isolated project, never seeing A.
+      run: async () => {
+        const r = ok(
+          await call('/v1/sign-up', {
+            body: {
+              name: 'New User',
+              email: 'signup@c.example',
+              password: 'secure-password-123',
+              projectName: 'Tenant C',
+            },
+          }),
+          201,
+        )
+        assert.notEqual(r.project.id, projectA)
+        assert.deepEqual(ok(await call('/v1/tests', { token: r.token })), [])
+      },
+    },
+    'GET /v1/tokens': {
+      run: async (w) => {
+        const list = ok(await call('/v1/tokens', w)) as { id: string }[]
+        assert.ok(!list.some((x) => x.id === tokenA.id))
+      },
+    },
+    'POST /v1/tokens': {
+      write: true,
+      run: async (w) => {
+        const created = ok(await call('/v1/tokens', { ...w, body: { name: 'B token' } }), 201)
+        assert.equal(ok(await call('/v1/project', { token: created.token })).id, b.project.id)
+      },
+    },
+    'DELETE /v1/tokens/:id': {
+      run: async (w) => notFound(await call('/v1/tokens/' + tokenA.id, { ...w, method: 'DELETE' })),
+    },
+    'DELETE /v1/suites/:id': {
+      run: async (w) => notFound(await call('/v1/suites/' + suite.id, { ...w, method: 'DELETE' })),
+    },
+    'GET /v1/integrations': {
+      run: async (w) => assert.deepEqual(ok(await call('/v1/integrations', w)), []),
+    },
+    'GET /v1/integrations/:id': {
+      run: async (w) => notFound(await call('/v1/integrations/' + ghA.id, w)),
+    },
+    'POST /v1/integrations': {
+      write: true,
+      run: async (w) => {
+        // Cannot point a B integration at A's suite or environment.
+        notFound(
+          await call('/v1/integrations', {
+            ...w,
+            body: {
+              provider: 'github',
+              name: 'Bad target',
+              config: { owner: 'b', repo: 'b', suiteId: suite.id },
+            },
+          }),
+        )
+        notFound(
+          await call('/v1/integrations', {
+            ...w,
+            body: {
+              provider: 'github',
+              name: 'Bad env',
+              config: { owner: 'b', repo: 'b', environmentId: env.id },
+            },
+          }),
+        )
+        ok(
+          await call('/v1/integrations', {
+            ...w,
+            body: {
+              provider: 'github',
+              name: 'B GitHub',
+              config: { owner: 'acme-b', repo: 'web-b' },
+            },
+          }),
+          201,
+        )
+      },
+    },
+    'PUT /v1/integrations/:id': {
+      run: async (w) =>
+        notFound(
+          await call('/v1/integrations/' + ghA.id, {
+            ...w,
+            method: 'PUT',
+            body: {
+              provider: 'github',
+              name: 'Hijack',
+              config: { owner: 'b', repo: 'b' },
+            },
+          }),
+        ),
+    },
+    'DELETE /v1/integrations/:id': {
+      run: async (w) =>
+        notFound(await call('/v1/integrations/' + ghA.id, { ...w, method: 'DELETE' })),
+    },
+    'POST /v1/integrations/:id/rotate-secret': {
+      run: async (w) =>
+        notFound(await call('/v1/integrations/' + ghA.id + '/rotate-secret', { ...w, body: {} })),
+    },
+    'POST /v1/integrations/:id/test': {
+      run: async (w) =>
+        notFound(await call('/v1/integrations/' + ghA.id + '/test', { ...w, body: {} })),
+    },
+    'POST /v1/integrations/:id/trigger': {
+      run: async (w) =>
+        notFound(await call('/v1/integrations/' + ghA.id + '/trigger', { ...w, body: {} })),
+    },
+    'GET /v1/integrations/:id/deliveries': {
+      run: async (w) => notFound(await call('/v1/integrations/' + ghA.id + '/deliveries', w)),
+    },
+    'GET /v1/integrations/:id/pipeline': {
+      run: async (w) => notFound(await call('/v1/integrations/' + ghA.id + '/pipeline', w)),
+    },
+    'POST /webhooks/github/:id': {
+      run: async () => {
+        // Unauthenticated webhook without A's secret is rejected with 401.
+        const r = await call('/webhooks/github/' + ghA.id, { body: { zen: 'hi' } })
+        assert.equal(r.status, 401, r.text)
+      },
+    },
+    'POST /webhooks/azure-devops/:id': {
+      run: async () => {
+        const r = await call('/webhooks/azure-devops/' + adoA.id, {
+          body: { eventType: 'git.push' },
+        })
+        assert.equal(r.status, 401, r.text)
       },
     },
     'GET /v1/project': {

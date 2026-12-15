@@ -15,6 +15,7 @@
     "bench": "tsx bench/capture.ts",
     "bench:report": "npm run build && tsx bench/report.ts",
     "cloud": "tsx cloud/index.ts",
+    "cloud:dev": "npm run build && npm run cloud",
     "cloud:worker": "tsx cloud/workers.ts",
     "worker:remote": "tsx cloud/remote.ts"
   },
