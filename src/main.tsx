@@ -101,7 +101,14 @@ import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
 import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
-import { describeStep, moveStep, setDisabled } from './editor'
+import {
+  describeStep,
+  insertRecorded,
+  moveStep,
+  setDisabled,
+  type RecordPlace,
+  type ReplayFailure,
+} from './editor'
 import { useUndo } from './useUndo'
 import './style.css'
 type State = {
@@ -112,6 +119,10 @@ type State = {
   recording: boolean
   paused: boolean
   steps: Step[]
+  /** Where the editor inserts the recorded steps. */
+  place?: RecordPlace
+  /** The replay before recording stopped at this step. The recording window is paused. */
+  replayFailed?: ReplayFailure
   picker?: PickerState
   inspector?: InspectorState
   /** Plain variables that look like secrets, offered for the secret store. */
@@ -584,10 +595,11 @@ function App() {
   )
   const head = draft ? 'Test editor' : run ? 'Run report' : page
   const lock = rec || busy || picking
-  const repair = (s: Step) =>
+  const repair = (s: Step, on?: string) =>
     guard(async () => {
       if (!draft) return
-      const env = state.envs.some((e) => e.id === findings?.env) ? findings!.env : selected?.id
+      const env =
+        on ?? (state.envs.some((e) => e.id === findings?.env) ? findings!.env : selected?.id)
       wait(true)
       try {
         await api('picker', { env, steps: activeSteps(draft), step: s.id })
@@ -596,6 +608,81 @@ function App() {
         wait(false)
       }
     })
+  /**
+   * Record from step N: replay the steps through `draft.steps[after]` (the last step by default) in
+   * the recording window, after the Run to here data-change warning, then capture new steps after
+   * it. A test that does not start with Open records from the environment's start page and gains
+   * an Open step at the end, as runs of it would not open that page.
+   */
+  async function startRecording(after?: number) {
+    if (!draft) return
+    if (!selected) throw Error('Create an environment first')
+    const open = async (body: object) => {
+      wait(true)
+      try {
+        await api('record', body)
+        setRec(true)
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    }
+    if (draft.steps[0]?.action !== 'Open') {
+      if (after !== undefined) throw Error('Start the test with an Open step to record from a step')
+      return open({ env: selected.id })
+    }
+    const id = draft.steps[after ?? draft.steps.length - 1].id
+    const steps = activeSteps(draft)
+    const through = steps.findIndex((s) => s.id === id)
+    if (through < 0) throw Error('Choose a case that executes this step')
+    const target = {
+      env: selected.id,
+      steps,
+      after: id,
+      ...(draft.id ? { test: draft.id } : {}),
+      ...(draft.cases && activeId ? { caseId: activeId } : {}),
+    }
+    const { risks } = await api<{ risks: Risk[] }>('record/risks', target)
+    if (!risks.length) return open(target)
+    confirmRun({
+      steps,
+      through,
+      risks,
+      record: true,
+      run: () =>
+        guard(async () => {
+          confirmRun(undefined)
+          await open({ ...target, confirmed: true })
+        }),
+    })
+  }
+  /** Closes the recording window. Keeps the recorded steps at their place unless `discard`. */
+  async function finishRecording(discard = false) {
+    if (!draft) return
+    wait(true)
+    try {
+      const { steps: extra, place } = await api<{ steps: Step[]; place: RecordPlace }>('finish', {})
+      if (!discard && extra.length)
+        changes.change({ steps: insertRecorded(draft.steps, extra, place) })
+      setRec(false)
+      await refresh()
+    } finally {
+      wait(false)
+    }
+  }
+  // Recording replays the test first only when it starts with Open, like its runs.
+  const recordsFrom = draft?.steps[0]?.action === 'Open'
+  const failedAt = state.replayFailed
+    ? (draft?.steps.findIndex((s) => s.id === state.replayFailed!.step) ?? -1)
+    : -1
+  // Recorded steps go after this many existing steps, or at the end when undefined.
+  const placed = (id?: string) => (id ? (draft?.steps.findIndex((s) => s.id === id) ?? -1) : -1)
+  const placeAt =
+    placed(state.place?.before) >= 0
+      ? placed(state.place?.before)
+      : placed(state.place?.after) >= 0
+        ? placed(state.place?.after) + 1
+        : undefined
   const closePicker = () =>
     guard(async () => {
       await api('picker/close', {})
@@ -899,38 +986,23 @@ function App() {
                   <button
                     disabled={busy || picking || inspecting}
                     className={rec ? 'stop' : ''}
-                    onClick={() =>
-                      guard(async () => {
-                        wait(true)
-                        try {
-                          if (rec) {
-                            const extra = await api<Step[]>('finish', {})
-                            if (extra.length) changes.change({ steps: [...draft.steps, ...extra] })
-                            setRec(false)
-                          } else {
-                            if (!selected) throw Error('Create an environment first')
-                            // Without an Open step the recorder starts at the base URL and adds one.
-                            const start = draft.steps[0]
-                            await api('record', {
-                              env: selected.id,
-                              path: start?.action === 'Open' ? start.target : undefined,
-                            })
-                            setRec(true)
-                          }
-                        } finally {
-                          wait(false)
-                        }
-                      })
+                    title={
+                      rec || !recordsFrom
+                        ? undefined
+                        : 'Replay the test through its last step, then record new steps after it'
                     }
+                    onClick={() => guard(() => (rec ? finishRecording() : startRecording()))}
                   >
                     {rec ? <Square /> : <Disc color="#dc2626" />}
                     {rec
                       ? 'Finish recording (' + state.steps.length + ')'
                       : busy
                         ? 'Opening browser…'
-                        : 'Record steps'}
+                        : recordsFrom
+                          ? 'Record from step ' + draft.steps.length
+                          : 'Record steps'}
                   </button>
-                  {rec && (
+                  {rec && !state.replayFailed && (
                     <button
                       onClick={() =>
                         guard(async () => {
@@ -944,12 +1016,55 @@ function App() {
                     </button>
                   )}
                 </div>
+                {rec && state.replayFailed && (
+                  <div className="targetWarning row" role="region" aria-label="Replay stopped">
+                    <TriangleAlert />
+                    <span className="grow">
+                      {state.replayFailed.error} Recording is paused before step {failedAt + 1}.
+                      Repair the step, or record from here: new steps go before it.
+                    </span>
+                    {failedAt >= 0 && (
+                      <button
+                        onClick={() =>
+                          guard(async () => {
+                            const env = selected?.id
+                            await finishRecording(true)
+                            await repair(draft.steps[failedAt], env)
+                          })
+                        }
+                      >
+                        <Crosshair />
+                        Repair step {failedAt + 1}
+                      </button>
+                    )}
+                    <button
+                      onClick={() =>
+                        guard(async () => {
+                          await api('record/continue', {})
+                          await refresh()
+                        })
+                      }
+                    >
+                      <Disc color="#dc2626" />
+                      Record from here
+                    </button>
+                    <button onClick={() => guard(() => finishRecording(true))}>Cancel</button>
+                  </div>
+                )}
                 <p>
-                  {rec && state.paused
-                    ? 'Paused. Explore freely: nothing is captured until you resume.'
-                    : rec
-                      ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
-                      : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
+                  {rec && state.replayFailed
+                    ? 'Nothing is captured until you choose Record from here.'
+                    : rec && state.paused
+                      ? 'Paused. Explore freely: nothing is captured until you resume.'
+                      : rec
+                        ? 'Interact with the Chromium window. Finish recording to insert captured clicks, fields and selections' +
+                          (placeAt === undefined
+                            ? '.'
+                            : placeAt
+                              ? ' after step ' + placeAt + '.'
+                              : ' at the start.') +
+                          ' Passwords are recorded as variables.'
+                        : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
                 </p>
                 <p>
                   Select a step number to pause before that step when you run from the editor. Run
@@ -965,7 +1080,9 @@ function App() {
                   Drag a step by its handle, or focus the handle and press the Up and Down arrow
                   keys, to reorder. Disabled steps stay in the test and are skipped when it runs.
                   Show in browser replays the steps before the selected step, then highlights its
-                  target; select another step to highlight it there.
+                  target; select another step to highlight it there. Record from step N replays the
+                  steps through N in the recording window, then inserts what you record after it;
+                  record from any step with its record button.
                 </p>
                 {(inspecting || rec) &&
                   chosenStep &&
@@ -1281,6 +1398,13 @@ function App() {
                               </button>
                             </>
                           )}
+                          <button
+                            title="Record from here"
+                            disabled={inspecting}
+                            onClick={() => guard(() => startRecording(i))}
+                          >
+                            <Disc />
+                          </button>
                           <button
                             title="Run to here"
                             onClick={() =>

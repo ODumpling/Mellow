@@ -3,29 +3,46 @@ import { describeTarget, type Step } from './definition'
 import type { Risk } from './debugger'
 import type { ReportIndex } from './report'
 
-/** A pending Run to here that needs the tester to confirm steps that may change data. */
-export type Confirmation = { steps: Step[]; through: number; risks: Risk[]; run: () => void }
+/**
+ * A pending Run to here, or Record from step N (`record`), that needs the tester to confirm steps
+ * that may change data.
+ */
+export type Confirmation = {
+  steps: Step[]
+  through: number
+  risks: Risk[]
+  record?: boolean
+  run: () => void
+}
 
 const describe = (s: Step) => s.action + ' ' + describeTarget(s.target)
 
-/** Warning shown before Run to here executes steps that may change application data. */
+/**
+ * Warning shown before Run to here, or the replay before Record from step N, executes steps that
+ * may change application data.
+ */
 export function RunToHereDialog({ ask, cancel }: { ask: Confirmation; cancel: () => void }) {
+  const n = ask.through + 1
   return (
     <div className="overlay">
       <form
         role="dialog"
-        aria-label="Run to here"
+        aria-label={ask.record ? 'Record from step' : 'Run to here'}
         onSubmit={(e) => {
           e.preventDefault()
           ask.run()
         }}
       >
         <h2>
-          <TriangleAlert color="#dc2626" /> Run to step {ask.through + 1}?
+          <TriangleAlert color="#dc2626" /> {ask.record ? 'Record from step' : 'Run to step'} {n}?
         </h2>
         <p>
-          A fresh browser session executes steps 1 to {ask.through + 1} for real, then pauses. These
-          steps may change application data, for example by submitting a form again:
+          {ask.record
+            ? 'The recording window executes steps 1 to ' +
+              n +
+              ' for real, then records new steps after them.'
+            : 'A fresh browser session executes steps 1 to ' + n + ' for real, then pauses.'}{' '}
+          These steps may change application data, for example by submitting a form again:
         </p>
         <ul className="risks">
           {ask.risks.map((r) => (
@@ -41,7 +58,7 @@ export function RunToHereDialog({ ask, cancel }: { ask: Confirmation; cancel: ()
           <button type="button" onClick={cancel}>
             Cancel
           </button>
-          <button className="primary">Run to here</button>
+          <button className="primary">{ask.record ? 'Replay and record' : 'Run to here'}</button>
         </div>
       </form>
     </div>

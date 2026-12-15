@@ -45,13 +45,14 @@ import {
   showTarget,
   type Control,
   type Recorder,
+  type RecordFrom,
 } from './engine.ts'
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
 import { redactCaseInfo, needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
-import { risks } from '../src/debugger.ts'
+import { risks, warning } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
 import { secretFileStore, secretsFile, secretVault, type SecretStore } from './secrets.ts'
@@ -70,7 +71,8 @@ import type { BrowserPreference } from '../src/browser.ts'
 const builtIn = ['demo', 'fixed', 'changed']
 
 /**
- * `headless` runs the repair picker and the Show in browser inspector without a window (tests).
+ * `headless` runs the recorder, the repair picker and the Show in browser inspector without a
+ * window (tests).
  * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
  * plain file in the workspace is used and labelled as such. `secrets` keeps the values of secret
  * variables the same way (server/secrets.ts). `browser` replaces where the browser is looked for
@@ -282,6 +284,7 @@ export async function start(
     recording: !!recording || starting,
     paused: !!recording && !!recorder.paused,
     steps,
+    ...(recording ? { place: recorder.place, replayFailed: recorder.failed } : {}),
     picker: pickerState,
     inspector: inspectorState,
   }))
@@ -630,40 +633,83 @@ export async function start(
     return { ok: true }
   })
   library(app, store)
+  // Record from step N: `steps` (the editor's steps for the active case) and `after`, the step
+  // to record after. Replays the enabled steps up to it first, after the same data-change warning
+  // as Run to here; `test` (and `caseId`) add its earlier runs' requests to the warning.
+  const recordFrom = z.object({
+    env: z.string(),
+    steps: z.array(step).min(1).max(200),
+    after: z.string(),
+    test: z.string().optional(),
+    /** The data-driven case the steps come from, for its earlier runs. */
+    caseId: z.string().optional(),
+  })
+  const recordRisks = (body: z.infer<typeof recordFrom>) =>
+    risks(
+      body.steps,
+      body.after,
+      body.test ? previous(body.test, body.env, body.caseId) : undefined,
+    )
+  app.post('/api/record/risks', async (req) => ({ risks: recordRisks(recordFrom.parse(req.body)) }))
   app.post('/api/record', async (req) => {
     if (recording || starting) throw Error('Recorder is busy')
     if (pickerState) throw Error('Close the repair picker first')
     if (inspectorState) throw Error('Close the Show in browser window first')
-    // Start from the test's Open path, or from the environment's base URL with a new Open step.
-    const { env, path } = z.object({ env: z.string(), path: z.string().optional() }).parse(req.body)
-    const { url: base, timeZone } = get<Env>('env', env)
-    const url = address(base, path ?? '.')
+    // Without `after`: start from the test's Open path, or from the environment's base URL with a
+    // new Open step.
+    const raw = (req.body ?? {}) as object
+    const { env, path } = z.object({ env: z.string(), path: z.string().optional() }).parse(raw)
+    const environment = get<Env>('env', env)
+    const { url: base, timeZone } = environment
+    let from: RecordFrom | undefined
+    if ('after' in raw) {
+      const body = recordFrom.extend({ confirmed: z.boolean().optional() }).parse(raw)
+      // Refused until confirmed, like Run to here, when a replayed step may change data.
+      const found = recordRisks(body)
+      if (found.length && !body.confirmed) throw Error(warning(found))
+      const index = body.steps.findIndex((s) => s.id === body.after) + 1
+      // Replayed steps resolve secret variables too, like the picker and Show in browser.
+      from = { base, steps: body.steps, index, vars: (await variablesOf(environment)).variables }
+    }
     starting = true
-    steps = path === undefined ? [createStep({ action: 'Open', target: '.', value: '' })] : []
-    recorder = { base }
+    steps =
+      !from && path === undefined ? [createStep({ action: 'Open', target: '.', value: '' })] : []
+    recorder = { base, ...(from ? { place: { after: from.steps[from.index - 1].id } } : {}) }
     recordingEnv = env
     try {
       recording = await record(
-        url,
+        address(base, path ?? '.'),
         steps,
         () => {
           recording = undefined
         },
-        false,
+        options.headless,
         recorder,
         timeZone,
+        from,
       )
-      return { ok: true }
+      return { ok: true, ...(recorder.failed ? { failed: recorder.failed } : {}) }
     } finally {
       starting = false
     }
   })
+  // After a failed replay: record from the step before the failure. New steps go before it.
+  app.post('/api/record/continue', async () => {
+    const failed = recorder.failed
+    if (!recording || !failed) throw Error('Nothing to continue: the replay did not fail')
+    recorder.place = { before: failed.step }
+    delete recorder.failed
+    recorder.paused = false
+    return { place: recorder.place }
+  })
   app.post('/api/record/pause', async (req) => {
     const { paused } = z.object({ paused: z.boolean() }).parse(req.body)
     if (!recording) throw Error('Recording has finished')
+    if (recorder.failed) throw Error('Repair the failed step or record from there first')
     recorder.paused = paused
     return { paused }
   })
+  // Ends recording. The editor inserts `steps` at `place` (the end when it is not set).
   // Values typed into sensitive fields are recorded as {{name}} references (server/capture.js).
   // Each new name becomes a secret variable of the recording environment, without a value yet.
   app.post('/api/finish', async () => {
@@ -677,7 +723,7 @@ export async function start(
       if (names.length && !builtIn.includes(env.id))
         put<Env>('env', { ...env, secrets: [...(env.secrets ?? []), ...names] })
     } catch {}
-    return steps
+    return { steps, place: recorder.place ?? {} }
   })
   // Picker: replay the steps before a broken step in a visible browser and pick a new target, or,
   // without `step`, replay every step and pick an element for a new check. The service never saves
@@ -828,8 +874,14 @@ export async function start(
   for (const run of summaries())
     if (active(run))
       put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
-  // Test hooks: the open repair picker and Show in browser pages.
-  return { origin, app, picker: () => picker?.page, inspector: () => inspector?.page }
+  // Test hooks: the open repair picker, Show in browser and recorder pages.
+  return {
+    origin,
+    app,
+    picker: () => picker?.page,
+    inspector: () => inspector?.page,
+    recorder: () => recording?.contexts()[0]?.pages()[0],
+  }
 }
 if (process.argv[1]?.endsWith('index.ts'))
   start(Number(process.env.PORT || 4173), process.env.MELLOW_WORKSPACE || undefined).then(

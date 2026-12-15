@@ -41,6 +41,7 @@ import {
   snapshot,
 } from './redact.ts'
 import { evidenceCap, failureReserve } from '../src/evidence.ts'
+import type { RecordPlace, ReplayFailure } from '../src/editor.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
 export const timeouts = { step: 3500, navigation: 15000 }
@@ -633,8 +634,17 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
   }
 }
 const script = (name: string) => join(process.cwd(), 'server', name)
-/** Live recorder state. While `paused`, nothing is captured. `base` is the environment URL. */
-export type Recorder = { paused?: boolean; base?: string }
+/**
+ * Live recorder state. While `paused`, nothing is captured. `base` is the environment URL.
+ * `place` says where the editor inserts the captured steps. `failed` is set when the replay before
+ * recording stopped at a step: the window stays open, paused, at the state before that step.
+ */
+export type Recorder = {
+  paused?: boolean
+  base?: string
+  place?: RecordPlace
+  failed?: ReplayFailure
+}
 /** Open target for `url`: relative to the environment when inside it, absolute otherwise. */
 export function relative(url: string, base?: string) {
   const root = base && (base.endsWith('/') ? base : base + '/')
@@ -642,6 +652,19 @@ export function relative(url: string, base?: string) {
   const rest = url.slice(root.length)
   return !rest ? '.' : /^[^/?#]*:/.test(rest) ? './' + rest : rest
 }
+/** Record from step N: replay the enabled steps before `index` on `base`, then capture. */
+export type RecordFrom = {
+  base: string
+  steps: Step[]
+  index: number
+  vars?: Record<string, string>
+}
+/**
+ * Opens a recorder window and appends each captured step to `steps`. Without `from` it opens `url`.
+ * With `from` it first replays the earlier steps like Show in browser (resolving variables, so they
+ * may change application data) and captures only what the tester does afterwards. A replay step
+ * that fails leaves the window open and paused before it, with `ctrl.failed` set.
+ */
 export async function record(
   url: string,
   steps: Step[],
@@ -649,10 +672,23 @@ export async function record(
   headless = false,
   ctrl: Recorder = {},
   timezoneId?: string,
+  from?: RecordFrom,
 ) {
   const { browser, page } = await openBrowser({ headless }, { timezoneId })
   try {
-    const p = await page()
+    let p: Page
+    if (from)
+      try {
+        p = await replay(page, from.base, from.steps, from.index, 'recording started', from.vars)
+      } catch (e) {
+        if (!(e instanceof ReplayError)) throw e
+        p = await page()
+        ctrl.paused = true
+        ctrl.failed = { step: from.steps[e.index].id, index: e.index, error: e.message }
+      }
+    else p = await page()
+    // Room for the steps already in the test: a definition holds at most 200.
+    const room = 200 - (from?.steps.length ?? 0)
     // Navigating while paused leaves the page somewhere the recorded steps never went:
     // the first step after resuming opens that page so the test replays from there.
     let moved = false
@@ -660,7 +696,7 @@ export async function record(
       if (f === p.mainFrame() && ctrl.paused) moved = true
     })
     await p.exposeBinding('mellowStep', ({ frame }, data: unknown) => {
-      if (frame !== p.mainFrame() || ctrl.paused || steps.length + +moved >= 200) return
+      if (frame !== p.mainFrame() || ctrl.paused || steps.length + +moved >= room) return
       const parsed = stepDraft.safeParse(data)
       if (!parsed.success) return
       if (moved)
@@ -670,11 +706,18 @@ export async function record(
       moved = false
       steps.push(createStep(parsed.data))
     })
-    await p.addInitScript({ path: script('locator.js') })
-    await p.addInitScript({ path: script('capture.js') })
     p.on('close', () => void browser.close())
     browser.on('disconnected', done)
-    await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
+    if (from) {
+      // A field the replay filled fires its change event when the tester first clicks elsewhere.
+      // Leave it before capturing so that change is not recorded as a new step.
+      await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.())
+      await pageScripts(p, ['locator.js', 'capture.js'])
+    } else {
+      await p.addInitScript({ path: script('locator.js') })
+      await p.addInitScript({ path: script('capture.js') })
+      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
+    }
     return browser
   } catch (e) {
     await browser.close()
@@ -708,9 +751,20 @@ export async function showTarget(p: Page, t: Target | undefined, name?: string) 
 /** Highlights every element the target matches in the picker page. */
 export const preview = (p: Page, t: Target) => showTarget(p, t)
 
+/** A replayed step failed. `index` is its position in the replayed steps. */
+class ReplayError extends Error {
+  constructor(
+    message: string,
+    readonly index: number,
+  ) {
+    super(message)
+  }
+}
+
 /**
  * Opens a page at the state before `steps[index]`: the environment start page when the test does
  * not begin with Open, then every earlier enabled step. Earlier steps may change application data.
+ * A failing step throws a ReplayError naming its position.
  */
 async function replay(
   page: () => Promise<Page>,
@@ -733,8 +787,9 @@ async function replay(
       try {
         await perform(p, earlier, base, undefined, vars)
       } catch (e) {
-        throw Error(
+        throw new ReplayError(
           'Step ' + (i + 1) + ' failed before ' + what + ': ' + (e as Error).message.split('\n')[0],
+          i,
         )
       }
   return p
