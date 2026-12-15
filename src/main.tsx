@@ -36,6 +36,8 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { active, actions, type Step, type Run, type Test, type Env, type Summary } from './model'
+import { stepRequests } from './evidence'
+import { RequestPanel, ms } from './RequestPanel'
 import './style.css'
 type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
 async function api<T = any>(
@@ -67,7 +69,6 @@ const date = (n: number) =>
     hour: '2-digit',
     minute: '2-digit',
   })
-const ms = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms')
 function Status({ run }: { run?: Summary }) {
   return (
     <span className={'status ' + run?.status}>
@@ -727,9 +728,7 @@ function Report({
     const timer = setTimeout(() => seek(index + 1), 1250)
     return () => clearTimeout(timer)
   }, [playing, index, last])
-  const requests = r.requests.filter(
-    (q) => q.origin === index || (q.origin < index && (!q.end || q.end >= frame?.start)),
-  )
+  const requests = stepRequests(r, index)
   return (
     <>
       <div className="row">
@@ -863,25 +862,7 @@ function Report({
             />
             Step {index + 1} / {r.test.steps.length}
           </div>
-          <h3>
-            Network <span className="count">{requests.length}</span>
-          </h3>
-          {requests.map((q, i) => (
-            <div className="network" key={i}>
-              <strong className={q.status === 0 || Number(q.status) >= 400 ? 'stop' : ''}>
-                {q.status ?? '…'} {q.method}
-              </strong>
-              <div>
-                {q.url}
-                <label>
-                  Started in step {q.origin + 1}
-                  {q.end && q.end > frame.end ? ' · Finished after action' : ''}
-                </label>
-              </div>
-              <span>{q.end ? ms(q.end - q.start) : 'Pending'}</span>
-            </div>
-          ))}
-          {!requests.length && <p className="empty">No requests during this step</p>}
+          <RequestPanel step={index} frames={r.frames} requests={requests} />
         </div>
       </div>
     </>
