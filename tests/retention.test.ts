@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { applyRetention } from '../cloud/retention.ts'
+import { fsStore, signer, type ObjectStore } from '../cloud/storage.ts'
 import { bootCloud } from '../cloud/testing.ts'
 import { memoryStore } from '../server/cloud.ts'
 import { start as startLocal } from '../server/index.ts'
@@ -59,9 +60,9 @@ const bundle = (fill: number) => {
   }
 }
 
-async function setup(t: { after(fn: () => unknown): void }) {
+async function setup(t: { after(fn: () => unknown): void }, options: { store?: ObjectStore } = {}) {
   // The scheduled job is driven by hand with a clock; the hourly timer is off.
-  const cloud = await bootCloud({ evidence: { retentionEveryMs: 0 } })
+  const cloud = await bootCloud({ evidence: { retentionEveryMs: 0 }, ...options })
   t.after(() => cloud.close())
   const ok = async (r: Promise<{ status: number; body: any }>, status = 200): Promise<any> => {
     const res = await r
@@ -119,6 +120,7 @@ async function setup(t: { after(fn: () => unknown): void }) {
       token,
       env,
       run,
+      worker: worker.token as string,
       finish: (attempt: string) =>
         call('/attempts/' + attempt + '/finish', { state: 'passed', result: { steps: [] } }),
     }
@@ -352,6 +354,50 @@ test('admins purge selected runs at once, and only those', async (t) => {
     ['Project owner', [secret.id], 1, 1],
   )
   assert.deepEqual(await ok(cloud.call('/v1/purges', { token: other.token })), [])
+})
+
+test('evidence uploaded while a purge deletes objects is refused and deleted', async (t) => {
+  // A worker that lost its lease can still upload its interrupted attempt's evidence. Here the
+  // upload lands just after the purge listed the run's objects, while it deletes them.
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-purge-race-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const inner = fsStore(dir, signer('purge-race-signing-key'))
+  let duringDelete: (() => Promise<void>) | undefined
+  const store: ObjectStore = {
+    ...inner,
+    async delete(keys) {
+      const hook = duringDelete
+      duringDelete = undefined
+      await hook?.()
+      return inner.delete(keys)
+    },
+  }
+  const { cloud, ok, project, stored } = await setup(t, { store })
+  const a = await project(cloud.token)
+  const r = await a.run(undefined, false)
+  const attempt = r.attempts[0].id
+  await a.finish(attempt)
+  const upload = bundle(7)
+  let status = 0
+  duringDelete = async () => {
+    const res = await fetch(cloud.url + '/v1/worker/attempts/' + attempt + '/evidence', {
+      method: 'PUT',
+      headers: {
+        authorization: 'Bearer ' + a.worker,
+        'mellow-worker': 'w',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(upload),
+    })
+    status = res.status
+  }
+
+  const purged = await ok(cloud.call('/v1/purge', { body: { runIds: [r.id] } }))
+  assert.deepEqual(purged.purged, { runs: 1, attempts: 1, objects: 0 })
+  // Nothing is left in storage: the upload was refused (the run is being purged) and deleted
+  // what it wrote, instead of committing a manifest the purge then dropped with the run.
+  assert.equal(await stored(cloud.projectId, r, upload.objects[0].name), undefined)
+  assert.equal(status, 410)
 })
 
 test('admins set retention and purge runs in the desktop app; testers delete tests', async (t) => {

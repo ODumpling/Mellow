@@ -138,11 +138,14 @@ export async function expireEvidence(
 /**
  * Delete runs with everything they hold: items, attempts (summaries), evidence manifests and
  * objects. Objects go first, so a storage failure deletes nothing from the database and a retry
- * finds them again; never the other way round, which could orphan objects. Reruns of a deleted
- * run keep their own records and lose only the link to it.
+ * finds them again; never the other way round, which could orphan objects. The runs are marked
+ * `purging` before their objects are listed: marking waits for evidence uploads storing their
+ * manifests, and later uploads are refused (storeBundle), so every object is listed. Reruns of a
+ * deleted run keep their own records and lose only the link to it.
  */
 async function deleteRuns(db: Db, store: ObjectStore, ids: string[]) {
   if (!ids.length) return { runs: 0, attempts: 0, objects: 0 }
+  await db.query('UPDATE runs SET purging = true WHERE id = ANY($1::uuid[])', [ids])
   const objects = await db.query<{ key: string }>(
     `SELECT b.prefix || o.name AS key FROM evidence_objects o
  JOIN evidence_bundles b ON b.attempt_id = o.attempt_id WHERE b.run_id = ANY($1::uuid[])`,
