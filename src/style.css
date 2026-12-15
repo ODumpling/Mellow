@@ -1329,3 +1329,126 @@ svg.inline {
   justify-content: space-between;
   align-items: center;
 }
+/* Three-pane report: step list, browser view, request inspector (#30). */
+.panes:focus {
+  outline: none;
+}
+.filters {
+  gap: 8px;
+  margin: 18px 0 12px;
+  flex-wrap: wrap;
+}
+.filters input[type='search'] {
+  flex: 1 1 200px;
+  padding: 7px 11px;
+}
+.filters select {
+  padding: 7px 11px;
+}
+.filters .choice-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.filters .choice-line input {
+  margin: 0;
+}
+.report.three {
+  grid-template-columns: minmax(190px, 230px) minmax(0, 1fr) minmax(280px, 34%);
+  gap: 14px;
+}
+.report.three h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.report.three h3 .count:first-child {
+  margin-left: auto;
+}
+.inspector {
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+.inspector .network div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inspector .network {
+  padding: 10px 14px;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.mode.history {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  color: #4d4a63;
+  background: #f6f5fa;
+}
+.mode.history svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  color: #6f6a8c;
+}
+.mode.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  color: #0f5b45;
+  background: #e2f6ee;
+}
+.mode.live::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #12a374;
+}
+.report.three .player {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.report.three .player input {
+  min-width: 70px;
+}
+.player select {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.player .position {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+.keys {
+  margin: 0;
+  padding: 7px 17px;
+  font-size: 11.5px;
+  color: #77758a;
+}
+kbd {
+  font: inherit;
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid #dcdae6;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: white;
+}
+@media (max-width: 1000px) {
+  .report.three {
+    grid-template-columns: minmax(190px, 26%) minmax(0, 1fr);
+  }
+  .report.three .inspector {
+    grid-column: 1 / -1;
+    max-height: none;
+  }
+}
+.report-cloud .filters {
+  margin: 16px 22px 0;
+}

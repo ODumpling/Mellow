@@ -59,3 +59,33 @@ export function group(list: RequestInfo[], live = false) {
     else out.main.push(q)
   return out
 }
+
+/** Report filters. Request text applies to the request inspector, step text to the step list, errors and duration to both. */
+export type ReportFilter = { request: string; step: string; errors: boolean; duration: number }
+export const noFilter: ReportFilter = { request: '', step: '', errors: false, duration: 0 }
+export const filtering = (f: ReportFilter) =>
+  !!(f.request.trim() || f.step.trim() || f.errors || f.duration)
+const has = (text: string, query: string) => text.toLowerCase().includes(query.trim().toLowerCase())
+
+/** Request text matches method, URL, status, type or failure. Unfinished requests pass the duration filter. */
+export function requestMatches(q: RequestInfo, f: ReportFilter, live = false) {
+  const text = [q.status ?? '', q.method, q.url, q.type ?? '', q.failure ?? ''].join(' ')
+  return (
+    has(text, f.request) &&
+    (!f.errors || failed(q) || outcome(q, live) === 'Interrupted') &&
+    (!f.duration || q.end === undefined || q.end - q.start >= f.duration)
+  )
+}
+
+/** Step text matches the step's name. The error and duration filters hide steps that never ran. */
+export function stepMatches(
+  name: string,
+  frame: Pick<Frame, 'start' | 'end' | 'error'> | undefined,
+  f: ReportFilter,
+) {
+  return (
+    has(name, f.step) &&
+    (!f.errors || !!frame?.error) &&
+    (!f.duration || (!!frame && frame.end - frame.start >= f.duration))
+  )
+}
