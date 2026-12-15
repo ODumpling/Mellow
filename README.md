@@ -23,6 +23,19 @@ The standalone desktop and web workspaces are separate by default. Set `PORT` to
 
 Commands in this README set environment variables the POSIX shell way, `NAME=value command`. In PowerShell on Windows, set them for the session first, for example `$env:MELLOW_PORT = 4173; npm run desktop` (remove with `Remove-Item Env:MELLOW_PORT`); in Command Prompt, `set MELLOW_PORT=4173` and then `npm run desktop`. The npm scripts themselves need no POSIX shell.
 
+## Desktop releases
+
+Installed builds of the desktop app update themselves from this repository's GitHub releases ([desktop/updates.cjs](desktop/updates.cjs)): they check on start and every four hours, download a newer version in the background and offer **Restart now**; declined, it installs when Mellow next quits. **Mellow > Check for Updates…** checks on demand. `npm run desktop` never updates, nor does a build started with `MELLOW_NO_UPDATES=1`.
+
+Releases are built and published from a Mac for now (Apple silicon only; Windows comes later). Packaging is configured in [electron-builder.yml](electron-builder.yml).
+
+| Command               | Result                                                                                                      |
+| --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `npm run dist:mac`    | Build `release/Mellow-<version>-arm64.dmg` and the update zip locally. Signed when a Developer ID is found. |
+| `npm run release:mac` | Build, sign, notarize and publish `v<version>` as a GitHub release that installed apps update to.           |
+
+To release, bump the version (`npm version patch`), push the commit and run `npm run release:mac` from a clean checkout ([scripts/release.mjs](scripts/release.mjs)). It tags the commit, uploads to a draft release and publishes it once every file is up; `npm run release:mac -- --draft` leaves the draft for you to publish. It needs a **Developer ID Application** certificate in the keychain, notarization credentials and a GitHub token (`GH_TOKEN`, or a `gh` login). For notarization, store an app-specific password once with `xcrun notarytool store-credentials mellow --apple-id <id> --team-id <team>` and set `APPLE_KEYCHAIN_PROFILE=mellow`, or set `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. macOS installs updates only when they are signed by the same certificate as the running app.
+
 ## Browser
 
 Local runs, recording, Pick element, Show in browser and Repair use the first compatible browser of ([server/browser.ts](server/browser.ts)):

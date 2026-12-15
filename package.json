@@ -12,6 +12,8 @@
     "test": "npm run build && tsx --test tests/*.test.ts",
     "browser": "playwright install chromium",
     "smoke": "npm run build && node desktop/launch.cjs --smoke",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "release:mac": "node scripts/release.mjs mac",
     "bench": "tsx bench/capture.ts",
     "bench:report": "npm run build && tsx bench/report.ts",
     "cloud": "tsx cloud/index.ts",
@@ -22,6 +24,7 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@fastify/static": "^11.0.0",
+    "electron-updater": "^6.8.11",
     "fastify": "^5.12.9",
     "lucide-react": "^1.91.0",
     "pg": "^8.23.1",
@@ -37,8 +40,11 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "prettier": "^3.10.3",
     "typescript": "^7.0.2",
     "vite": "^8.4.3"
-  }
+  },
+  "description": "Record, run and debug browser tests",
+  "author": "Otis Daley"
 }
