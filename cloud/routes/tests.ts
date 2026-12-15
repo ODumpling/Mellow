@@ -61,9 +61,12 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
     })
   })
 
-  app.get<{ Params: { id: string } }>('/tests/:id/versions', async (req) =>
-    versions(req.project.id, req.params.id),
-  )
+  /** A test's versions, newest first. A test of another project is not found. */
+  app.get<{ Params: { id: string } }>('/tests/:id/versions', async (req) => {
+    const list = await versions(req.project.id, req.params.id)
+    if (!list.length) throw notFound('Test')
+    return list
+  })
 
   app.get('/tests/:id/versions/:n', async (req) => {
     const { id, n } = params.parse(req.params)

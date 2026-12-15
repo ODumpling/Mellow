@@ -17,7 +17,8 @@ export const compareRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) 
     return c
   })
 
-  /** Recent attempts of a test, newest first, to choose two to compare. */
+  /** Recent attempts of a test, newest first, to choose two to compare. A test of another project
+   * is not found. */
   app.get('/compare/attempts', async (req) => {
     const { testId, limit } = z
       .object({
@@ -25,6 +26,11 @@ export const compareRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) 
         limit: z.coerce.number().int().min(1).max(200).default(50),
       })
       .parse(req.query)
+    const [test] = await db.query('SELECT 1 FROM tests WHERE project_id = $1 AND id = $2', [
+      req.project.id,
+      testId,
+    ])
+    if (!test) throw notFound('Test')
     return attemptsOf(db, req.project.id, testId, limit)
   })
 }

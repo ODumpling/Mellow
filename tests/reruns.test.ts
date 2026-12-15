@@ -368,9 +368,9 @@ test('compare aligns steps by ID and is project isolated', async (t) => {
     const r = await cloud.call(path, { token: path.includes('nope') ? cloud.token : other.token })
     assert.equal(r.status, 404, path)
   }
-  assert.deepEqual(
-    (await cloud.call('/v1/compare/attempts?testId=basket', { token: other.token })).body,
-    [],
+  assert.equal(
+    (await cloud.call('/v1/compare/attempts?testId=basket', { token: other.token })).status,
+    404,
   )
 })
 
