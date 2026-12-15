@@ -351,9 +351,27 @@ test('compare aligns steps by ID and is project isolated', async (t) => {
     c.steps.map((s) => s.inB),
     [undefined, undefined, { action: 'Check text', target: describeTarget(editedBasket.target) }],
   )
+  // Only the step v1 lacks is marked absent from a version.
+  assert.deepEqual(
+    c.steps.map((s) => s.onlyIn),
+    [undefined, 'b', undefined],
+  )
   assert.deepEqual(
     c.changes.map((x) => x.input),
     ['version', 'environment', 'baseUrl'],
+  )
+
+  // An attempt that ended before any step ran (e.g. an infrastructure error) has no outcomes, but
+  // its version's steps are still not absent: they did not run.
+  await cloud.db.query('UPDATE attempts SET result = NULL WHERE id = $1', [ida])
+  const unrun: AttemptComparison = (await cloud.call(`/v1/compare?a=${ida}&b=${idb}`)).body
+  assert.deepEqual(
+    unrun.steps.map((s) => [s.a, s.onlyIn]),
+    [
+      [null, undefined],
+      [null, 'b'],
+      [null, undefined],
+    ],
   )
 
   // Attempts of a test, newest first, to choose from.
