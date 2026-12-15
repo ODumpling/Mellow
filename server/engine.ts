@@ -217,7 +217,14 @@ export async function perform(
       // and is not sensitive; anything else is treated as sensitive.
       if (field && !field.sensitive) {
         const plain = await el
-          .evaluate((e, q) => e === e.ownerDocument.activeElement && !e.closest(q), sensitive)
+          .evaluate(
+            // The focused element of the target's own root, so fields in shadow roots count.
+            (e, q) =>
+              e === (e.getRootNode() as Document | ShadowRoot).activeElement && !e.closest(q),
+            sensitive,
+            // Immediate: a target the fill removed is simply not confirmed.
+            { timeout: 250 },
+          )
           .catch(() => false)
         if (!plain) {
           field.sensitive = true

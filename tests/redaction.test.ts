@@ -446,7 +446,7 @@ test('a field swapped for a password input while Fill waits keeps the literal wi
     res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html>
 <div id="box"><label>Code <input disabled></label></div>
 <script>
-setTimeout(() => (box.innerHTML = '<label>Code <input type="password"></label>'), 300)
+setTimeout(() => (box.innerHTML = '<label>Code <input type="password"></label>'), 1500)
 </script>`),
   )
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -460,6 +460,31 @@ setTimeout(() => (box.innerHTML = '<label>Code <input type="password"></label>')
   assert.equal(run.status, 'Passed')
   for (const { snapshot } of saved) assertClean('saved run', snapshot, [SWAPPED])
   assert.equal(run.test.steps[1].value, redacted)
+})
+
+test('a plain field in a shadow root shows its literal; a field the fill removes does not stall', async (t) => {
+  const server = createServer((_, res) =>
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html>
+<div id="host"></div><label>Gone <input id="gone"></label>
+<script>
+host.attachShadow({ mode: 'open' }).innerHTML = '<label>Name <input></label>'
+gone.oninput = () => gone.remove()
+</script>`),
+  )
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  const { port } = server.address() as AddressInfo
+  const started = Date.now()
+  const { run } = await runSteps(t, `http://127.0.0.1:${port}/`, [
+    { action: 'Open', target: '.', value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Name' }, value: 'Ada Lovelace' },
+    { action: 'Fill', target: { by: 'label', value: 'Gone' }, value: 'Removed-on-input' },
+  ])
+  assert.equal(run.status, 'Passed')
+  assert.equal(run.test.steps[1].value, 'Ada Lovelace')
+  // Not confirmed, so withheld, without waiting out a default timeout.
+  assert.equal(run.test.steps[2].value, redacted)
+  assert.ok(Date.now() - started < 10_000, Date.now() - started + ' ms')
 })
 
 test('a query-only request target shows the path it resolves to', () => {
