@@ -203,6 +203,16 @@ Cloud routes declare the least role they need with `{ preHandler: allow('tester'
 
 Open **Cloud** in the app, enter the API URL, your email and password, and choose **Sign in** (a user of several projects then chooses one), or choose **Use an API token** to paste one. The token is checked against the API before it is kept, and the page shows your role. **Disconnect** signs a signed-in session out in the cloud. Electron keeps it encrypted with `safeStorage`, whose key lives in the macOS Keychain (Windows DPAPI, Linux secret service). `npm run dev` has no OS credential store and keeps it in `.mellow/cloud-credentials.json` (mode 600), which the Cloud page labels as such. While connected, **Publish** also uploads the new version and reports whether the upload succeeded. Publishing never fails because of the cloud: **Retry upload** sends every local version of the test again. The Cloud page lists each cloud test's versions and **Pull** adds one to the workspace. A pulled newest version replaces the draft only when the draft has no unpublished changes; otherwise publishing that draft reports that a newer version exists. Version numbers are immutable on both sides: a different version under an existing number is refused, never overwritten.
 
+### Project isolation
+
+A project is the tenant boundary. An API token acts for one project only, even when its user belongs to several, and every query filters by that project:
+
+- Anything of another project (tests and versions, suites, environments and revisions, runs, their events stream, attempts, comparisons, evidence, members and worker tokens) is not found (404), so its IDs are never confirmed; lists show only the token's project. Starting or previewing a run from another project's test, suite, environment or run is not found either, and a suite cannot include another project's test. Test IDs, environment names and worker pool names are per project: two projects may both have a test `checkout` or a pool `onprem` without seeing each other's.
+- Evidence objects are stored under `projects/<project>/runs/<run>/attempts/<attempt>/`, and a signed link covers that full key: changing the project, run, attempt or object in a link makes it invalid (403).
+- A worker token belongs to one project and pool. It claims only that pool's jobs, and reaches (heartbeat, progress, evidence upload, finish…) only attempts it claimed there; anything else is not found. Worker tokens and API tokens are not interchangeable (401).
+
+[tests/isolation.test.ts](tests/isolation.test.ts) checks all of this on every route: it lists the routes the API registers ([`routesOf`](cloud/app.ts)) and fails when a route has no cross-project check, so a new route needs one.
+
 ### Cloud environments
 
 On the **Cloud** page, **New environment** sets a base URL, allowed hosts (`api.example.com`, `*.cdn.example.com`), plain variables, secret references and a test-data profile (a name plus optional JSON). Every save that changes something writes an immutable revision; **Destination and history** lists the revisions and shows where a run of each would go before it starts. Deleting hides an environment but keeps its revisions for reruns.

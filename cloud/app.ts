@@ -1,4 +1,4 @@
-import Fastify from 'fastify'
+import Fastify, { type FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { authenticate } from './auth.ts'
 import { pgCode, type Db } from './db.ts'
@@ -38,6 +38,11 @@ export type CloudDeps = {
  */
 export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } = {}) {
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024 })
+  const routes: string[] = []
+  routeLists.set(app, routes)
+  app.addHook('onRoute', (r) => {
+    for (const method of [r.method].flat()) if (method !== 'HEAD') routes.push(method + ' ' + r.url)
+  })
   app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
     if (err instanceof HttpError)
       return reply.code(err.status).send({ message: err.message, ...err.extra })
@@ -72,3 +77,8 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
   await app.register(workerRoutes, { ...deps, prefix: '/v1/worker' })
   return app
 }
+
+const routeLists = new WeakMap<FastifyInstance, string[]>()
+/** Every route of an app built by buildCloud as `METHOD /url` (HEAD left out). The isolation suite
+ * (tests/isolation.test.ts) needs a cross-project check for each, so no route ships without one. */
+export const routesOf = (app: FastifyInstance) => routeLists.get(app) ?? []
