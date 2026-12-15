@@ -47,6 +47,8 @@ export type Frame = {
    * for passed and failed checks. Variable values are never shown. */
   expected?: string
   actual?: string
+  /** The step is disabled in the definition and was not executed. */
+  skipped?: boolean
 }
 /** Local debugger session for a run. Not part of the test definition. */
 export type Debug = {
@@ -84,7 +86,15 @@ export function address(base: string, path: string) {
 }
 /** A target proposed by the repair picker with the number of elements it matches. */
 export type Candidate = Target & { matches: number }
-/** Open picker session, polled by the editor through /api/state. */
+/** Open Show in browser session, polled by the editor through /api/state. */
+export type InspectorState = {
+  /** ID of the step last shown. */
+  step: string
+  status: 'opening' | 'ready'
+  /** Elements the shown step's target matched. Absent for page steps. */
+  matches?: number
+}
+/** Open repair picker session, polled by the editor through /api/state. */
 export type PickerState = {
   /** ID of the step being repaired. Absent when picking an element for a new check. */
   step?: string

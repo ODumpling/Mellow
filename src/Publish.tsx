@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { CircleAlert, Copy, Play, RefreshCw, Upload } from 'lucide-react'
+import { expectedRequest } from './checks'
 import { describeTarget, parseDefinition, type Step, type Test } from './definition'
 import {
   diffTests,
@@ -418,7 +419,12 @@ export function versionText(t: Listed) {
 }
 
 const describeStep = (s?: Step) =>
-  s ? s.action + ' ' + describeTarget(s.target) + (s.value ? ' = ' + s.value : '') : ''
+  s
+    ? (s.action === 'Check request'
+        ? s.action + ' ' + expectedRequest(s)
+        : s.action + ' ' + describeTarget(s.target) + (s.value ? ' = ' + s.value : '')) +
+      (s.disabled ? ' (disabled)' : '')
+    : ''
 
 /** Step-level differences by stable step ID: added, removed, changed and moved. */
 export function DiffView({ diff, label }: { diff: TestDiff; label: string }) {
@@ -426,7 +432,9 @@ export function DiffView({ diff, label }: { diff: TestDiff; label: string }) {
     [
       c.added && 'Added',
       c.removed && 'Removed',
-      c.changed.length && 'Changed ' + c.changed.join(', '),
+      c.changed.includes('disabled') && (c.after?.disabled ? 'Disabled' : 'Enabled'),
+      c.changed.some((k) => k !== 'disabled') &&
+        'Changed ' + c.changed.filter((k) => k !== 'disabled').join(', '),
       c.moved && 'Moved from ' + c.was,
     ].filter(Boolean) as string[]
   const total = diff.added + diff.removed + diff.changed + diff.moved + (diff.name ? 1 : 0)
