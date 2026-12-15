@@ -174,7 +174,7 @@ export async function benchReport({
     const fixture = {
       steps: journey.length,
       failedStep: failed,
-      requests: run.frames.reduce((n, f) => n + f.requests, run.setup + run.teardown),
+      requests: (await api('runs/' + queued.id)).requests.length,
       images: new Set(run.frames.map((f) => f.image).filter(Boolean)).size,
     }
 
@@ -364,7 +364,7 @@ export function reportTable(
   if (a) {
     const how = a.mode === 'electron' ? 'Electron' : 'service + Chromium'
     add(
-      `Local app ready to edit (${how}, first start)`,
+      `Local app ready to edit (${how}, fresh workspace)`,
       budgets.readyMs,
       a.samples.map((s) => s.editorMs),
     )
