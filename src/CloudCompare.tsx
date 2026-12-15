@@ -252,11 +252,14 @@ function Outcome({ o }: { o: StepOutcome | null }) {
     <>
       <span className={'outcome ' + o.status}>{o.status}</span> {ms(o.duration)}
       {o.expected !== undefined && (
-        <label>
+        <label className={o.status === 'failed' ? 'stop' : undefined}>
           Expected {o.expected} · Saw {o.actual}
         </label>
       )}
-      {o.error && <label className="stop">{o.error}</label>}
+      {/* A failed check's error repeats its expected and actual values. */}
+      {o.error && o.error !== `Expected ${o.expected} · Saw ${o.actual}` && (
+        <label className="stop">{o.error}</label>
+      )}
     </>
   )
 }
