@@ -12,12 +12,16 @@
     "test": "npm run build && tsx --test tests/*.test.ts",
     "browser": "playwright install chromium",
     "smoke": "MELLOW_SMOKE=1 npm run desktop",
-    "bench": "tsx bench/capture.ts"
+    "bench": "tsx bench/capture.ts",
+    "cloud": "tsx cloud/index.ts",
+    "cloud:worker": "tsx cloud/worker.ts"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.9",
     "lucide-react": "^1.91.0",
+    "pg": "^8.23.1",
     "playwright": "^1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -26,6 +30,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "electron": "^45.7.0",

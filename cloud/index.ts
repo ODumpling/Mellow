@@ -1,0 +1,66 @@
+import { resolve } from 'node:path'
+import { createProject } from './auth.ts'
+import { openDb } from './db.ts'
+import { migrate } from './migrate.ts'
+import { startCloud } from './server.ts'
+import { queueOptions } from './worker.ts'
+import { evidenceOptions } from './evidence.ts'
+import { storageDir } from './storage.ts'
+
+// `npm run cloud`                    serve the API (CLOUD_PORT, default 4180)
+// `npm run cloud -- token "Name"`    create a project and print its API token
+//
+// DATABASE_URL selects PostgreSQL. Without it, PGlite stores data in MELLOW_CLOUD_DATA
+// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 1, 0 disables) run
+// queued tests; `npm run cloud:worker` runs workers as a separate process. Evidence goes to S3 when
+// CLOUD_S3_BUCKET is set, otherwise to the private directory CLOUD_STORAGE_DIR (.mellow-evidence/).
+
+const databaseUrl = process.env.DATABASE_URL || undefined
+const dataDir = databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud')
+const where = databaseUrl ? 'PostgreSQL' : 'PGlite at ' + dataDir
+
+async function main() {
+  const [command, name] = process.argv.slice(2)
+  if (command === 'token') {
+    const db = await openDb({ url: databaseUrl, dataDir })
+    await migrate(db)
+    const { project, token } = await createProject(db, name || 'Mellow project')
+    await db.close()
+    console.log('Project ' + project.name + ' (' + project.id + ')\nAPI token: ' + token)
+    return
+  }
+  if (command) throw Error('Unknown command ' + command)
+  const cloud = await startCloud({
+    databaseUrl,
+    dataDir,
+    port: Number(process.env.CLOUD_PORT || 4180),
+    host: process.env.CLOUD_HOST || '127.0.0.1',
+    queue: queueOptions(),
+    workers: Number(process.env.CLOUD_WORKERS ?? 1),
+    storageDir: storageDir(),
+    publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
+    evidence: evidenceOptions(),
+  })
+  // First start: create a project so a token is available straight away. Shown only once.
+  const [{ n }] = await cloud.db.query<{ n: number }>('SELECT count(*)::int AS n FROM projects')
+  if (!n) {
+    const { project, token } = await createProject(cloud.db, 'Default project')
+    console.log('Created project ' + project.name + '. API token (shown once): ' + token)
+  }
+  console.log(
+    'Mellow cloud API ready at ' +
+      cloud.url +
+      ' (' +
+      where +
+      ', ' +
+      cloud.workers.length +
+      ' workers)',
+  )
+  for (const signal of ['SIGINT', 'SIGTERM'] as const)
+    process.once(signal, () => cloud.close().then(() => process.exit(0)))
+}
+
+main().catch((e) => {
+  console.error(e)
+  process.exit(1)
+})

@@ -40,6 +40,7 @@ import {
   Bug,
   TriangleAlert,
   Crosshair,
+  Cloud,
 } from 'lucide-react'
 import {
   active,
@@ -77,6 +78,7 @@ import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
 import { DraftBar, Versions, useAutosave } from './Publish'
+import { CloudPage } from './CloudPanel'
 import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
@@ -595,8 +597,8 @@ function App() {
           Mellow
         </div>
         <small>Workspace</small>
-        {(['Tests', 'Runs', 'Environments'] as const).map((name, i) => {
-          const Icon = [FlaskConical, History, Globe2][i]
+        {(['Tests', 'Runs', 'Environments', 'Cloud'] as const).map((name, i) => {
+          const Icon = [FlaskConical, History, Globe2, Cloud][i]
           return (
             <button
               disabled={lock}
@@ -1234,14 +1236,18 @@ function App() {
                       ? 'Test library'
                       : page === 'Runs'
                         ? 'Test runs'
-                        : 'Environments'}
+                        : page === 'Cloud'
+                          ? 'Cloud'
+                          : 'Environments'}
                   </h1>
                   <p>
                     {page === 'Tests'
                       ? 'Create, organise and run your browser tests.'
                       : page === 'Runs'
                         ? 'Review results and replay each step.'
-                        : 'Choose where your tests run.'}
+                        : page === 'Cloud'
+                          ? 'Share published versions through the cloud API.'
+                          : 'Choose where your tests run.'}
                   </p>
                 </div>
                 <div className="grow" />
@@ -1305,6 +1311,8 @@ function App() {
                     await refresh()
                   }}
                 />
+              ) : page === 'Cloud' ? (
+                <CloudPage api={api} guard={guard} refresh={async () => void (await refresh())} />
               ) : (
                 <div className="table">
                   {page === 'Runs' ? (

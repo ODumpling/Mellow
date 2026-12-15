@@ -1011,3 +1011,321 @@ p.targetWarning {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.cloud + .cloud,
+.cloud + p {
+  margin-top: 18px;
+}
+.cloud form.row {
+  align-items: flex-end;
+}
+.cloud form p {
+  margin: 0 0 6px;
+}
+.cloud input {
+  width: 100%;
+}
+/* Cloud runs: seven states, each with its own icon, words and colour. */
+.status svg {
+  width: 13px;
+  height: 13px;
+}
+.state-queued {
+  color: #5d5a73;
+  background: #efeff5;
+}
+.state-running {
+  color: #6550bb;
+  background: #eeeaff;
+}
+.state-passed {
+  color: #187653;
+  background: #e6f8ee;
+}
+.state-failed {
+  color: #b62e39;
+  background: #fff0ef;
+}
+.state-cancelled {
+  color: #55536a;
+  background: #fff;
+  border: 1px dashed #b9b7c9;
+}
+.state-infrastructure_error {
+  color: #8a4b00;
+  background: #fff1d6;
+}
+.state-interrupted {
+  color: #8a3a74;
+  background: #fbeaf6;
+}
+.runs .start {
+  display: grid;
+  gap: 16px;
+}
+.runs fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+.runs .choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #dfdfe9;
+  border-radius: 9px;
+  padding: 7px 13px;
+  cursor: pointer;
+}
+.runs .choice input,
+.runs .failures input {
+  width: auto;
+  margin: 0;
+}
+.runs .choice.selected {
+  background: #f1eeff;
+  border-color: #cfc4fa;
+  color: #5b40cd;
+}
+.runs .fields {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.runs .fields > label,
+.runs .failures legend {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #5d5a73;
+}
+.runs .fields > label.grow {
+  min-width: 220px;
+}
+.runs .failures {
+  display: grid;
+  gap: 6px;
+}
+.runs .failures label {
+  gap: 8px;
+  justify-content: flex-start;
+}
+.preview {
+  border: 1px solid #e7e3fb;
+  background: #fbfaff;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.preview .facts {
+  align-items: flex-start;
+  gap: 32px;
+  padding: 16px 22px;
+  flex-wrap: wrap;
+}
+.preview .facts p {
+  margin: 4px 0 0;
+}
+.preview .env {
+  border-top: 1px solid #ecebf3;
+}
+.runs .item {
+  align-items: flex-start;
+}
+.progress {
+  margin-top: 6px;
+}
+.progress .bar {
+  display: flex;
+  gap: 3px;
+  max-width: 420px;
+}
+.seg {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: #e9e8f0;
+}
+.seg.running {
+  background: #a594ec;
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+.seg.passed {
+  background: #2f9e72;
+}
+.seg.failed {
+  background: #c93841;
+}
+.seg.skipped {
+  background: #c6c4d4;
+}
+.seg.interrupted {
+  background: #b9569d;
+}
+@keyframes pulse {
+  to {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seg.running,
+  .spin {
+    animation: none;
+  }
+}
+.runs .recent {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 16px 22px;
+  border-radius: 0;
+}
+.runs .recent.selected {
+  background: #f8f6ff;
+}
+/* Cloud cancel (#22) and attempt reports. */
+.runs .attempts {
+  justify-content: flex-start;
+  gap: 14px;
+  margin-top: 6px;
+}
+.runs .attempts .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #6140d1;
+  font-size: 13px;
+  font-weight: 560;
+}
+.runs .attempts .link svg {
+  width: 14px;
+  height: 14px;
+}
+.runs .attempts .link.selected {
+  text-decoration: underline;
+}
+.line em.Interrupted {
+  color: #8a3a74;
+  background: #fbeaf6;
+}
+.report-cloud .warn {
+  color: #55536a;
+  background: #fafafc;
+  border-bottom: 1px dashed #d4d2e0;
+}
+.report-cloud .report {
+  padding: 16px 22px 22px;
+}
+.report-cloud > .line {
+  border-bottom: 1px solid #efeff5;
+}
+/* Reruns and comparison (#24). */
+.runs .rerun {
+  padding: 16px 22px;
+  border-bottom: 1px solid #ecebf3;
+  background: #fdfcff;
+}
+.runs .choice-line {
+  display: inline-flex !important;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 7px;
+}
+.runs .choice-line input {
+  width: auto;
+  margin: 0;
+}
+.runs .fixed {
+  color: #1d1b2b;
+  padding: 7px 0;
+}
+.runs .item .actions {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+.changes {
+  margin-top: 8px;
+}
+.changes ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.changes li {
+  font-size: 13px;
+}
+.changes.same {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #5d5a73;
+}
+svg.inline {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+}
+.compare .pickers {
+  padding: 12px 22px;
+}
+.compare .sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid #ecebf3;
+}
+.compare .side {
+  padding: 14px 22px;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.compare .side + .side {
+  border-left: 1px solid #ecebf3;
+}
+.compare .side p {
+  margin: 2px 0;
+}
+.steps-compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.steps-compare th,
+.steps-compare td {
+  text-align: left;
+  vertical-align: top;
+  padding: 9px 22px;
+  border-top: 1px solid #ecebf3;
+  width: 33%;
+}
+.steps-compare th label,
+.steps-compare td label {
+  display: block;
+}
+.steps-compare tr.differs {
+  background: #fffaf0;
+}
+.outcome {
+  font-weight: 600;
+}
+.outcome.failed {
+  color: #b62e39;
+}
+.outcome.passed {
+  color: #187653;
+}
+.muted {
+  color: #8a879c;
+}
+@media (max-width: 720px) {
+  .compare .sides {
+    grid-template-columns: 1fr;
+  }
+  .compare .side + .side {
+    border-left: none;
+    border-top: 1px solid #ecebf3;
+  }
+}
+.compare > .th {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

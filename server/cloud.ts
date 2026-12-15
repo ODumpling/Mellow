@@ -1,0 +1,345 @@
+import type { FastifyInstance, FastifyReply } from 'fastify'
+import { Readable } from 'node:stream'
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { z } from 'zod'
+import type { Version, VersionInfo } from '../src/publishing.ts'
+import type { CloudListing, CloudStatus, CloudTest, Upload } from '../src/cloud.ts'
+
+// Sync with the cloud API (cloud/): upload published versions, list cloud versions and pull them.
+// Drafts never leave the workspace. The API token is kept by an injectable credential store:
+// Electron passes one backed by the OS credential store; `npm run dev` and tests use the
+// clearly labelled file and memory fallbacks below.
+
+export type Credentials = { url: string; token: string }
+
+export interface CredentialStore {
+  /** Shown in the UI, e.g. "macOS Keychain (Electron safeStorage)". */
+  readonly label: string
+  /** True only when backed by the operating system's credential store. */
+  readonly secure: boolean
+  load(): Promise<Credentials | undefined>
+  save(c: Credentials): Promise<void>
+  clear(): Promise<void>
+}
+
+/** In-memory credentials, forgotten on restart. For tests. */
+export function memoryStore(): CredentialStore {
+  let c: Credentials | undefined
+  return {
+    label: 'Memory (not the OS credential store)',
+    secure: false,
+    load: async () => c,
+    save: async (next) => void (c = next),
+    clear: async () => void (c = undefined),
+  }
+}
+
+/** Plain-text JSON file readable only by the current user. Fallback outside Electron. */
+export function fileStore(path: string): CredentialStore {
+  return {
+    label: 'Plain file in the workspace (not the OS credential store)',
+    secure: false,
+    load: async () => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined),
+    async save(c) {
+      writeFileSync(path, JSON.stringify(c), { mode: 0o600 })
+      chmodSync(path, 0o600)
+    },
+    clear: async () => rmSync(path, { force: true }),
+  }
+}
+
+type Port = {
+  postMessage(message: unknown): void
+  on(event: 'message', listener: (e: { data: any }) => void): void
+}
+/**
+ * Credentials kept by the Electron main process, which encrypts them with safeStorage (the macOS
+ * Keychain, Windows DPAPI or the Linux secret service). Used by the utility process that runs this
+ * service, which cannot reach safeStorage itself.
+ */
+export function electronStore(port: Port, label: string): CredentialStore {
+  let next = 0
+  const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
+  port.on('message', ({ data }) => {
+    const reply = data?.credentials
+    const w = reply && waiting.get(reply.id)
+    if (!w) return
+    waiting.delete(reply.id)
+    if (reply.error) w.reject(Error(reply.error))
+    else w.resolve(reply.value ?? undefined)
+  })
+  const ask = (op: 'load' | 'save' | 'clear', value?: Credentials) =>
+    new Promise<any>((resolve, reject) => {
+      const id = ++next
+      waiting.set(id, { resolve, reject })
+      port.postMessage({ credentials: { id, op, value } })
+    })
+  return {
+    label,
+    secure: true,
+    load: () => ask('load'),
+    save: (c) => ask('save', c),
+    clear: () => ask('clear'),
+  }
+}
+
+const settings = z.object({
+  url: z
+    .url({ protocol: /^https?$/, message: 'Enter the cloud API URL, e.g. http://127.0.0.1:4180' })
+    .transform((u) => u.replace(/\/+$/, '')),
+  token: z.string().trim().min(1, 'Enter an API token'),
+})
+
+/** Error from the cloud API, with its HTTP status (0 when unreachable). */
+export class CloudError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message)
+  }
+}
+
+/** Minimal client for the cloud API. */
+export function cloudClient({ url, token }: Credentials) {
+  async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(url + '/v1' + path, {
+        method,
+        headers: {
+          authorization: 'Bearer ' + token,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (e) {
+      throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+    }
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok)
+      throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
+    return data as T
+  }
+  /** GET a binary resource under /v1, following redirects (signed evidence links). */
+  async function download(path: string) {
+    let res: Response
+    try {
+      res = await fetch(url + '/v1' + path, {
+        headers: { authorization: 'Bearer ' + token },
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch (e) {
+      throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new CloudError(data.message || 'Cloud request failed (' + res.status + ')', res.status)
+    }
+    // fetch already undid any content-encoding (gzipped request chunks).
+    return {
+      type: res.headers.get('content-type') ?? 'application/octet-stream',
+      body: Buffer.from(await res.arrayBuffer()),
+    }
+  }
+  return {
+    /** Any API path under /v1, e.g. for the environment pass-through routes. */
+    call,
+    download,
+    /** Open a server-sent event stream under /v1. The caller reads and cancels the body. */
+    async stream(path: string, signal: AbortSignal) {
+      let res: Response
+      try {
+        res = await fetch(url + '/v1' + path, {
+          headers: { authorization: 'Bearer ' + token, accept: 'text/event-stream' },
+          signal,
+        })
+      } catch (e) {
+        throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+      }
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}))
+        throw new CloudError(
+          data.message || 'Cloud request failed (' + res.status + ')',
+          res.status,
+        )
+      }
+      return res.body
+    },
+    project: () => call<{ id: string; name: string }>('/project'),
+    tests: () => call<CloudTest[]>('/tests'),
+    version: (test: string, n: number) =>
+      call<Version>('/tests/' + encodeURIComponent(test) + '/versions/' + n),
+    upload: (v: Version) =>
+      call<{ status: 'uploaded' | 'exists'; version: VersionInfo }>(
+        '/tests/' + encodeURIComponent(v.test) + '/versions/' + v.number,
+        'PUT',
+        v,
+      ),
+  }
+}
+
+type Versions = {
+  all: (test: string) => Version[]
+  held: (test: string) => number[]
+  latest: (test: string) => number | undefined
+  pull: (v: Version) => { test: unknown; added: boolean }
+}
+
+/** Local routes for the cloud connection, plus `upload` for the publish route. */
+export function cloudSync(
+  app: FastifyInstance,
+  store: CredentialStore,
+  versions: Versions,
+  exists: (test: string) => boolean,
+) {
+  let project: string | undefined
+  async function client() {
+    const c = await store.load()
+    if (!c) throw Error('Connect to the cloud first')
+    return cloudClient(c)
+  }
+  async function status(): Promise<CloudStatus> {
+    const c = await store.load()
+    return {
+      url: c?.url,
+      project: c ? project : undefined,
+      store: store.label,
+      secure: store.secure,
+    }
+  }
+
+  /** Upload a version after publishing. Undefined when not connected; never throws. */
+  async function upload(v: Version): Promise<Upload | undefined> {
+    const c = await store.load().catch(() => undefined)
+    if (!c) return undefined
+    try {
+      const r = await cloudClient(c).upload(v)
+      return { ok: true, status: r.status }
+    } catch (e) {
+      return { ok: false, message: (e as Error).message }
+    }
+  }
+
+  app.get('/api/cloud', status)
+  /** Verify the URL and token against the API, then store them. */
+  app.post('/api/cloud', async (req) => {
+    const c = settings.parse(req.body)
+    project = (await cloudClient(c).project()).name
+    await store.save(c)
+    return status()
+  })
+  app.delete('/api/cloud', async () => {
+    await store.clear()
+    project = undefined
+    return status()
+  })
+  /** Cloud tests and versions, with which of them this workspace holds. */
+  app.get('/api/cloud/tests', async () =>
+    (await (await client()).tests()).map((t): CloudListing => ({
+      ...t,
+      local: exists(t.id) ? (versions.latest(t.id) ?? 0) : undefined,
+      pulled: versions.held(t.id),
+    })),
+  )
+  app.post('/api/cloud/pull', async (req) => {
+    const { test, number } = z
+      .object({ test: z.string().min(1), number: z.number().int().min(1) })
+      .parse(req.body)
+    return versions.pull(await (await client()).version(test, number))
+  })
+  /** Upload every local version of a test, e.g. after a failed upload. Already uploaded ones match. */
+  app.post('/api/cloud/push', async (req) => {
+    const { test } = z.object({ test: z.string().min(1) }).parse(req.body)
+    const c = await client()
+    const out = { uploaded: 0, exists: 0 }
+    for (const v of versions.all(test).reverse()) out[(await c.upload(v)).status]++
+    return out
+  })
+  /** Cloud environments, passed through unchanged. The API never holds secret values. */
+  app.route({
+    method: ['GET', 'POST', 'PUT', 'DELETE'],
+    url: '/api/cloud/environments*',
+    handler: async (req) =>
+      (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
+  })
+  /** Evidence of a cloud attempt: the manifest with every object's link pointing at the route
+   * below, which fetches the object through its short-lived signed link. */
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  // Object names of a bundle (cloud/storage.ts objectName).
+  const objectName = /^(steps\/(\d{1,4}|setup|teardown)\.json\.gz|images\/[0-9a-f]{64}\.jpg)$/
+  // Keep the cloud's status (404 for another project's attempt) instead of the generic 400.
+  const relay = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof CloudError && e.status)
+      return reply.code(e.status).send({ message: e.message })
+    throw e
+  }
+  const evidencePath = (p: { runId: string; attemptId: string }) => {
+    if (!uuid.test(p.runId) || !uuid.test(p.attemptId))
+      throw new CloudError('Attempt not found', 404)
+    return '/runs/' + p.runId + '/attempts/' + p.attemptId + '/evidence'
+  }
+  type Attempt = { Params: { runId: string; attemptId: string; '*'?: string } }
+  app.get<Attempt>('/api/cloud/runs/:runId/attempts/:attemptId/evidence', async (req, reply) => {
+    try {
+      const path = evidencePath(req.params)
+      const m = await (await client()).call<{ objects?: { name: string; url: string }[] }>(path)
+      for (const o of m.objects ?? []) o.url = '/api/cloud' + path + '/' + o.name
+      return m
+    } catch (e) {
+      return relay(reply, e)
+    }
+  })
+  app.get<Attempt>('/api/cloud/runs/:runId/attempts/:attemptId/evidence/*', async (req, reply) => {
+    try {
+      const name = req.params['*'] ?? ''
+      if (!objectName.test(name)) throw new CloudError('Evidence object not found', 404)
+      const o = await (await client()).download(evidencePath(req.params) + '/' + name)
+      return reply
+        .header('content-type', o.type)
+        .header('cache-control', 'private, max-age=300')
+        .send(o.body)
+    } catch (e) {
+      return relay(reply, e)
+    }
+  })
+  /** Suites, read only here. */
+  app.get('/api/cloud/suites', async () => (await client()).call('/suites'))
+  /** Cloud runs: list, preview, start and read, passed through unchanged. */
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/cloud/runs*',
+    handler: async (req) =>
+      (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
+  })
+  /** Two attempts side by side, and attempts of a test to choose from. Read only. */
+  app.get('/api/cloud/compare*', async (req, reply) => {
+    try {
+      return await (await client()).call(req.url.slice('/api/cloud'.length))
+    } catch (e) {
+      return relay(reply, e)
+    }
+  })
+  /** Live run progress: the cloud's server-sent events, streamed through as they arrive. */
+  app.get<{ Params: { id: string } }>('/api/cloud/runs/:id/events', async (req, reply) => {
+    const abort = new AbortController()
+    // The response closes when the run ends or the app disconnects; stop reading upstream then.
+    // Listen before waiting for upstream, so an app that leaves early closes it too.
+    reply.raw.on('close', () => abort.abort())
+    const body = await (
+      await client()
+    ).stream('/runs/' + encodeURIComponent(req.params.id) + '/events', abort.signal)
+    if (abort.signal.aborted) {
+      await body.cancel().catch(() => {})
+      reply.hijack()
+      return
+    }
+    return reply
+      .header('content-type', 'text/event-stream; charset=utf-8')
+      .header('cache-control', 'no-store')
+      .header('x-accel-buffering', 'no')
+      .send(Readable.fromWeb(body as never).on('error', () => {}))
+  })
+  return { upload }
+}

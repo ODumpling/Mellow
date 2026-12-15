@@ -135,8 +135,112 @@ Each step reads as a plain-language sentence above its fields, for example Click
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves its run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values other than variable references are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
-- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
+- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. The cloud API (see [Cloud](#cloud)) syncs published versions and runs them on queued browser workers. No hosted service or infrastructure is provisioned.
 - See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
+
+## Cloud
+
+The cloud API stores projects, tests, published versions and suites in PostgreSQL. Drafts stay in the local workspace; only published versions sync.
+
+```sh
+npm run cloud                      # serve the API at http://127.0.0.1:4180
+npm run cloud -- token "My team"   # create a project and print its API token
+```
+
+| Variable                | Default               | Purpose                                                            |
+| ----------------------- | --------------------- | ------------------------------------------------------------------ |
+| `DATABASE_URL`          | none                  | PostgreSQL connection string. Without it, embedded PGlite is used. |
+| `MELLOW_CLOUD_DATA`     | `.mellow-cloud`       | PGlite data directory when `DATABASE_URL` is not set.              |
+| `CLOUD_PORT`            | `4180`                | API port.                                                          |
+| `CLOUD_HOST`            | `127.0.0.1`           | API bind address.                                                  |
+| `CLOUD_WORKERS`         | `1`                   | In-process browser workers. `0` disables them.                     |
+| `CLOUD_ENV_CONCURRENCY` | `2`                   | Running attempts allowed at once per project environment.          |
+| `CLOUD_LEASE_MS`        | `30000`               | Worker lease. A worker that misses heartbeats this long is gone.   |
+| `MELLOW_WORKER_TMP`     | `<tmp>/mellow-worker` | Root for per-attempt temporary evidence.                           |
+| `CLOUD_STORAGE_DIR`     | `.mellow-evidence`    | Private evidence directory when `CLOUD_S3_BUCKET` is not set.      |
+| `CLOUD_SIGNING_KEY`     | random per process    | HMAC key (16+ characters) of evidence links in that directory.     |
+| `CLOUD_PUBLIC_URL`      | request host          | API origin used in evidence links.                                 |
+| `CLOUD_S3_BUCKET`       | none                  | Store evidence in this S3 bucket (see below).                      |
+| `CLOUD_EVIDENCE_DAYS`   | `14`                  | Days detailed evidence is kept. `0` keeps it.                      |
+
+The first start with an empty database creates **Default project** and prints its API token once. Tokens are project scoped, sent as `Authorization: Bearer <token>`, and stored only as SHA-256 hashes. `GET /health` needs no token; everything under `/v1` does.
+
+Open **Cloud** in the app, enter the API URL and token, and choose **Connect**. The token is checked against the API before it is kept. Electron keeps it encrypted with `safeStorage`, whose key lives in the macOS Keychain (Windows DPAPI, Linux secret service). `npm run dev` has no OS credential store and keeps it in `.mellow/cloud-credentials.json` (mode 600), which the Cloud page labels as such. While connected, **Publish** also uploads the new version and reports whether the upload succeeded. Publishing never fails because of the cloud: **Retry upload** sends every local version of the test again. The Cloud page lists each cloud test's versions and **Pull** adds one to the workspace. A pulled newest version replaces the draft only when the draft has no unpublished changes; otherwise publishing that draft reports that a newer version exists. Version numbers are immutable on both sides: a different version under an existing number is refused, never overwritten.
+
+### Cloud environments
+
+On the **Cloud** page, **New environment** sets a base URL, allowed hosts (`api.example.com`, `*.cdn.example.com`), plain variables, secret references and a test-data profile (a name plus optional JSON). Every save that changes something writes an immutable revision; **Destination and history** lists the revisions and shows where a run of each would go before it starts. Deleting hides an environment but keeps its revisions for reruns.
+
+Secrets are stored as references, never values: `password=env:STAGING_PASSWORD` means the worker reads `MELLOW_SECRET_<PROJECT>__STAGING_PASSWORD` from its own environment when the run executes, where `<PROJECT>` is the project ID without dashes, uppercased (`projectSecretVar` in [cloud/secrets.ts](cloud/secrets.ts)). A project can reach only its own prefixed variables, never the worker's settings such as `DATABASE_URL` or another project's secrets. Anything that is not a `provider:key` reference is refused. Workers record an HMAC fingerprint of each resolved secret (keyed by `MELLOW_FINGERPRINT_KEY`, 16+ characters, the same on every worker) so a rerun can tell that a secret changed without seeing it. Workers block every request, navigation and WebSocket to hosts outside the base URL's host and the allow list: browser routing reports blocked URLs, and a per-attempt egress proxy on 127.0.0.1 (`egressProxy`), through which the attempt's browser context sends every connection, loopback included, refuses the rest, redirect hops too.
+
+| Endpoint                                         | Purpose                                                |
+| ------------------------------------------------ | ------------------------------------------------------ |
+| `GET/POST /v1/environments`                      | List current revisions; create (revision 1).           |
+| `GET/PUT/DELETE /v1/environments/:id`            | Read; replace as a new revision; delete.               |
+| `GET /v1/environments/:id/revisions`             | Every revision, newest first.                          |
+| `GET /v1/environments/:id/resolved?revision=<n>` | Destination preview: hosts, variable and secret names. |
+
+Workers use `loadRevision` ([cloud/environments.ts](cloud/environments.ts)), `resolveSecrets` with a pluggable `SecretProvider` ([cloud/secrets.ts](cloud/secrets.ts)) and `guardHosts` ([cloud/hostguard.ts](cloud/hostguard.ts)). The API never imports the secret resolver.
+
+### Cloud runs
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"testId":"<test id>","target":{"baseUrl":"https://staging.example.com/"}}' \
+  http://127.0.0.1:4180/v1/runs            # queue the latest published version
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4180/v1/runs/<run id>
+```
+
+A run covers one test, a suite or failures selected from an earlier run. It has one **item** per test execution, each with its own attempts. `POST /v1/runs` takes exactly one of `testId` (optional `version`, default latest), `suiteId` (each member at its pinned or latest version, resolved at start) or `failures: { runId, itemIds? }` (that run's failed, infrastructure-error and interrupted items at the versions they ran; new items link to them through `sourceItemId`). The destination is a cloud `environment` `{ id, revision? }` or an ad-hoc `target` with `baseUrl`, optional `variables` and `allowedHosts` (the base URL's host is always allowed; nothing else when omitted); selected failures default to the earlier run's destination. A run against an environment pins its revision (default: the current one) when it is queued; the worker loads that revision, resolves its secret references and blocks hosts outside its allow list when the attempt executes. Variable values are never returned.
+
+| Endpoint                  | Purpose                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/runs/preview`   | Same body as starting. Tests and versions, browser, resolved destination and queue position; queues nothing. |
+| `POST /v1/runs`           | Start. Returns the run.                                                                                      |
+| `GET /v1/runs?limit=25`   | Recent runs with item counts per status.                                                                     |
+| `GET /v1/runs/:id`        | The run, its items (status, steps, live progress, queue position) and every attempt.                         |
+| `GET /v1/runs/:id/events` | Server-sent events until the run is final: `run` (snapshot), `state`, `progress`, `end`.                     |
+
+An item's status is its latest attempt's state; a run is `queued` until something starts, `running` while any item is unfinished, then `cancelled`, `failed`, `infrastructure_error` or `interrupted` if any item ended so (in that order), else `passed`. The browser shown in a preview is the one this project's workers last reported. The queue position counts queued attempts of the same project and environment ahead.
+
+Every attempt change fires a Postgres `NOTIFY mellow_runs` (a trigger, so standalone workers on PostgreSQL are seen too); each API process holds one `LISTEN` and every event stream reloads the run from the database on a notification, and polls every 2 s in case one is missed ([cloud/events.ts](cloud/events.ts)). Workers write step progress to the attempt as they go. The **Cloud** page has **Start a cloud run** (scope, environment, live preview, **Start run**), the live run with a state badge and step bar per test, **Cancel run** (and **Cancel** per test), **Run failures again**, a **Report** per finished attempt, and recent runs. The app proxies the stream at `/api/cloud/runs/:id/events` without buffering; the token stays in the desktop service.
+
+```sh
+curl -N -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4180/v1/runs/<run id>/events
+```
+
+`POST /v1/runs/:id/cancel` ([cloud/cancel.ts](cloud/cancel.ts)), optionally with `{ "itemIds": [...] }`, returns `{ cancelled, stopping, run }`. It cancels queued attempts at once: their jobs are deleted, so no worker starts them. A running attempt is marked `cancel_requested_at`; its worker notices through the run notification, at the next step boundary or at its heartbeat, stops before the next step, closes the browser context (aborting the step in progress, which is marked interrupted), uploads the evidence collected so far and finishes the attempt `cancelled`. An attempt whose worker vanishes or shuts down after a cancel request also ends `cancelled` and is never retried. Cancelling a finished run changes nothing. Anything the browser already sent to the application, such as a submitted form or a request in flight, may still complete there; the app says so next to **Cancel run**.
+
+The attempt **Report** ([src/CloudReport.tsx](src/CloudReport.tsx)) opens at the failed or interrupted step and loads its screenshot and requests first, its neighbours next and other steps when selected. It marks steps a cancel or failure kept from running as not run and counts evidence left out under the size cap. Passing attempts show their step summary only.
+
+The queue lives in PostgreSQL ([cloud/queue.ts](cloud/queue.ts)); there is no separate broker. Workers ([cloud/worker.ts](cloud/worker.ts)) claim jobs with `FOR UPDATE SKIP LOCKED`, at most `CLOUD_ENV_CONCURRENCY` running per project environment (or per target origin without an environment), and heartbeat a lease while executing. Each worker keeps one Chromium and gives every attempt a fresh browser context and its own temporary directory, both removed when the attempt ends. Attempt states are `queued`, `running`, `passed`, `failed`, `cancelled`, `infrastructure_error` and `interrupted` ([cloud/attempts.ts](cloud/attempts.ts)). When a lease expires the attempt becomes `interrupted`; a new attempt is queued only if no step had started (at most three dispatch tries), so a test that may have changed data is never repeated automatically. Workers delete temporary directories of attempts their database knows and that are no longer running, on start, after interrupting attempts and every minute while idle. Directories of attempts the database does not know are kept for 24 hours, so cloud instances that share `MELLOW_WORKER_TMP` with separate databases never delete each other's. `npm run cloud:worker` runs workers as their own process against `DATABASE_URL` (PGlite data cannot be shared between processes) and the same evidence store.
+
+### Cloud reruns and comparison
+
+`POST /v1/runs` with `rerun: { runId, itemIds?, version? }` runs tests of a finished run again (default: all of them), pinned to their original inputs: each test at the version it ran, the original environment revision (or ad-hoc target) and, as the requested runner, the runner the original attempt used. `version: "latest"` and an explicit `environment` or `target` are the opt-outs. Each new item links to the item and attempt it re-runs (`sourceItemId`, `sourceAttemptId`); the original run, its attempts and their evidence are never changed, and the rerun gets its own attempts and bundles. Workers run their own runner, so a different runner shows up as a changed input rather than being faked; the preview lists it first when this project's workers last reported a runner other than the original's.
+
+Each rerun item lists its **changed inputs** against the attempt it re-runs: test version, runner, environment and revision, base URL, allowed hosts, and variables, secret references and secrets by name only (`added`, `removed`, `changed`). Workers keep each resolved secret's HMAC fingerprint on the attempt (never a value; never returned), so a rotated secret shows as `Secret password changed`. The preview lists the same changes before anything is queued; secrets are compared once the rerun executes.
+
+| Endpoint                                  | Purpose                                                                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/compare?a=<attempt>&b=<attempt>` | Both attempts' inputs, changed inputs from a to b and per-step outcomes aligned by step ID. Another project's attempt is not found. |
+| `GET /v1/compare/attempts?testId=<test>`  | Recent attempts of a test in this project, newest first, to choose two from.                                                        |
+
+On the **Cloud** page a finished run has **Rerun** (and **Rerun this test** per item in multi-test runs) with **Use latest version** and **Use another environment**; rerun items show their changed inputs and **Compare with original**, and any finished item has **Compare** with two attempt pickers. The app proxies both endpoints at `/api/cloud/compare…`.
+
+### Cloud evidence
+
+A failed, cancelled, interrupted or `infrastructure_error` attempt uploads a detailed bundle before its outcome is recorded; so does every attempt of a run started with `"diagnostic": true`. A passing attempt keeps only the per-step summary and timings on the attempt. A bundle holds one gzipped JSON chunk of request records per step (`steps/<n>.json.gz`, plus `setup` and `teardown`) and the step screenshots, stored once per SHA-256 (`images/<sha>.jpg`), under `projects/<project>/runs/<run>/attempts/<attempt>/`. Its manifest (objects, sizes, hashes, steps) and an index mapping each step to its objects live in PostgreSQL ([cloud/evidence.ts](cloud/evidence.ts)). Bundles are capped at 10 MB (`CLOUD_EVIDENCE_MAX_BYTES`): the failed step's requests and screenshot are always kept, then other steps' requests and screenshots nearest the failure; the rest is left out and counted under `omitted`.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4180/v1/runs/<run>/attempts/<attempt>/evidence
+curl -L -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:4180/v1/runs/<run>/attempts/<attempt>/evidence/images/<sha>.jpg -o step.jpg
+```
+
+The first returns the index, totals, omitted counts and a link per object that works for five minutes without a token; another project's attempt is not found. The second redirects to such a link. Expired or altered links get 403. By default objects live in the private directory `CLOUD_STORAGE_DIR`, which is never served directly; links go through the API's `/evidence/…` route and are signed with `CLOUD_SIGNING_KEY`. With `CLOUD_S3_BUCKET` (plus `CLOUD_S3_REGION`, optional `CLOUD_S3_ENDPOINT` for S3-compatible services, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) objects go to S3 and links are presigned S3 URLs; this driver ([cloud/storage.ts](cloud/storage.ts)) has not been tested against a live S3 service. The desktop service proxies evidence at `/api/cloud/runs/<run>/attempts/<attempt>/evidence[/<object>]`. Detailed objects are deleted after `CLOUD_EVIDENCE_DAYS`; the manifest, index and summary stay.
+
+Migrations live in [cloud/migrations](cloud/migrations) as `NNNN_slug.sql`, where `NNNN` is the GitHub issue number times ten plus a sequence digit (`0180_core.sql` is the first migration of #18, `0190_…` the first of #19). Parallel branches therefore never collide, and a duplicate number stops the API from starting. Migrations apply in order at start, once each, and are never edited after merging.
 
 ## Verify
 
