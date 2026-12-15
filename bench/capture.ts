@@ -11,6 +11,7 @@ import { gzipSync } from 'node:zlib'
 import { execute } from '../server/engine.ts'
 import { journey, reference } from '../server/reference.ts'
 import type { Run } from '../src/model.ts'
+import { SCHEMA_VERSION } from '../src/definition.ts'
 
 const KB = 1024,
   MB = KB * KB
@@ -92,7 +93,14 @@ async function attempt(
   const dir = mkdtempSync(join(root, 'attempt-'))
   const run: Run = {
     id: variant + '-' + capture,
-    test: { id: 'reference', name: 'Reference journey', version: 1, updated: 0, steps: journey },
+    test: {
+      id: 'reference',
+      schema: SCHEMA_VERSION,
+      name: 'Reference journey',
+      version: 1,
+      updated: 0,
+      steps: journey,
+    },
     env: {
       id: variant,
       name: variant,

@@ -24,28 +24,118 @@ The standalone desktop and web workspaces are separate by default. Set `PORT` to
 ## Try the failure inspector
 
 1. Leave **Demo · Staging** selected. Run **Add a notebook to the basket**. This built-in shop intentionally rejects the basket request.
-2. The report opens on the failed count check. Its network panel shows the slow **500 POST** basket request completing while the check waited, with a link to the click step that started it. Play, pause, stop or drag the slider to review recorded images without executing any actions.
+2. The report opens on the failed count check, which reads **Expected 1 · Saw 0**: the basket list should hold one line but holds none. Its network panel shows the slow **500 POST** basket request completing while the check waited, with a link to the click step that started it. Play, pause, stop or drag the slider to review recorded images without executing any actions.
 3. Choose **Demo · Fixed** at the top and select **Run on Demo · Fixed**. The same test should now pass. Open **Runs** to compare the two attempts.
-4. **Rerun original** executes a fresh test with the saved definition and environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
+4. **Rerun original** executes the same test version (or draft snapshot) again with the same environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
 
 ## Create your own test
 
 Add a base URL under **Environments** and select it. Create a test with **Open** and use `.` for the start page, a relative path for a subpage, or `/path` for a path from the host root. Absolute URLs override the environment.
 
-**Record steps** opens a visible Chromium window at the first Open target. Start from a fresh test for best results. Perform clicks and fill fields, then leave the last field to trigger its change event. Finish recording to append steps. Add checks manually. The recorder supports the main frame and basic clicks and fills. It skips password inputs and does not infer assertions, replay existing steps before recording, or capture every browser gesture.
+**Record steps** opens a visible Chromium window at the test's first Open target in the selected environment. A test without a leading Open step records from the environment's base URL and gains an Open `.` step. Start from a fresh test for best results. Perform clicks, fill fields and choose options in drop-downs, then leave the last field to trigger its change event. **Pause recording** to explore without capturing steps. If you end up on another page, the first step after **Resume recording** opens it. Finish recording to append steps. Each recorded target is the first of these that matches only the element you used: its accessible role and name, its test ID (`data-testid`), its field label or exact text, then a CSS selector. Text without letters, such as counts and prices, is skipped because it changes between runs. Add checks in the editor or with **Pick element to check**. The recorder supports the main frame and basic clicks, fills and selections. It does not infer assertions, replay existing steps before recording, or capture every browser gesture. Recording cannot start while the repair picker or Show in browser window is open.
 
-Use exact visible text, a field label, a button name, `#id`, or `css=...` for targets. **Check text** checks for a substring. **Check visible** waits for the target to appear. **Check URL** waits for the destination. Use **Press** for keys such as Enter. Repair ambiguous targets in the editor.
+Password fields, fields with password, card or one-time-code autocomplete, and fields marked `data-sensitive` or `data-private` are recorded as variable references such as `{{password}}`. Their typed values never leave the recorded page. Set each variable's value on the environment you run against.
 
-**Run all** queues the visible tests. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
+Element steps find their target by **Role and name** (for example button “Add to basket”), **Test ID**, **Label**, **Exact text** or **CSS selector**. **Text, label or button** is the lookup used by tests from before structured targets, matching a field label, exact text or button name. **Select** chooses an option by its label or value. Use **Press** for keys such as Enter.
+
+Every step waits for its condition for at most 3.5 seconds (15 seconds for **Open**), and tests contain no fixed delays. A target must match exactly one element: a step fails when its target matches nothing or several elements, and the editor flags that step from the test's latest run until its target changes. **Check count** is the exception.
+
+## Checks
+
+| Check             | Passes when                                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Check visible** | The target is visible.                                                                                                                              |
+| **Check text**    | The target's text contains the value.                                                                                                               |
+| **Check value**   | A field's value equals the value exactly. A select compares its selected option labels.                                                             |
+| **Check count**   | The target matches exactly the expected number of elements, including 0. Its target may match any number of elements.                               |
+| **Check URL**     | The page reaches the path or URL. Queries and fragments are ignored in the report.                                                                  |
+| **Check request** | A request made so far in the test, with the method (or any method) and URL pattern, completed with the status, such as `200` or a class like `2xx`. |
+
+Each check waits for its condition within the step limit, then records what it expected and what it saw on the report frame (`expected` and `actual`). A failed check shows **Expected X · Saw Y** at the top of its step in the report and under the step in the step list, for example **Expected 1 · Saw 0** for a count. Passed checks show their values too. Check request URL patterns resolve like **Open** targets: `/basket/*` from the host root, a relative path from the environment, or a full URL, where `*` matches any characters. They match the captured URL without query or fragment. A request check fails early when every matching request has already finished with another status, and reports the latest one, `pending` or `no matching request`. Values of password and other sensitive fields, and values that come from variables, are never shown: a failed **Check value** on them reads **Saw a different value**.
+
+To add a check without typing a target, choose **Pick element to check** under the steps. A visible Chromium window opens on the selected environment and replays every step, which makes real requests. Click an element: the editor lists its possible targets with their match counts, and you choose **Check visible**, **Check text**, **Check value** or **Check count**. The expected value is prefilled from the element's text, field value or match count and can be edited. **Add check** appends the step and saves the draft. Every check except a count needs a target with exactly one match. Request and URL checks are added with **Add step**.
+
+## Variables
+
+Values of Fill, Select, Press and Check text steps can refer to environment variables with `{{name}}`. Names use letters, digits and `_`. Write `\{{` for a literal `{{`. Choose the braces button next to a value to turn it into a variable: the typed value moves to the selected environment unless that environment already defines the variable or is built in. Edit variables under **Environments**, one `name=value` per line. A run reads them from its environment when it starts, so a rerun uses the environment's current values. A step that refers to an unset variable fails with its name. Variable values are stored as plain text in the local workspace and are never saved in test definitions or run snapshots. There is no secret vault yet.
+
+## Drafts and published versions
+
+Edits in the editor autosave as a draft shortly after each change. There is no Save button. A draft that fails validation, such as a step without a target, shows the reason and is not saved until it is fixed. Leaving the editor saves pending edits first.
+
+**Publish** asks for a change summary, shows the step differences from the latest version and creates the next numbered version. Published versions never change. Editing a published test starts a new draft based on that version, shown as **Draft based on v2** in the editor. **Discard draft** in the publish dialog resets the draft to the latest version. **Published versions** under the steps lists every version with its summary and compares any of them with the draft.
+
+| Action                          | Executes                                                                           |
+| ------------------------------- | ---------------------------------------------------------------------------------- |
+| **Run** in the library          | The latest published version. A test that has never been published runs its draft. |
+| **Run all**, **Retry failures** | As **Run**. Retries repeat the version of the failed run.                          |
+| **Run draft** in the editor     | The current draft, after saving it.                                                |
+| **Rerun original**              | Exactly what the original run executed.                                            |
+
+Each run records what it executed, shown in the run list and report as `v3`, `Draft from v2` or `Draft`. Runs from before publishing existed show their revision, such as `rev 4`.
+
+Two windows can edit the same test, for example Electron connected to the web dashboard. When the draft changed in another window, or a newer version was published after your draft's base version, Mellow stops autosaving or publishing and opens a conflict dialog. Nothing is overwritten. The dialog shows a step-level diff of your draft against the latest version (or the draft saved elsewhere), matched by stable step ID and marking steps as added, removed, changed or moved. You can then:
+
+- **Save as copy**: keep your draft as a separate unpublished test named "… copy" and continue editing it. The original is untouched.
+- **Load latest** (draft changed elsewhere): discard your unsaved edits and load the stored draft.
+- **Publish as vN** (newer version published): after reviewing the differences, publish your draft on top of the latest version. The latest version stays in the history.
+
+Workspaces from earlier versions upgrade on start: each valid test's current definition becomes published v1 with the summary "Initial version", and existing runs of that exact revision are recorded as runs of v1. Built-in examples also start as v1.
+
+## Run tests
+
+**Run all** queues the tests shown in the library. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
+
+## Debug locally
+
+- **Breakpoints.** In the editor, select a step's number to pause before that step. **Save & debug** then runs the test and holds before each marked step. Breakpoints belong to this browser's debug session: they are kept per test in local storage, never saved in the test definition, and ignored by **Run**, **Run all** and reruns.
+- **While paused.** **Step** executes exactly the next step and pauses again. **Resume** continues to the next breakpoint or the end. **Stop run** cancels without executing the held step. The report header labels this **Live execution** and names the step it is paused before. The image player underneath is always **Historical review**: it shows recorded images and never sends actions.
+- **Run to here.** The arrow button on an editor step, or **Run to step N** on a finished report, starts a new run in a fresh browser session. It executes from step 1 through the chosen step, then pauses there so you can step, resume or stop. From a report it reuses that report's test snapshot and environment. Choosing the last step simply runs to the end.
+- **Data-change warning.** Before Run to here executes, Mellow lists the steps that may change application data and asks you to confirm. A step may change data when it is a **Click**, **Fill**, **Select** or **Press**, or when it sent a request other than GET, HEAD or OPTIONS in one of the test's last 10 runs (same environment first, matched by step ID). **Open** and check steps are treated as read-only unless an earlier run shows otherwise. The service refuses an unconfirmed Run to here with such steps. The heuristic cannot see server-side effects of GET requests or steps that never ran before. Mellow never repeats an action on its own: re-execution only starts when you choose it.
+- **Run summary.** Every report shows the **Last success**, the last step that completed before the first failure, and the **First failure**. Each links to its step, and both are marked in the step list. A step interrupted by **Stop run** does not count as a success.
+
+## Organise the library
+
+Search the library by name and filter by folder, tag and last result. Filters combine and are saved in the workspace, so they return after a restart. **Last result** is the latest passed or failed run of the latest published version on the selected environment (or of the current draft revision for a never-published test). Queued, running, cancelled and draft runs do not count, and publishing a new version resets it to **Never run**.
+
+Each row shows the step count and publishing state: `v3`, `v3 · draft changes` or `Unpublished draft`. Each row offers these actions. Folder, tags and archive state do not create a new test revision, while renaming changes the draft. Publish to use the new name in runs.
+
+| Action                        | Result                                                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Folder and tags               | Assign one folder and comma-separated tags.                                                                                                  |
+| Rename                        | Change the name.                                                                                                                             |
+| Duplicate                     | Create an independent unpublished copy named "… copy" with new step IDs, the same folder and tags, and no run history or versions.           |
+| Archive                       | Hide the test from the library, **Run all** and **Retry failures**. Queued runs are cancelled. Open **Archived** to restore it.              |
+| Delete permanently (archived) | Type the test name to confirm. The test can no longer run or be rerun from a report, and queued runs are cancelled. Existing reports remain. |
+
+Suites do not exist yet. Deleted tests are excluded from every future run.
+
+## Edit steps
+
+Each step reads as a plain-language sentence above its fields, for example Click button “Add to basket” or Check `#count` shows “1”. Select a step by clicking or focusing any of its fields.
+
+- **Reorder.** Drag a step by its grip handle and drop it on another step. With the keyboard, focus the handle (**Reorder step N**) and press Up or Down, or Home or End for the first or last position. Focus stays on the moved step's handle and the new position is announced.
+- **Disable.** The power button keeps a step in the test but marks it **Disabled · skipped**. Runs do not execute it: the report lists it as **Disabled · skipped** without an image, and it never counts as the last success. Breakpoints on a disabled step are ignored and Run to here does not warn about it. Run to here a disabled step pauses after skipping it. Version comparisons show **Disabled** or **Enabled**. Disabled steps are stored as `"disabled": true`; enabled steps have no such field.
+- **Delete.** The bin button removes the step.
+- **Undo.** Ctrl+Z (Cmd+Z on macOS) or **Undo** reverts the last edit, up to 100 levels per editor session, including renames, reorders, disables, deletes, recorded steps and confirmed repairs. Typing into one field counts as one level. Ctrl+Shift+Z, Ctrl+Y or **Redo** goes forward again. Undone content autosaves like any other edit. History resets when you open another test or reload the draft.
+- **Show in browser.** Opens a visible Chromium window on the selected environment, replays the enabled steps before the selected step (resolving variables, like Repair, so replayed steps can change application data), then highlights the selected step's target with its match count. Selecting another step highlights its target on the current page without replaying. Edit the target to see the new matches straight away. A step whose target is not on the current page says so; **Replay to step N** reopens the browser at that step. While recording, selecting a step highlights its target in the recorder window instead. **Close browser** ends the session. Recording and Repair cannot start while it is open.
+
+## Repair a broken step
+
+1. Create a test with **Open** `.`, **Click** by **Role and name** button “Add to basket”, and **Check text** `#count` containing `1`. Run it on **Demo · Changed**, a variant of the shop whose button is now “Add to bag”. The click step fails because its target matches nothing.
+2. Open the test. The step shows a warning with **Repair**. Repair opens a visible Chromium window on the run's environment and replays the earlier steps, resolving variables from that environment, to reach the broken step. Replayed steps make real requests and can change application data.
+3. Click the element the step should use. The click does not reach the page. The editor lists the possible targets in order of preference with their match counts, and the browser highlights every element the selected target matches. Choose another target to preview it instead.
+4. **Confirm and save** stores the selected target in the step, keeping its step ID, and closes the browser. Only targets that match exactly one element can be confirmed, or at least one for a **Check count** step. **Cancel** closes the browser without changing the test. Run the test on **Demo · Changed** again to see it pass.
 
 ## Storage and scope
 
+- Tests are versioned JSON definitions (`schema` 3, see [src/definition.ts](src/definition.ts)) shared by the editor and runner. **Check value**, **Check count** and **Check request** are additional schema 3 step kinds: a count step's value is the expected number, and a request step's target is its URL pattern, its value the expected status and its optional `method` the HTTP method. Element targets are structured, for example `{ "by": "role", "role": "button", "value": "Add to basket" }`, and step values may contain `{{name}}` variable references. Every step has a stable ID that survives edits and reorders, and each report frame records the ID of the step it ran. Definitions are validated when loaded, saved and run. Workspaces from earlier versions upgrade automatically on start, keeping test order, revisions and run history. Schema 1 added stable step IDs. Schema 2 made values templates, so existing `{{` in values becomes the literal `\{{`. Schema 3 replaced string targets with structured ones that keep their meaning: `css=…`, `#id`, `.class`, `[attr]` and `//xpath` become CSS selector targets and other text becomes a **Text, label or button** target. A stored test holds the autosaved draft and its edit revision. Published versions live in a separate insert-only `versions` table keyed by test and number, which refuses updates and replacements (see [server/publishing.ts](server/publishing.ts)). Each version is a complete definition with its number, change summary, base version and source revision, so it can sync to the cloud service later.
 - React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
 - Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run with method, URL, resource type, status or failure and Content-Length size. Each request belongs to the step active when it started and appears as in flight or completed in later steps it overlaps. Setup and teardown requests are grouped separately. Failed and slow (1s or more) requests sort first. Repeated polling (same method and URL three or more times in a step) and static assets are collapsed. Unfinished requests show as pending while the run is live and interrupted afterwards. Request durations run to the response headers, because Chromium does not report completion for bodies the page never reads. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
-- Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
-- Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
-- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
+- Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves its run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
+- Use synthetic data and trusted destinations. Test values other than variable references are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
+- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
 - See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
 
 ## Verify

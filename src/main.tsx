@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   FlaskConical,
@@ -10,10 +10,12 @@ import {
   ChevronDown,
   ArrowLeft,
   Trash2,
-  Copy,
-  ArrowUp,
-  ArrowDown,
-  Save,
+  GripVertical,
+  Eye,
+  EyeOff,
+  Undo2,
+  Redo2,
+  PowerOff,
   Disc,
   Square,
   Pause,
@@ -23,24 +25,75 @@ import {
   Check,
   X,
   Activity,
-  Layers,
   ChevronRight,
   Monitor,
   Camera,
-  LoaderCircle,
   PanelLeft,
   Pencil,
   MousePointer2,
   Keyboard,
   CircleCheck,
   ExternalLink,
+  Braces,
+  ChevronsUpDown,
+  ArrowRightToLine,
+  Bug,
+  TriangleAlert,
+  Crosshair,
 } from 'lucide-react'
-import { active, actions, type Step, type Run, type Test, type Env, type Summary } from './model'
+import {
+  active,
+  type Run,
+  type Env,
+  type Frame,
+  type InspectorState,
+  type PickerState,
+  type Summary,
+} from './model'
+import {
+  SCHEMA_VERSION,
+  actions,
+  createStep,
+  describeTarget,
+  isPageAction,
+  isPageStep,
+  locatorKinds,
+  methods,
+  parseDefinition,
+  literal,
+  variable,
+  variableName,
+  variablesIn,
+  type Action,
+  type LocatorKind,
+  type Step,
+  type StepDraft,
+  type Target,
+  type Test,
+} from './definition'
+import { expectedRequest, outcome } from './checks'
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
+import { Library } from './Library'
+import { DraftBar, Versions, useAutosave } from './Publish'
+import { ranLabel, type Listed } from './publishing'
+import { Status, date } from './ui'
+import { INTERACTIONS, succeeded, type Risk } from './debugger'
+import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
+import { describeStep, moveStep, setDisabled } from './editor'
+import { useUndo } from './useUndo'
 import './style.css'
-type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
+type State = {
+  tests: Listed[]
+  envs: Env[]
+  runs: Summary[]
+  recording: boolean
+  paused: boolean
+  steps: Step[]
+  picker?: PickerState
+  inspector?: InspectorState
+}
 async function api<T = any>(
   url: string,
   data?: unknown,
@@ -55,7 +108,11 @@ async function api<T = any>(
     body: JSON.stringify(data),
   })
   const result = await res.json()
-  if (!res.ok) throw Error(result.message || 'Request failed')
+  if (!res.ok)
+    throw Object.assign(Error(result.message || 'Request failed'), {
+      status: res.status,
+      body: result,
+    })
   return result
 }
 // Report evidence cache for the open run: resolved step evidence, in-flight fetches and images.
@@ -106,25 +163,82 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
-const blank = (action: Step['action'] = 'Click'): Step => ({
-  action,
-  target: action === 'Open' ? '.' : '',
-  value: '',
-})
-const date = (n: number) =>
-  new Date(n).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-function Status({ run }: { run?: Summary }) {
-  return (
-    <span className={'status ' + run?.status}>
-      {run && active(run) ? <LoaderCircle className="spin" /> : <i />}
-      {run?.status || 'Not run'}
-    </span>
-  )
+// Local debugger breakpoints per test: run state for this viewer, never saved in the definition.
+const BREAKPOINTS = 'mellow.breakpoints'
+function storedBreakpoints(): Record<string, string[]> {
+  try {
+    return JSON.parse(localStorage.getItem(BREAKPOINTS) || '{}')
+  } catch {
+    return {}
+  }
+}
+type RunOptions = { breakpoints?: string[]; through?: string; confirmed?: boolean }
+const blank = (action: Action = 'Click', element: Target = { by: 'text', value: '' }): StepDraft =>
+  action === 'Check request'
+    ? { action, target: '', value: '200', method: 'POST' }
+    : action === 'Check count'
+      ? { action, target: element, value: '1' }
+      : isPageAction(action)
+        ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+        : { action: action as 'Click', target: element, value: '' }
+/** Placeholder for a step's value, or nothing when the action takes no value. */
+const valueHints: Partial<Record<Action, string>> = {
+  Fill: 'Value',
+  Select: 'Option',
+  Press: 'Key, e.g. Enter',
+  'Check text': 'Value',
+  'Check value': 'Expected value',
+  'Check count': 'Expected count',
+  'Check request': 'Status, e.g. 200 or 2xx',
+}
+/** Actions whose target is a path or URL. */
+const paths: Action[] = ['Open', 'Check URL']
+/** Actions whose value may refer to environment variables. */
+const templated: Action[] = ['Fill', 'Select', 'Press', 'Check text', 'Check value']
+/** Checks the picker can add for a picked element. */
+const elementChecks = ['Check visible', 'Check text', 'Check value', 'Check count'] as const
+type ElementCheck = (typeof elementChecks)[number]
+/** Read-only demo environments (server/index.ts). */
+const builtIn = ['demo', 'fixed', 'changed']
+const kinds: Record<LocatorKind, string> = {
+  role: 'Role and name',
+  testid: 'Test ID',
+  label: 'Label',
+  text: 'Exact text',
+  css: 'CSS selector',
+  any: 'Text, label or button',
+}
+const hints: Record<LocatorKind, string> = {
+  role: 'Accessible name',
+  testid: 'data-testid value',
+  label: 'Field label',
+  text: 'Exact visible text',
+  css: 'CSS selector, e.g. #count',
+  any: 'Text, label or button name',
+}
+const roles = [
+  'button',
+  'link',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'checkbox',
+  'radio',
+  'heading',
+  'img',
+  'tab',
+  'menuitem',
+  'option',
+  'switch',
+  'listitem',
+  'cell',
+  'dialog',
+]
+/** Target problems found by a run: 0 matches means broken, more than 1 means ambiguous. */
+type Findings = {
+  run: string
+  env: string
+  steps: Record<string, { target: string; matches: number }>
 }
 function App() {
   const [state, set] = useState<State>({
@@ -132,21 +246,118 @@ function App() {
     envs: [],
     runs: [],
     recording: false,
+    paused: false,
     steps: [],
   })
   const [page, go] = useState('Tests'),
     [env, choose] = useState(''),
-    [draft, edit] = useState<Test>(),
+    [draft, edit] = useState<Listed>(),
     [run, view] = useState<ReportIndex>(),
     [error, warn] = useState(''),
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false)
-  const [environment, configure] = useState<Env>()
+  const [environment, configure] = useState<Env>(),
+    [vars, setVars] = useState('')
+  const [breaks, setBreaks] = useState(storedBreakpoints),
+    [ask, confirmRun] = useState<Confirmation>()
+  const breakpoints = (test: string) => breaks[test] ?? []
+  function mark(test: string, steps?: string[]) {
+    setBreaks((prev) => {
+      const next = { ...prev, [test]: steps ?? [] }
+      if (!steps?.length) delete next[test]
+      try {
+        localStorage.setItem(BREAKPOINTS, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
+  const editEnv = (e?: Env) => {
+    configure(e)
+    setVars(
+      Object.entries(e?.variables ?? {})
+        .map(([k, v]) => k + '=' + v)
+        .join('\n'),
+    )
+  }
+  const [findings, setFindings] = useState<Findings>()
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
-  const refresh = async () => set(await api('state'))
+  const picking = !!state.picker
+  // Target problems from the latest finished run of the open test. Step IDs are stable, so they
+  // still apply after reorders; a step whose target has changed since is no longer flagged.
+  const lastRun = draft?.id
+    ? state.runs.find((r) => r.test.id === draft.id && !active(r))
+    : undefined
+  useEffect(() => {
+    if (!lastRun) return
+    let current = true
+    api<ReportIndex>('runs/' + lastRun.id + '/index').then(
+      (r) => {
+        const steps: Findings['steps'] = {}
+        for (const f of r.frames) {
+          const s = r.test.steps.find((x) => x.id === f.step)
+          if (s && f.matches !== undefined && f.matches !== 1)
+            steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
+        }
+        if (current) setFindings({ run: r.id, env: r.env.id, steps })
+      },
+      () => {},
+    )
+    return () => {
+      current = false
+    }
+  }, [lastRun?.id])
+  const refresh = async () => {
+    const next = await api<State>('state')
+    set(next)
+    return next
+  }
+  const autosave = useAutosave(draft, edit, api)
+  const changes = useUndo(draft, edit, !!draft && !busy)
+  /** Track a freshly loaded test as saved, with a fresh undo history. */
+  const loaded = (t?: Test) => {
+    changes.clear()
+    autosave.reset(t)
+  }
+  // Selected step: highlighted in the open browser (Show in browser or the recorder window).
+  const [focused, select] = useState<string>(),
+    [shown, setShown] = useState<{ open: boolean; step?: string; matches?: number }>()
+  // Reordering: the step being dragged and the row under it, then focus back on the moved handle.
+  const [moving, setMoving] = useState<{ from: number; over?: number }>(),
+    [announcement, announce] = useState(''),
+    [refocus, setRefocus] = useState<string>()
+  const handles = useRef(new Map<string, HTMLButtonElement>())
+  useEffect(() => {
+    if (!refocus) return
+    handles.current.get(refocus)?.focus()
+    setRefocus(undefined)
+  }, [refocus])
+  function reorder(from: number, to: number) {
+    if (!draft) return
+    const next = moveStep(draft.steps, from, to)
+    if (next === draft.steps) return
+    changes.change({ steps: next })
+    announce('Step ' + (from + 1) + ' moved to position ' + (next.indexOf(draft.steps[from]) + 1))
+  }
+  const inspecting = !!state.inspector
+  const chosen = draft ? draft.steps.findIndex((s) => s.id === focused) : -1
+  const chosenStep = chosen >= 0 ? draft!.steps[chosen] : undefined
+  // Re-highlight when the selection, its position or its target changes while a browser is open.
+  const showKey =
+    chosenStep && (inspecting || state.recording)
+      ? JSON.stringify([chosen, chosenStep.id, chosenStep.action, chosenStep.target])
+      : ''
+  useEffect(() => {
+    if (!showKey || !chosenStep) return
+    const timer = setTimeout(
+      () =>
+        api<typeof shown>('inspect', { step: chosenStep, index: chosen }).then(setShown, () => {}),
+      200,
+    )
+    return () => clearTimeout(timer)
+  }, [showKey])
   const guard = async (fn: () => Promise<void>) => {
     warn('')
     try {
@@ -171,22 +382,21 @@ function App() {
         if (!closed) warn('Cannot reach the Mellow service')
       }
       if (!closed)
-        timer = window.setTimeout(tick, running || rec || (run && active(run)) ? 450 : 4000)
+        timer = window.setTimeout(
+          tick,
+          running || rec || picking || inspecting || (run && active(run)) ? 450 : 4000,
+        )
     }
     tick()
     return () => {
       closed = true
       clearTimeout(timer)
     }
-  }, [run?.id, running, rec, page])
-  function navigate(name: string) {
+  }, [run?.id, running, rec, picking, inspecting, page])
+  async function navigate(name: string) {
     if (rec || busy) return
-    if (
-      draft &&
-      JSON.stringify(state.tests.find((t) => t.id === draft.id)) !== JSON.stringify(draft) &&
-      !confirm('Discard unsaved changes?')
-    )
-      return
+    // Drafts autosave. Leaving saves pending edits first.
+    if (draft && !(await autosave.leave())) return
     edit(undefined)
     view(undefined)
     go(name)
@@ -194,25 +404,89 @@ function App() {
     warn('')
   }
   function openTest(t?: Test) {
-    edit(t || { id: '', name: '', version: 0, updated: 0, steps: [blank('Open')] })
+    const next = t || {
+      id: '',
+      schema: SCHEMA_VERSION,
+      name: '',
+      version: 0,
+      updated: 0,
+      steps: [createStep(blank('Open'))],
+    }
+    loaded(next)
+    edit(next)
+    select(undefined)
     warn('')
   }
+  /** Autosave the draft now. Breakpoints of a new test move to its saved ID. */
   async function save() {
     if (!draft) return
-    const t = await api<Test>('tests', draft)
-    edit(undefined)
-    await refresh()
+    const t = await autosave.flush()
+    if (!t) throw Error('Make a change before running')
+    const ids = new Set(t.steps.map((s) => s.id))
+    if (breakpoints(draft.id).length) {
+      if (!draft.id) mark('')
+      mark(
+        t.id,
+        breakpoints(draft.id).filter((b) => ids.has(b)),
+      )
+    }
     return t
   }
-  async function launch(test?: string, parent?: string, original = false) {
+  /** Run a test's latest published version (its draft until first published), or its draft. */
+  async function launch(
+    test?: string,
+    parent?: string,
+    original = false,
+    options?: RunOptions & { draft?: boolean },
+  ) {
     if (!original && !selected) throw Error('Create an environment first')
-    const result = await api<Run>('runs', { test, parent, env: original ? undefined : selected.id })
+    const result = await api<Run>('runs', {
+      test,
+      parent,
+      env: original ? undefined : selected.id,
+      ...options,
+    })
+    edit(undefined)
     view(reportIndex(result))
     go('Runs')
     filter('')
     await refresh()
   }
-  const remove = (type: string, item: Test | Env) =>
+  /** Run to here: a fresh session through `steps[through]`, after a warning when it may change data. */
+  async function runToHere(
+    steps: Step[],
+    through: number,
+    test?: string,
+    parent?: string,
+    draft = false,
+  ) {
+    const original = !!parent
+    if (!original && !selected) throw Error('Create an environment first')
+    const target = {
+      test,
+      parent,
+      env: original ? undefined : selected.id,
+      ...(draft ? { draft } : {}),
+    }
+    const { risks } = await api<{ risks: Risk[] }>('risks', {
+      ...target,
+      through: steps[through].id,
+    })
+    const start = (confirmed: boolean) =>
+      launch(test, parent, original, { through: steps[through].id, confirmed, draft })
+    if (!risks.length) return start(false)
+    confirmRun({
+      steps,
+      through,
+      risks,
+      run: () =>
+        guard(async () => {
+          confirmRun(undefined)
+          await start(true)
+        }),
+    })
+  }
+  const remove = (type: string, item: Env) =>
     guard(async () => {
       if (confirm('Delete “' + item.name + '”? Existing reports will be kept.')) {
         await api(type + '/' + item.id, undefined, 'DELETE')
@@ -221,7 +495,7 @@ function App() {
       }
     })
   const query = search.toLowerCase()
-  const tests = state.tests.filter((t) => t.name.toLowerCase().includes(query))
+  const library = new Set(state.tests.filter((t) => !t.archived).map((t) => t.id))
   const runs = state.runs.filter((r) =>
     (r.test.name + ' ' + r.env.name + ' ' + r.status).toLowerCase().includes(query),
   )
@@ -230,9 +504,76 @@ function App() {
     const key = JSON.stringify([item.test.id, item.env.id])
     if (!latest.has(key)) latest.set(key, item)
   }
-  const failed = [...latest.values()].filter((item) => item.status === 'Failed')
+  // Deleted and archived tests no longer run, so their failures are not retried.
+  const failed = [...latest.values()].filter(
+    (item) => item.status === 'Failed' && library.has(item.test.id),
+  )
   const head = draft ? 'Test editor' : run ? 'Run report' : page
-  const lock = rec || busy
+  const lock = rec || busy || picking
+  const repair = (s: Step) =>
+    guard(async () => {
+      if (!draft) return
+      const env = state.envs.some((e) => e.id === findings?.env) ? findings!.env : selected?.id
+      wait(true)
+      try {
+        await api('picker', { env, steps: draft.steps, step: s.id })
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    })
+  const closePicker = () =>
+    guard(async () => {
+      await api('picker/close', {})
+      await refresh()
+    })
+  // Replays every step in a visible browser so the tester can pick an element to check.
+  const pickCheck = () =>
+    guard(async () => {
+      if (!draft) return
+      wait(true)
+      try {
+        await api('picker', { env: selected?.id, steps: parseDefinition(draft).steps })
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    })
+  // Adds the check as the last step only now, after the tester confirms it.
+  const confirmCheck = (check: StepDraft) =>
+    guard(async () => {
+      if (!draft) return
+      const next = { ...draft, steps: [...draft.steps, createStep(check)] }
+      parseDefinition(next)
+      const saved = await api<Test>('tests', next)
+      await api('picker/close', {})
+      // Adding the check is one undo level, like any other edit.
+      changes.remember(draft)
+      autosave.reset(saved)
+      edit(saved)
+      await refresh()
+    })
+  // Saves the chosen target only now, after the tester confirms the previewed match.
+  const confirmRepair = () =>
+    guard(async () => {
+      const picked = state.picker?.candidates?.[state.picker.choice ?? 0]
+      if (!draft || !state.picker || !picked) return
+      const { matches: _, ...target } = picked
+      const next = {
+        ...draft,
+        steps: draft.steps.map((s) =>
+          s.id === state.picker!.step ? ({ ...s, target } as Step) : s,
+        ),
+      }
+      parseDefinition(next)
+      const saved = await api<Test>('tests', next)
+      await api('picker/close', {})
+      // The repair is one undo level, like any other edit.
+      changes.remember(draft)
+      autosave.reset(saved)
+      edit(saved)
+      await refresh()
+    })
   return (
     <div className="shell">
       <aside>
@@ -265,7 +606,7 @@ function App() {
             >
               <Icon />
               {name}
-              {i === 0 && <span>{state.tests.length}</span>}
+              {i === 0 && <span>{library.size}</span>}
             </button>
           )
         })}
@@ -313,43 +654,104 @@ function App() {
                 <button disabled={lock} onClick={() => navigate('Tests')}>
                   <ArrowLeft /> Tests
                 </button>
-                <div className="grow" />
-                <button
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      await save()
-                    })
-                  }
-                >
-                  <Save /> Save
-                </button>
-                <button
-                  className="primary"
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      const t = await save()
-                      if (t) await launch(t.id)
-                    })
-                  }
-                >
-                  <Play /> Save & run
-                </button>
+                <DraftBar
+                  api={api}
+                  draft={draft}
+                  edit={edit}
+                  autosave={{ ...autosave, reset: loaded }}
+                  lock={lock}
+                  guard={guard}
+                  refresh={async () => {
+                    await refresh()
+                  }}
+                  runDraft={(id) => launch(id, undefined, false, { draft: true })}
+                />
+                {breakpoints(draft.id).length > 0 && (
+                  <button
+                    className="primary"
+                    disabled={lock}
+                    onClick={() =>
+                      guard(async () => {
+                        const marks = breakpoints(draft.id)
+                        const t = await save()
+                        if (t)
+                          await launch(t.id, undefined, false, { breakpoints: marks, draft: true })
+                      })
+                    }
+                  >
+                    <Bug /> Save & debug
+                  </button>
+                )}
               </div>
               <input
                 className="title"
                 placeholder="Name your test"
                 aria-label="Test name"
                 value={draft.name}
-                onChange={(e) => edit({ ...draft, name: e.target.value })}
+                onChange={(e) => changes.change({ name: e.target.value }, 'name')}
               />
               <div className="row">
                 <h3>Test steps</h3>
                 <span className="count">{draft.steps.length}</span>
                 <div className="grow" />
                 <button
-                  disabled={busy}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                  disabled={lock || !changes.canUndo}
+                  onClick={changes.undo}
+                >
+                  <Undo2 />
+                </button>
+                <button
+                  title="Redo (Ctrl+Shift+Z)"
+                  aria-label="Redo"
+                  disabled={lock || !changes.canRedo}
+                  onClick={changes.redo}
+                >
+                  <Redo2 />
+                </button>
+                <button
+                  disabled={busy || picking || rec}
+                  title="Open a browser at the selected step and highlight its target"
+                  onClick={() =>
+                    guard(async () => {
+                      if (!selected) throw Error('Create an environment first')
+                      const at =
+                        chosenStep ?? draft.steps.find((s) => !isPageStep(s)) ?? draft.steps[0]
+                      wait(true)
+                      try {
+                        select(at.id)
+                        const opened = await api<InspectorState>('inspect/open', {
+                          env: selected.id,
+                          steps: draft.steps,
+                          step: at.id,
+                        })
+                        setShown({ open: true, step: opened.step, matches: opened.matches })
+                        await refresh()
+                      } finally {
+                        wait(false)
+                      }
+                    })
+                  }
+                >
+                  <Eye />
+                  {inspecting && chosen >= 0 ? 'Replay to step ' + (chosen + 1) : 'Show in browser'}
+                </button>
+                {inspecting && (
+                  <button
+                    onClick={() =>
+                      guard(async () => {
+                        await api('inspect/close', {})
+                        setShown(undefined)
+                        await refresh()
+                      })
+                    }
+                  >
+                    <EyeOff /> Close browser
+                  </button>
+                )}
+                <button
+                  disabled={busy || picking || inspecting}
                   className={rec ? 'stop' : ''}
                   onClick={() =>
                     guard(async () => {
@@ -357,12 +759,16 @@ function App() {
                       try {
                         if (rec) {
                           const extra = await api<Step[]>('finish', {})
-                          edit({ ...draft, steps: [...draft.steps, ...extra] })
+                          if (extra.length) changes.change({ steps: [...draft.steps, ...extra] })
                           setRec(false)
                         } else {
-                          if (draft.steps[0]?.action !== 'Open')
-                            throw Error('Start with an Open step')
-                          await api('record', { env: selected.id, path: draft.steps[0].target })
+                          if (!selected) throw Error('Create an environment first')
+                          // Without an Open step the recorder starts at the base URL and adds one.
+                          const start = draft.steps[0]
+                          await api('record', {
+                            env: selected.id,
+                            path: start?.action === 'Open' ? start.target : undefined,
+                          })
                           setRec(true)
                         }
                       } finally {
@@ -378,79 +784,422 @@ function App() {
                       ? 'Opening browser…'
                       : 'Record steps'}
                 </button>
+                {rec && (
+                  <button
+                    onClick={() =>
+                      guard(async () => {
+                        await api('record/pause', { paused: !state.paused })
+                        await refresh()
+                      })
+                    }
+                  >
+                    {state.paused ? <Play /> : <Pause />}
+                    {state.paused ? 'Resume recording' : 'Pause recording'}
+                  </button>
+                )}
               </div>
               <p>
-                {rec
-                  ? 'Interact with the Chromium window. Finish recording to append captured clicks and fields.'
-                  : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector.'}
+                {rec && state.paused
+                  ? 'Paused. Explore freely: nothing is captured until you resume.'
+                  : rec
+                    ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
+                    : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
               </p>
-              <fieldset disabled={lock}>
-                {draft.steps.map((s, i) => {
-                  const change = (steps: Step[]) => edit({ ...draft, steps })
-                  const patch = (update: Partial<Step>) =>
-                    change(draft.steps.map((v, j) => (j === i ? { ...v, ...update } : v)))
-                  const move = (by: number) => {
-                    const a = [...draft.steps]
-                    a.splice(i, 1)
-                    a.splice(i + by, 0, s)
-                    change(a)
+              <p>
+                Select a step number to pause before that step when you run from the editor. Run to
+                here starts a fresh browser and executes through a step, then pauses.
+                {breakpoints(draft.id).length > 0 &&
+                  ' Pauses before step ' +
+                    draft.steps
+                      .flatMap((s, i) => (breakpoints(draft.id).includes(s.id) ? [i + 1] : []))
+                      .join(', ') +
+                    '.'}
+              </p>
+              <p>
+                Drag a step by its handle, or focus the handle and press the Up and Down arrow keys,
+                to reorder. Disabled steps stay in the test and are skipped when it runs. Show in
+                browser replays the steps before the selected step, then highlights its target;
+                select another step to highlight it there.
+              </p>
+              {(inspecting || rec) && chosenStep && shown?.open && shown.step === chosenStep.id && (
+                <p className="shown" role="status">
+                  <Crosshair />
+                  {isPageStep(chosenStep)
+                    ? 'Step ' + (chosen + 1) + ' has no element to highlight.'
+                    : !shown.matches
+                      ? 'Step ' +
+                        (chosen + 1) +
+                        ' matches nothing on the browser’s current page.' +
+                        (inspecting ? ' Replay to step ' + (chosen + 1) + ' to reach it.' : '')
+                      : 'Step ' +
+                        (chosen + 1) +
+                        ' is highlighted in the browser · ' +
+                        (shown.matches === 1 ? '1 match' : shown.matches + ' matches')}
+                </p>
+              )}
+              {state.picker && !state.picker.step && (
+                <CheckPanel
+                  picker={state.picker}
+                  choose={(choice) =>
+                    guard(async () => {
+                      await api('picker/choose', { choice })
+                      await refresh()
+                    })
                   }
+                  cancel={closePicker}
+                  add={confirmCheck}
+                />
+              )}
+              {state.picker?.step && (
+                <RepairPanel
+                  picker={state.picker}
+                  steps={draft.steps}
+                  choose={(choice) =>
+                    guard(async () => {
+                      await api('picker/choose', { choice })
+                      await refresh()
+                    })
+                  }
+                  cancel={closePicker}
+                  confirm={confirmRepair}
+                />
+              )}
+              <fieldset disabled={lock}>
+                <span className="sr-only" role="status">
+                  {announcement}
+                </span>
+                {draft.steps.map((s, i) => {
+                  const change = (steps: Step[]) => changes.change({ steps })
+                  // Typing into one field of one step is a single undo level.
+                  const patch = (update: Partial<Step>, typing?: string) =>
+                    changes.change(
+                      {
+                        steps: draft.steps.map((v, j) =>
+                          j === i ? ({ ...v, ...update } as Step) : v,
+                        ),
+                      },
+                      typing && s.id + ':' + typing,
+                    )
+                  const finding = findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
+                  const flagged =
+                    finding && finding.target === JSON.stringify(s.target) ? finding : undefined
                   return (
-                    <div className="step row" key={i}>
-                      <b>{i + 1}</b>
-                      <select
-                        aria-label="Action"
-                        value={s.action}
-                        onChange={(e) => patch(blank(e.target.value as Step['action']))}
-                      >
-                        {actions.map((a) => (
-                          <option key={a}>{a}</option>
-                        ))}
-                      </select>
-                      <input
-                        aria-label="Target"
-                        className="grow"
-                        placeholder={
-                          s.action === 'Open' ? 'Path or URL' : 'Text, label or selector'
+                    <Fragment key={s.id}>
+                      <div
+                        className={
+                          'step row' +
+                          (s.id === focused ? ' selected' : '') +
+                          (s.disabled ? ' off' : '') +
+                          (moving && moving.over === i && moving.from !== i
+                            ? moving.from < i
+                              ? ' dropAfter'
+                              : ' dropBefore'
+                            : '')
                         }
-                        value={s.target}
-                        onChange={(e) => patch({ target: e.target.value })}
-                      />
-                      {['Check text', 'Fill', 'Press'].includes(s.action) && (
-                        <input
-                          aria-label="Value"
-                          placeholder={s.action === 'Press' ? 'Key, e.g. Enter' : 'Value'}
-                          value={s.value}
-                          onChange={(e) => patch({ value: e.target.value })}
-                        />
+                        role="group"
+                        aria-label={'Step ' + (i + 1)}
+                        onFocus={() => select(s.id)}
+                        onClick={() => select(s.id)}
+                        onDragOver={(e) => {
+                          if (!moving) return
+                          e.preventDefault()
+                          if (moving.over !== i) setMoving({ ...moving, over: i })
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          if (moving) reorder(moving.from, i)
+                          setMoving(undefined)
+                        }}
+                      >
+                        <p className="sentence">
+                          {s.disabled && <span className="chip">Disabled · skipped</span>}
+                          <span>{describeStep(s)}</span>
+                        </p>
+                        <button
+                          className="handle"
+                          draggable
+                          aria-label={'Reorder step ' + (i + 1)}
+                          title="Drag, or press the Up and Down arrow keys, to reorder"
+                          ref={(el) => {
+                            if (el) handles.current.set(s.id, el)
+                            else handles.current.delete(s.id)
+                          }}
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move'
+                            e.dataTransfer.setData('text/plain', s.id)
+                            const row = e.currentTarget.closest('.step')
+                            if (row) e.dataTransfer.setDragImage(row, 16, 16)
+                            setMoving({ from: i })
+                          }}
+                          onDragEnd={() => setMoving(undefined)}
+                          onKeyDown={(e) => {
+                            const to = (
+                              {
+                                ArrowUp: i - 1,
+                                ArrowDown: i + 1,
+                                Home: 0,
+                                End: draft.steps.length - 1,
+                              } as Record<string, number>
+                            )[e.key]
+                            if (to === undefined) return
+                            e.preventDefault()
+                            reorder(i, to)
+                            setRefocus(s.id)
+                          }}
+                        >
+                          <GripVertical />
+                        </button>
+                        <button
+                          className={'gutter' + (breakpoints(draft.id).includes(s.id) ? ' on' : '')}
+                          title={
+                            s.disabled
+                              ? 'Disabled steps are skipped and never pause'
+                              : 'Pause before step ' + (i + 1)
+                          }
+                          disabled={s.disabled}
+                          aria-pressed={breakpoints(draft.id).includes(s.id)}
+                          onClick={() => {
+                            const marks = breakpoints(draft.id)
+                            mark(
+                              draft.id,
+                              marks.includes(s.id)
+                                ? marks.filter((b) => b !== s.id)
+                                : [...marks, s.id],
+                            )
+                          }}
+                        >
+                          {i + 1}
+                        </button>
+                        <select
+                          aria-label="Action"
+                          value={s.action}
+                          onChange={(e) => {
+                            const action = e.target.value as Action
+                            // Keep the target when switching between element actions, or
+                            // between Open and Check URL.
+                            const next = blank(action, isPageStep(s) ? undefined : s.target)
+                            if (paths.includes(action) && paths.includes(s.action))
+                              next.target = s.target
+                            change(
+                              draft.steps.map((v, j) =>
+                                j === i ? ({ ...next, id: s.id } as Step) : v,
+                              ),
+                            )
+                          }}
+                        >
+                          {actions.map((a) => (
+                            <option key={a}>{a}</option>
+                          ))}
+                        </select>
+                        {s.action === 'Check request' && (
+                          <select
+                            aria-label="Method"
+                            value={s.method ?? ''}
+                            onChange={(e) =>
+                              patch({
+                                method: (e.target.value || undefined) as (typeof methods)[number],
+                              })
+                            }
+                          >
+                            <option value="">Any method</option>
+                            {methods.map((m) => (
+                              <option key={m}>{m}</option>
+                            ))}
+                          </select>
+                        )}
+                        {isPageStep(s) ? (
+                          <input
+                            aria-label="Target"
+                            className="grow"
+                            placeholder={
+                              s.action === 'Check request'
+                                ? 'URL pattern, e.g. /basket/*'
+                                : 'Path or URL'
+                            }
+                            value={s.target}
+                            onChange={(e) => patch({ target: e.target.value }, 'target')}
+                          />
+                        ) : (
+                          <>
+                            <select
+                              aria-label="Find by"
+                              value={s.target.by}
+                              onChange={(e) => {
+                                const by = e.target.value as LocatorKind
+                                const { role: _, ...rest } = s.target
+                                patch({
+                                  target:
+                                    by === 'role'
+                                      ? { ...rest, by, role: s.target.role ?? 'button' }
+                                      : { ...rest, by },
+                                })
+                              }}
+                            >
+                              {locatorKinds.map((k) => (
+                                <option key={k} value={k}>
+                                  {kinds[k]}
+                                </option>
+                              ))}
+                            </select>
+                            {s.target.by === 'role' && (
+                              <select
+                                aria-label="Role"
+                                value={s.target.role}
+                                onChange={(e) =>
+                                  patch({ target: { ...s.target, role: e.target.value } })
+                                }
+                              >
+                                {[...new Set([...roles, s.target.role!])].map((r) => (
+                                  <option key={r}>{r}</option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              aria-label="Target"
+                              className="grow"
+                              placeholder={hints[s.target.by]}
+                              value={s.target.value}
+                              onChange={(e) =>
+                                patch({ target: { ...s.target, value: e.target.value } }, 'target')
+                              }
+                            />
+                          </>
+                        )}
+                        {valueHints[s.action] && (
+                          <input
+                            aria-label="Value"
+                            className={templated.includes(s.action) ? undefined : 'short'}
+                            placeholder={valueHints[s.action]}
+                            inputMode={
+                              ['Check count', 'Check request'].includes(s.action)
+                                ? 'numeric'
+                                : undefined
+                            }
+                            value={s.value}
+                            onChange={(e) => patch({ value: e.target.value }, 'value')}
+                          />
+                        )}
+                        {templated.includes(s.action) && (
+                          <>
+                            <button
+                              title="Use variable"
+                              onClick={() =>
+                                guard(async () => {
+                                  const name = prompt(
+                                    'Variable name. Its value comes from the environment when the test runs.',
+                                    variablesIn(s.value)[0] ?? '',
+                                  )?.trim()
+                                  if (!name) return
+                                  variableName.parse(name)
+                                  // Keep the typed value as the variable's value in the selected
+                                  // environment, unless that environment already defines it.
+                                  const typed = variablesIn(s.value).length ? '' : s.value
+                                  const target = state.envs.find((e) => e.id === selected?.id)
+                                  if (
+                                    typed &&
+                                    target &&
+                                    !builtIn.includes(target.id) &&
+                                    !Object.hasOwn(target.variables ?? {}, name)
+                                  ) {
+                                    await api('envs', {
+                                      ...target,
+                                      variables: { ...target.variables, [name]: typed },
+                                    })
+                                    await refresh()
+                                  }
+                                  patch({ value: variable(name) })
+                                })
+                              }
+                            >
+                              <Braces />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          title="Run to here"
+                          onClick={() =>
+                            guard(async () => {
+                              const t = await save()
+                              if (t) await runToHere(t.steps, i, t.id, undefined, true)
+                            })
+                          }
+                        >
+                          <ArrowRightToLine />
+                        </button>
+                        <button
+                          title="Disable step"
+                          aria-pressed={!!s.disabled}
+                          className={s.disabled ? 'on' : ''}
+                          onClick={() =>
+                            change(
+                              draft.steps.map((v, j) =>
+                                j === i ? setDisabled(v, !v.disabled) : v,
+                              ),
+                            )
+                          }
+                        >
+                          <PowerOff />
+                        </button>
+                        <button
+                          title="Delete step"
+                          onClick={() => change(draft.steps.filter((_, j) => i !== j))}
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                      {flagged && (
+                        <div className="targetWarning row" role="status">
+                          <TriangleAlert />
+                          <span className="grow">
+                            {flagged.matches
+                              ? 'This target matched ' +
+                                flagged.matches +
+                                ' elements in the last run. Make it more specific.'
+                              : 'This target matched nothing in the last run.'}
+                          </span>
+                          <button onClick={() => repair(s)}>
+                            <Crosshair />
+                            Repair
+                          </button>
+                        </div>
                       )}
-                      <button title="Move up" disabled={!i} onClick={() => move(-1)}>
-                        <ArrowUp />
-                      </button>
-                      <button
-                        title="Move down"
-                        disabled={i === draft.steps.length - 1}
-                        onClick={() => move(1)}
-                      >
-                        <ArrowDown />
-                      </button>
-                      <button
-                        title="Delete step"
-                        onClick={() => change(draft.steps.filter((_, j) => i !== j))}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
+                    </Fragment>
                   )
                 })}
-                <button onClick={() => edit({ ...draft, steps: [...draft.steps, blank()] })}>
-                  <Plus />
-                  Add step
-                </button>
+                <div className="row">
+                  <button
+                    onClick={() => changes.change({ steps: [...draft.steps, createStep(blank())] })}
+                  >
+                    <Plus />
+                    Add step
+                  </button>
+                  <button onClick={pickCheck}>
+                    <Crosshair />
+                    Pick element to check
+                  </button>
+                </div>
               </fieldset>
+              {(() => {
+                const names = variablesIn(...draft.steps.map((s) => s.value))
+                const missing = names.filter((n) => !Object.hasOwn(selected?.variables ?? {}, n))
+                return (
+                  names.length > 0 && (
+                    <p>
+                      Variables: {names.join(', ')}.{' '}
+                      {missing.length > 0 && (
+                        <span className="stop">
+                          Set {missing.join(', ')} in {selected?.name ?? 'an environment'} before
+                          running.
+                        </span>
+                      )}
+                    </p>
+                  )
+                )
+              })()}
+              <Versions api={api} draft={draft} />
               <p>
-                Use test data only. Recorded fields and report snapshots may contain private
-                information.
+                Use test data only. Passwords and fields marked sensitive are recorded as variables.
+                Other recorded values and report snapshots may contain private information.
               </p>
             </>
           ) : run ? (
@@ -469,6 +1218,7 @@ function App() {
                 })
               }
               rerun={(original) => guard(() => launch(undefined, run.id, original))}
+              runToHere={(n) => guard(() => runToHere(run.test.steps, n, undefined, run.id))}
               control={(action) =>
                 guard(async () => {
                   await api('runs/' + run.id + '/' + action, {})
@@ -502,184 +1252,127 @@ function App() {
                 ) : page === 'Environments' ? (
                   <button
                     className="primary"
-                    onClick={() => configure({ id: '', name: '', url: '' })}
+                    onClick={() => editEnv({ id: '', name: '', url: '' })}
                   >
                     <Plus /> Add environment
                   </button>
                 ) : null}
               </div>
-              {page !== 'Environments' && (
+              {page === 'Runs' && (
                 <div className="row toolbar">
                   <div className="search">
                     <Search />
                     <input
-                      placeholder={page === 'Tests' ? 'Search tests…' : 'Search runs…'}
+                      placeholder="Search runs…"
                       value={search}
                       onChange={(e) => filter(e.target.value)}
                     />
                   </div>
                   <div className="grow" />
-                  {page === 'Runs' && (
-                    <button
-                      disabled={!failed.length}
-                      title="Retry the latest failed run for each filtered test and environment"
-                      onClick={() =>
-                        guard(async () => {
-                          for (const r of failed) await api('runs', { parent: r.id })
-                          filter('')
-                          await refresh()
-                        })
-                      }
-                    >
-                      <RotateCcw />
-                      Retry failures ({failed.length})
-                    </button>
-                  )}
-                  {page === 'Tests' && (
-                    <button
-                      disabled={!tests.length}
-                      onClick={() =>
-                        guard(async () => {
-                          for (const t of tests) await api('runs', { test: t.id, env: selected.id })
-                          navigate('Runs')
-                          await refresh()
-                        })
-                      }
-                    >
-                      <Play /> Run {search ? 'filtered' : 'all'} ({tests.length})
-                    </button>
+                  <button
+                    disabled={!failed.length}
+                    title="Retry the latest failed run for each filtered test and environment"
+                    onClick={() =>
+                      guard(async () => {
+                        for (const r of failed) await api('runs', { parent: r.id })
+                        filter('')
+                        await refresh()
+                      })
+                    }
+                  >
+                    <RotateCcw />
+                    Retry failures ({failed.length})
+                  </button>
+                </div>
+              )}
+              {page === 'Tests' ? (
+                <Library
+                  api={api}
+                  tests={state.tests}
+                  runs={state.runs}
+                  env={selected?.id}
+                  guard={guard}
+                  refresh={async () => void (await refresh())}
+                  open={openTest}
+                  run={(id) => launch(id)}
+                  report={async (id) => {
+                    view(await openReport(id))
+                    go('Runs')
+                  }}
+                  runAll={async (ids) => {
+                    for (const id of ids) await api('runs', { test: id, env: selected.id })
+                    navigate('Runs')
+                    await refresh()
+                  }}
+                />
+              ) : (
+                <div className="table">
+                  {page === 'Runs' ? (
+                    <>
+                      <div className="tr th">
+                        <span>Test name</span>
+                        <span>Result</span>
+                        <span>Started</span>
+                        <span>Duration</span>
+                      </div>
+                      {runs.map((r) => (
+                        <button
+                          key={r.id}
+                          className="tr"
+                          onClick={() => guard(async () => view(await openReport(r.id)))}
+                        >
+                          <div>
+                            {r.test.name}
+                            <label>
+                              {r.env.name} · {ranLabel(r)}
+                            </label>
+                          </div>
+                          <Status run={r} />
+                          <span>{date(r.created)}</span>
+                          <span>
+                            {ms(r.duration)} <ChevronRight />
+                          </span>
+                        </button>
+                      ))}
+                      {!runs.length && (
+                        <p className="empty">
+                          No runs found. Run a test from the library to see its report.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    state.envs.map((e) => (
+                      <div className="row env" key={e.id}>
+                        <Globe2 />
+                        <div className="grow">
+                          {e.name}
+                          <label>{e.url}</label>
+                        </div>
+                        {!builtIn.includes(e.id) && (
+                          <>
+                            <button title="Edit environment" onClick={() => editEnv(e)}>
+                              <Pencil />
+                            </button>
+                            <button title="Delete environment" onClick={() => remove('env', e)}>
+                              <Trash2 />
+                            </button>
+                          </>
+                        )}
+                        <button onClick={() => choose(e.id)}>
+                          {selected?.id === e.id ? (
+                            <>
+                              <Check />
+                              Selected
+                            </>
+                          ) : (
+                            'Use environment'
+                          )}
+                        </button>
+                      </div>
+                    ))
                   )}
                 </div>
               )}
-              <div className="table">
-                {page === 'Tests' ? (
-                  <>
-                    <div className="tr th">
-                      <span>Test name</span>
-                      <span>Last result</span>
-                      <span>Updated</span>
-                      <span />
-                    </div>
-                    {tests.map((t) => {
-                      const last = state.runs.find(
-                        (r) =>
-                          r.test.id === t.id &&
-                          r.test.version === t.version &&
-                          r.env.id === selected?.id,
-                      )
-                      return (
-                        <div className="tr" key={t.id}>
-                          <button className="name" onClick={() => openTest(t)}>
-                            <span className="tile">
-                              <Layers />
-                            </span>
-                            <div>
-                              {t.name}
-                              <label>
-                                {t.steps.length} steps · v{t.version}
-                              </label>
-                            </div>
-                          </button>
-                          <button
-                            className="flat"
-                            disabled={!last}
-                            onClick={() =>
-                              guard(async () => {
-                                view(await openReport(last!.id))
-                                go('Runs')
-                              })
-                            }
-                          >
-                            <Status run={last} />
-                          </button>
-                          <span>{date(t.updated)}</span>
-                          <div className="row tools">
-                            <button
-                              title="Duplicate"
-                              onClick={() =>
-                                openTest({ ...t, id: '', version: 0, name: t.name + ' copy' })
-                              }
-                            >
-                              <Copy />
-                            </button>
-                            <button title="Delete" onClick={() => remove('test', t)}>
-                              <Trash2 />
-                            </button>
-                            <button className="run" onClick={() => guard(() => launch(t.id))}>
-                              <Play />
-                              Run
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                    {!tests.length && <p className="empty">No tests found</p>}
-                  </>
-                ) : page === 'Runs' ? (
-                  <>
-                    <div className="tr th">
-                      <span>Test name</span>
-                      <span>Result</span>
-                      <span>Started</span>
-                      <span>Duration</span>
-                    </div>
-                    {runs.map((r) => (
-                      <button
-                        key={r.id}
-                        className="tr"
-                        onClick={() => guard(async () => view(await openReport(r.id)))}
-                      >
-                        <div>
-                          {r.test.name}
-                          <label>
-                            {r.env.name} · v{r.test.version}
-                          </label>
-                        </div>
-                        <Status run={r} />
-                        <span>{date(r.created)}</span>
-                        <span>
-                          {ms(r.duration)} <ChevronRight />
-                        </span>
-                      </button>
-                    ))}
-                    {!runs.length && (
-                      <p className="empty">
-                        No runs found. Run a test from the library to see its report.
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  state.envs.map((e) => (
-                    <div className="row env" key={e.id}>
-                      <Globe2 />
-                      <div className="grow">
-                        {e.name}
-                        <label>{e.url}</label>
-                      </div>
-                      {!['demo', 'fixed'].includes(e.id) && (
-                        <>
-                          <button title="Edit environment" onClick={() => configure(e)}>
-                            <Pencil />
-                          </button>
-                          <button title="Delete environment" onClick={() => remove('env', e)}>
-                            <Trash2 />
-                          </button>
-                        </>
-                      )}
-                      <button onClick={() => choose(e.id)}>
-                        {selected?.id === e.id ? (
-                          <>
-                            <Check />
-                            Selected
-                          </>
-                        ) : (
-                          'Use environment'
-                        )}
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
               {page === 'Tests' &&
                 state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
                   <div className="tip">
@@ -697,14 +1390,22 @@ function App() {
           )}
         </main>
       </div>
+      {ask && <RunToHereDialog ask={ask} cancel={() => confirmRun(undefined)} />}
       {environment && (
         <div className="overlay">
           <form
             onSubmit={(e) => {
               e.preventDefault()
               guard(async () => {
-                const saved = await api('envs', environment)
-                configure(undefined)
+                const variables: Record<string, string> = {}
+                for (const [i, line] of vars.split('\n').entries()) {
+                  if (!line.trim()) continue
+                  const at = line.indexOf('=')
+                  if (at < 1) throw Error('Variables line ' + (i + 1) + ': use name=value')
+                  variables[line.slice(0, at).trim()] = line.slice(at + 1)
+                }
+                const saved = await api('envs', { ...environment, variables })
+                editEnv(undefined)
                 choose(saved.id)
                 await refresh()
               })
@@ -725,12 +1426,25 @@ function App() {
               value={environment.url}
               onChange={(e) => configure({ ...environment, url: e.target.value })}
             />
+            <p>Variables</p>
+            <textarea
+              aria-label="Variables"
+              rows={4}
+              spellCheck={false}
+              placeholder={'username=ada\npassword=…'}
+              value={vars}
+              onChange={(e) => setVars(e.target.value)}
+            />
+            <label>
+              One name=value per line. Steps use {'{{name}}'}. Stored as plain text on this machine
+              and never saved in reports.
+            </label>
             {error && <p className="stop">{error}</p>}
             <div className="row">
               <button
                 type="button"
                 onClick={() => {
-                  configure(undefined)
+                  editEnv(undefined)
                   warn('')
                 }}
               >
@@ -749,6 +1463,7 @@ function Report({
   env,
   back,
   rerun,
+  runToHere,
   control,
   discard,
 }: {
@@ -756,6 +1471,7 @@ function Report({
   env: Env
   back: () => void
   rerun: (original: boolean) => void
+  runToHere: (step: number) => void
   control: (action: string) => void
   discard: () => void
 }) {
@@ -768,6 +1484,9 @@ function Report({
   const index = cursor ?? Math.max(0, focus(r))
   const frame = r.frames[index]
   const live = active(r)
+  // While paused, the next step to execute. Steps run in order, so it follows the last frame.
+  const next = r.status === 'Paused' ? r.frames.length : undefined
+  const marks = new Set(r.debug?.breakpoints)
   const jump = (n: number) => {
     play(false)
     seek(n)
@@ -814,6 +1533,16 @@ function Report({
         <div className="grow" />
         {live ? (
           <>
+            <span className="mode live">
+              Live execution
+              {next !== undefined && r.test.steps[next]
+                ? ' · paused before step ' +
+                  (next + 1) +
+                  (INTERACTIONS.includes(r.test.steps[next].action)
+                    ? ', which may change data'
+                    : '')
+                : ''}
+            </span>
             {r.status === 'Paused' && (
               <button onClick={() => control('step')}>
                 <SkipForward />
@@ -836,6 +1565,15 @@ function Report({
             <button title="Delete report" onClick={discard}>
               <Trash2 />
             </button>
+            {frame && (
+              <button
+                title="Start a fresh browser session and execute through the selected step"
+                onClick={() => runToHere(index)}
+              >
+                <ArrowRightToLine />
+                Run to step {index + 1}
+              </button>
+            )}
             {env?.url !== r.env.url && (
               <button onClick={() => rerun(false)}>
                 <Play />
@@ -854,10 +1592,12 @@ function Report({
         <Status run={r} />
       </div>
       <p>
-        {r.env.name} · {r.env.url} · v{r.test.version} · {date(r.created)}{' '}
+        {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
         {r.duration ? ' · ' + ms(r.duration) : ''}
         {r.parent ? ' · Rerun' : ''}
+        {r.debug ? ' · Debug session' : ''}
       </p>
+      <Milestones r={r} jump={jump} />
       {r.error && <div className="error">{r.error}</div>}
       {r.truncated && <p>Some evidence was unavailable or exceeded the capture limit.</p>}
       <div className="report">
@@ -870,26 +1610,38 @@ function Report({
               Icon =
                 s.action === 'Open'
                   ? ExternalLink
-                  : s.action === 'Click'
-                    ? MousePointer2
-                    : s.action.startsWith('Check')
-                      ? CircleCheck
-                      : Keyboard
+                  : s.action === 'Select'
+                    ? ChevronsUpDown
+                    : s.action === 'Click'
+                      ? MousePointer2
+                      : s.action.startsWith('Check')
+                        ? CircleCheck
+                        : Keyboard
             return (
               <button
-                key={i}
+                key={s.id ?? i}
                 disabled={!f}
                 className={'line ' + (i === index ? 'current' : '')}
                 onClick={() => jump(i)}
               >
                 <Icon />
                 <div className="grow">
+                  {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
                   {i + 1}. {s.action}
-                  <label>{s.target}</label>
+                  <label>
+                    {s.action === 'Check request' ? expectedRequest(s) : describeTarget(s.target)}
+                  </label>
+                  {f?.error && f.expected !== undefined && (
+                    <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
+                  )}
+                  {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
+                  {i === r.passed && <em className="Passed">Last success</em>}
+                  {i === r.failed && <em className="Failed">First failure</em>}
+                  {i === next && <em className="Paused">Paused before this step</em>}
                 </div>
                 {f?.error ? (
                   <X color="#be362d" />
-                ) : f?.end && !(r.status === 'Cancelled' && i === last) ? (
+                ) : f && succeeded(f) ? (
                   <Check color="#008464" />
                 ) : null}
               </button>
@@ -897,16 +1649,24 @@ function Report({
           })}
         </div>
         <div className="card viewer">
-          {frame?.error && <div className="error">{frame.error}</div>}
+          {frame && <Outcome frame={frame} />}
           <div className="screen">
             {frame?.image ? (
               <img src={'/images/' + frame.image} alt={'After step ' + (index + 1)} />
             ) : (
               <span>
-                <Camera /> {live ? 'Capturing…' : 'Snapshot unavailable'}
+                <Camera />{' '}
+                {frame?.skipped
+                  ? 'Step ' + (index + 1) + ' is disabled and was skipped'
+                  : live
+                    ? 'Capturing…'
+                    : 'Snapshot unavailable'}
               </span>
             )}
           </div>
+          <p className="mode">
+            Historical review · recorded images only, no actions are sent to the application.
+          </p>
           <div className="row player">
             <button title="Previous step" disabled={!index} onClick={() => jump(index - 1)}>
               <SkipBack />
@@ -952,12 +1712,214 @@ function Report({
                 () => {},
               )
             }
-            labels={r.test.steps.map((s) => s.action + ' ' + s.target)}
+            labels={r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target))}
             onJump={jump}
           />
         </div>
       </div>
     </>
+  )
+}
+/**
+ * A step's result in the report. Checks show what they expected and what they saw, e.g.
+ * Expected 1 · Saw 0, plus any further error such as a target that needs repair.
+ */
+function Outcome({ frame }: { frame: Frame }) {
+  const shown = frame.expected !== undefined ? outcome(frame.expected, frame.actual ?? '') : ''
+  if (!shown) return frame.error ? <div className="error">{frame.error}</div> : null
+  return (
+    <div className={frame.error ? 'error check' : 'passed check'}>
+      <span>
+        Expected <b>{frame.expected}</b> · Saw <b>{frame.actual}</b>
+      </span>
+      {frame.error && frame.error !== shown && <span>{frame.error}</span>}
+    </div>
+  )
+}
+/** Picked element's candidate targets with their match counts. Choosing one previews it. */
+function Candidates({
+  picker,
+  choose,
+  many,
+}: {
+  picker: PickerState
+  choose: (choice: number) => void
+  /** The step may match several elements (count checks). */
+  many?: boolean
+}) {
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  if (!chosen) return null
+  return (
+    <>
+      <p>The browser highlights what the selected target matches.</p>
+      {picker.candidates!.map((c, i) => (
+        <label className="candidate" key={i}>
+          <input
+            type="radio"
+            name="candidate"
+            checked={i === picker.choice}
+            onChange={() => choose(i)}
+          />
+          <span className="grow">
+            {kinds[c.by]} · {describeTarget(c)}
+          </span>
+          <span className={c.matches === 1 || (many && c.matches) ? 'count' : 'count bad'}>
+            {c.matches} {c.matches === 1 ? 'match' : 'matches'}
+          </span>
+        </label>
+      ))}
+      {chosen.matches !== 1 && !(many && chosen.matches) && (
+        <p className="targetWarning" role="status">
+          <TriangleAlert />
+          {chosen.matches
+            ? 'This target matches ' + chosen.matches + ' elements. Choose one with 1 match.'
+            : 'This target matches nothing on this page.'}
+        </p>
+      )}
+    </>
+  )
+}
+/** Picker controls for repairing a step: choose a previewed target, then confirm or cancel. */
+function RepairPanel({
+  picker,
+  steps,
+  choose,
+  cancel,
+  confirm,
+}: {
+  picker: PickerState
+  steps: Step[]
+  choose: (choice: number) => void
+  cancel: () => void
+  confirm: () => void
+}) {
+  const index = steps.findIndex((s) => s.id === picker.step)
+  const step = steps[index]
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  // A count check may match any number of elements; every other step needs exactly one.
+  const many = step?.action === 'Check count'
+  return (
+    <section className="repair" aria-label="Repair step">
+      <h3>
+        <Crosshair /> Repair step {index + 1}
+      </h3>
+      {step && <p>Current target: {describeTarget(step.target)}</p>}
+      {picker.status === 'opening' ? (
+        <p>Opening Chromium and replaying the earlier steps…</p>
+      ) : !chosen ? (
+        <p>
+          Click the element this step should use in the Chromium window. Earlier steps were replayed
+          there and may have changed application data.
+        </p>
+      ) : (
+        <Candidates picker={picker} choose={choose} many={many} />
+      )}
+      <div className="row">
+        <div className="grow" />
+        <button onClick={cancel}>Cancel</button>
+        <button
+          className="primary"
+          disabled={!step || !chosen || (many ? !chosen.matches : chosen.matches !== 1)}
+          onClick={confirm}
+        >
+          <Check /> Confirm and save
+        </button>
+      </div>
+    </section>
+  )
+}
+/**
+ * Picker controls for adding a check: pick an element in the browser, choose its target and the
+ * kind of check, adjust the expected value (prefilled from the element), then add it as the last
+ * step.
+ */
+function CheckPanel({
+  picker,
+  choose,
+  cancel,
+  add,
+}: {
+  picker: PickerState
+  choose: (choice: number) => void
+  cancel: () => void
+  add: (step: StepDraft) => void
+}) {
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  const [kind, setKind] = useState<ElementCheck>('Check visible')
+  const [typed, type] = useState<string>()
+  const sample = picker.sample
+  // Prefilled from the picked element until the tester edits it.
+  const prefill =
+    kind === 'Check count'
+      ? String(chosen?.matches ?? 1)
+      : kind === 'Check value'
+        ? (sample?.value ?? '')
+        : kind === 'Check text'
+          ? (sample?.text.split('\n')[0].trim().slice(0, 160) ?? '')
+          : ''
+  const expected = typed ?? prefill
+  useEffect(() => type(undefined), [kind, sample?.text, sample?.value, picker.choice])
+  const many = kind === 'Check count'
+  const ready = !!chosen && (many || chosen.matches === 1)
+  return (
+    <section className="repair" aria-label="Add a check">
+      <h3>
+        <Crosshair /> Add a check
+      </h3>
+      {picker.status === 'opening' ? (
+        <p>Opening Chromium and replaying every step…</p>
+      ) : !chosen ? (
+        <p>
+          Click the element to check in the Chromium window. The test's steps were replayed there
+          and may have changed application data.
+        </p>
+      ) : (
+        <>
+          <Candidates picker={picker} choose={choose} many={many} />
+          <div className="checkKinds" role="radiogroup" aria-label="Check">
+            {elementChecks.map((k) => (
+              <label key={k}>
+                <input type="radio" name="check" checked={k === kind} onChange={() => setKind(k)} />
+                {k}
+              </label>
+            ))}
+          </div>
+          {kind !== 'Check visible' && (
+            <div className="row">
+              <input
+                aria-label="Expected"
+                className="grow"
+                placeholder={valueHints[kind]}
+                value={expected}
+                onChange={(e) => type(e.target.value)}
+              />
+            </div>
+          )}
+        </>
+      )}
+      <div className="row">
+        <div className="grow" />
+        <button onClick={cancel}>Cancel</button>
+        <button
+          className="primary"
+          disabled={!ready}
+          onClick={() => {
+            const { matches: _, ...target } = chosen!
+            add(
+              kind === 'Check count'
+                ? { action: kind, target, value: expected.trim() }
+                : {
+                    action: kind,
+                    target,
+                    value: kind === 'Check visible' ? '' : literal(expected),
+                  },
+            )
+          }}
+        >
+          <Check /> Add check
+        </button>
+      </div>
+    </section>
   )
 }
 createRoot(document.getElementById('root')!).render(<App />)

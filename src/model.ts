@@ -1,33 +1,18 @@
 import { z } from 'zod'
-export const actions = [
-  'Open',
-  'Click',
-  'Fill',
-  'Press',
-  'Check text',
-  'Check visible',
-  'Check URL',
-] as const
-export const step = z
-  .object({
-    action: z.enum(actions),
-    target: z.string().trim().max(2000),
-    value: z.string().max(4000),
-  })
-  .refine((s) => !!s.target, 'Enter a target for every step')
-export const definition = z.object({
-  name: z.string().trim().min(1).max(150),
-  steps: z.array(step).min(1).max(200),
-})
+import { variableName, type Target, type Test } from './definition.ts'
 export const environment = z.object({
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
     const u = new URL(v)
     return !u.username && !u.password && !u.search && !u.hash
   }, 'Use a base URL without credentials, query or fragment'),
+  /** Values for `{{name}}` references, resolved when a run starts. Stored as plain local text and
+   * never copied into run snapshots. */
+  variables: z
+    .record(variableName, z.string().max(4000))
+    .refine((v) => Object.keys(v).length <= 100, 'Use up to 100 variables')
+    .optional(),
 })
-export type Step = z.infer<typeof step>
-export type Test = z.infer<typeof definition> & { id: string; version: number; updated: number }
 export type Env = z.infer<typeof environment> & { id: string }
 export type RequestInfo = {
   method: string
@@ -47,10 +32,39 @@ export type RequestInfo = {
   /** Still unfinished when capture ended. */
   interrupted?: boolean
 }
-export type Frame = { start: number; end: number; image?: string; error?: string }
+export type Frame = {
+  /** Stable ID of the executed step. Absent in runs recorded before schema versions. */
+  step?: string
+  start: number
+  end: number
+  image?: string
+  error?: string
+  /** The run was stopped while this step executed, so it may not have completed. */
+  interrupted?: boolean
+  /** Elements the step's target matched. 0 means not found; more than 1 is ambiguous. */
+  matches?: number
+  /** Check steps: what the check expected and what it saw, e.g. 1 and 0 for a count check. Set
+   * for passed and failed checks. Variable values are never shown. */
+  expected?: string
+  actual?: string
+  /** The step is disabled in the definition and was not executed. */
+  skipped?: boolean
+}
+/** Local debugger session for a run. Not part of the test definition. */
+export type Debug = {
+  /** Step IDs to pause before. */
+  breakpoints: string[]
+  /** Run to here: pause after this step. */
+  through?: string
+}
 export type Run = {
   id: string
+  /** Snapshot of what ran. `test.version` is the draft revision it came from. */
   test: Test
+  /** Published version executed. Absent for draft runs and runs from before publishing. */
+  published?: number
+  /** The run executed an unpublished draft (based on `test.base`, if any). */
+  draft?: boolean
   env: Env
   parent?: string
   status: 'Queued' | 'Running' | 'Paused' | 'Passed' | 'Failed' | 'Cancelled'
@@ -60,6 +74,7 @@ export type Run = {
   requests: RequestInfo[]
   error?: string
   truncated?: boolean
+  debug?: Debug
 }
 export type Summary = Omit<Run, 'frames' | 'requests' | 'test'> & { test: Omit<Test, 'steps'> }
 export const active = (r: Summary) => ['Queued', 'Running', 'Paused'].includes(r.status)
@@ -68,4 +83,26 @@ export function address(base: string, path: string) {
   if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password)
     throw Error('Use an HTTP or HTTPS address')
   return u.href
+}
+/** A target proposed by the repair picker with the number of elements it matches. */
+export type Candidate = Target & { matches: number }
+/** Open Show in browser session, polled by the editor through /api/state. */
+export type InspectorState = {
+  /** ID of the step last shown. */
+  step: string
+  status: 'opening' | 'ready'
+  /** Elements the shown step's target matched. Absent for page steps. */
+  matches?: number
+}
+/** Open repair picker session, polled by the editor through /api/state. */
+export type PickerState = {
+  /** ID of the step being repaired. Absent when picking an element for a new check. */
+  step?: string
+  status: 'opening' | 'ready' | 'picked'
+  candidates?: Candidate[]
+  /** Index of the previewed candidate. */
+  choice?: number
+  /** The picked element's visible text and field value, to prefill a new check. A sensitive
+   * field's value is never read. */
+  sample?: { text: string; value?: string }
 }

@@ -1,13 +1,17 @@
 // Reference journey for the capture-cost benchmark (PLAN.md §4): a four-page shop with assets,
 // per-action fetches and polling. /reference/staging/ rejects the order; /reference/fixed/ accepts it.
 import type { FastifyInstance } from 'fastify'
-import type { Step } from '../src/model.ts'
+import { isPageAction, legacyTarget, type Step } from '../src/definition.ts'
 
-const step = (action: Step['action'], target: string, value = ''): Step => ({
-  action,
-  target,
-  value,
-})
+let n = 0
+// Plain targets keep their original meaning (label, exact text or button name) for comparable runs.
+const step = (action: Step['action'], target: string, value = ''): Step =>
+  ({
+    id: 'ref-' + ++n,
+    action,
+    target: isPageAction(action) ? target : legacyTarget(target),
+    value,
+  }) as Step
 export const journey: Step[] = [
   step('Open', '.'),
   step('Check visible', 'Featured'),

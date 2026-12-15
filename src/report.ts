@@ -1,5 +1,6 @@
 import type { Frame, RequestInfo, Run } from './model.ts'
 import { stepRequests, type Scope } from './evidence.ts'
+import { milestones } from './debugger.ts'
 
 /** Per-attempt report index: everything needed for first render except request records. */
 export type ReportIndex = Omit<Run, 'frames' | 'requests'> & {
@@ -7,6 +8,8 @@ export type ReportIndex = Omit<Run, 'frames' | 'requests'> & {
   frames: (Frame & { requests: number })[]
   /** Index of the failed step, if a step failed. */
   failed?: number
+  /** Index of the last successful step before the first failure. */
+  passed?: number
   setup: number
   teardown: number
 }
@@ -15,11 +18,10 @@ export type Evidence = { image?: string; requests: RequestInfo[] }
 
 export function reportIndex(run: Run): ReportIndex {
   const { frames, requests, ...summary } = run
-  const failed = frames.findIndex((f) => f.error)
   return {
     ...summary,
     frames: frames.map((f, i) => ({ ...f, requests: stepRequests(run, i).length })),
-    failed: failed < 0 ? undefined : failed,
+    ...milestones(frames),
     setup: stepRequests(run, 'setup').length,
     teardown: stepRequests(run, 'teardown').length,
   }
