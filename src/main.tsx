@@ -785,6 +785,7 @@ function Report({
   useEffect(() => {
     if (!frame) return
     let current = true
+    fail(undefined)
     load(r.id, index, live).then(
       () => current && loaded((n) => n + 1),
       () => current && fail({ step: index, attempt }),
