@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify'
+import { Readable } from 'node:stream'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { Version, VersionInfo } from '../src/publishing.ts'
@@ -124,6 +125,26 @@ export function cloudClient({ url, token }: Credentials) {
   return {
     /** Any API path under /v1, e.g. for the environment pass-through routes. */
     call,
+    /** Open a server-sent event stream under /v1. The caller reads and cancels the body. */
+    async stream(path: string, signal: AbortSignal) {
+      let res: Response
+      try {
+        res = await fetch(url + '/v1' + path, {
+          headers: { authorization: 'Bearer ' + token, accept: 'text/event-stream' },
+          signal,
+        })
+      } catch (e) {
+        throw new CloudError('Cannot reach the cloud at ' + url + ': ' + (e as Error).message)
+      }
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}))
+        throw new CloudError(
+          data.message || 'Cloud request failed (' + res.status + ')',
+          res.status,
+        )
+      }
+      return res.body
+    },
     project: () => call<{ id: string; name: string }>('/project'),
     tests: () => call<CloudTest[]>('/tests'),
     version: (test: string, n: number) =>
@@ -220,6 +241,29 @@ export function cloudSync(
     url: '/api/cloud/environments*',
     handler: async (req) =>
       (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
+  })
+  /** Suites, read only here. */
+  app.get('/api/cloud/suites', async () => (await client()).call('/suites'))
+  /** Cloud runs: list, preview, start and read, passed through unchanged. */
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/cloud/runs*',
+    handler: async (req) =>
+      (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
+  })
+  /** Live run progress: the cloud's server-sent events, streamed through as they arrive. */
+  app.get<{ Params: { id: string } }>('/api/cloud/runs/:id/events', async (req, reply) => {
+    const abort = new AbortController()
+    const body = await (
+      await client()
+    ).stream('/runs/' + encodeURIComponent(req.params.id) + '/events', abort.signal)
+    // The response closes when the run ends or the app disconnects; stop reading upstream then.
+    reply.raw.on('close', () => abort.abort())
+    return reply
+      .header('content-type', 'text/event-stream; charset=utf-8')
+      .header('cache-control', 'no-store')
+      .header('x-accel-buffering', 'no')
+      .send(Readable.fromWeb(body as never).on('error', () => {}))
   })
   return { upload }
 }

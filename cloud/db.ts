@@ -18,8 +18,13 @@ export interface Db extends Queryable {
   readonly kind: 'postgres' | 'pglite'
   /** Run `fn` in a transaction: committed when it resolves, rolled back when it throws. */
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>
+  /** LISTEN on `channel`: `fn` receives each NOTIFY payload. Resolves to an unsubscribe function
+   * once listening. With PostgreSQL this holds one dedicated connection per call. */
+  listen(channel: string, fn: (payload: string) => void): Promise<() => Promise<void>>
   close(): Promise<void>
 }
+
+const quoteIdent = (name: string) => '"' + name.replaceAll('"', '""') + '"'
 
 /** Postgres error code of a failed query, e.g. 23505 for a unique violation. */
 export const pgCode = (e: unknown) => (e as { code?: string })?.code
@@ -53,6 +58,15 @@ export async function openDb(options: { url?: string; dataDir?: string } = {}): 
           client.release()
         }
       },
+      async listen(channel, fn) {
+        const client = new postgres.Client({ connectionString: options.url })
+        // A broken listening connection is dropped; callers poll as well, so nothing is lost.
+        client.on('error', () => client.end().catch(() => {}))
+        client.on('notification', (n) => n.channel === channel && fn(n.payload ?? ''))
+        await client.connect()
+        await client.query('LISTEN ' + quoteIdent(channel))
+        return () => client.end().catch(() => {})
+      },
       close: () => pool.end(),
     }
   }
@@ -67,6 +81,10 @@ export async function openDb(options: { url?: string; dataDir?: string } = {}): 
     kind: 'pglite',
     ...wrap(db),
     transaction: (fn) => db.transaction((tx) => fn(wrap(tx))),
+    async listen(channel, fn) {
+      const stop = await db.listen(channel, fn)
+      return () => stop()
+    },
     close: () => db.close(),
   }
 }

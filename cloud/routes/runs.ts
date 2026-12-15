@@ -1,117 +1,101 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { environment } from '../../src/model.ts'
-import type { AttemptState } from '../attempts.ts'
 import type { CloudDeps } from '../app.ts'
-import { HttpError, notFound } from '../errors.ts'
-import { loadRevision } from '../environments.ts'
-import type { RunTarget } from '../queue.ts'
+import { notFound } from '../errors.ts'
+import { runNotifications, streamRun } from '../events.ts'
+import { listRuns, loadRun, previewRun, resolveScope } from '../runs.ts'
 
-// Runs of one published test version. Starting a run queues its first attempt; workers
-// (cloud/worker.ts) execute it. A run's status is the state of its latest attempt.
+// Runs: one test, a suite or failures selected from an earlier run, against a cloud environment
+// revision or an ad-hoc target. Starting a run queues one attempt per item; workers
+// (cloud/worker.ts) execute them. Data model and status rules: cloud/runs.ts.
 
 const host = z
   .string()
   .regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/i, 'Use a host name such as app.example.com')
-const start = z.object({
-  testId: z.string().min(1).max(100),
-  /** Published version to run. Default: the latest. */
-  version: z.number().int().min(1).optional(),
-  /** Ad-hoc destination. Required unless `environment` is given. */
-  target: z
-    .object({
-      baseUrl: environment.shape.url,
-      variables: environment.shape.variables,
-      allowedHosts: z.array(host).max(50).optional(),
-    })
-    .optional(),
-  /** A cloud environment; the run pins `revision` (default: current) and its worker resolves it. */
-  environment: z
-    .object({ id: z.string().min(1).max(100), revision: z.number().int().min(1).optional() })
-    .optional(),
-})
+const start = z
+  .object({
+    /** One test. */
+    testId: z.string().min(1).max(100).optional(),
+    /** Published version of `testId` to run. Default: the latest. */
+    version: z.number().int().min(1).optional(),
+    /** Every test of a suite, at each member's pinned or latest version. */
+    suiteId: z.uuid().optional(),
+    /** Failed, infrastructure-error and interrupted items of an earlier run (default: all). */
+    failures: z
+      .object({ runId: z.uuid(), itemIds: z.array(z.uuid()).min(1).max(500).optional() })
+      .optional(),
+    /** Ad-hoc destination. Required unless `environment` is given (or `failures` reuses one). */
+    target: z
+      .object({
+        baseUrl: environment.shape.url,
+        variables: environment.shape.variables,
+        allowedHosts: z.array(host).max(50).optional(),
+      })
+      .optional(),
+    /** A cloud environment; the run pins `revision` (default: current) and its worker resolves it. */
+    environment: z
+      .object({ id: z.string().min(1).max(100), revision: z.number().int().min(1).optional() })
+      .optional(),
+  })
+  .refine(
+    (b) => [b.testId, b.suiteId, b.failures].filter(Boolean).length === 1,
+    'Choose one of a test, a suite or failed tests of a run',
+  )
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const runId = z.object({ id: z.uuid() })
 
 export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue }) => {
+  const notifications = runNotifications(db)
+  const streams = new Set<{ stop(): void }>()
+  // Open streams would keep the server from closing.
+  app.addHook('preClose', async () => {
+    for (const s of streams) s.stop()
+  })
+  app.addHook('onClose', () => notifications.close())
+
+  /** What a run would execute, where and when. Queues nothing. */
+  app.post('/runs/preview', async (req) =>
+    previewRun(db, queue, req.project.id, start.parse(req.body)),
+  )
+
   app.post('/runs', async (req, reply) => {
-    const body = start.parse(req.body)
     const project = req.project.id
-    const [latest] = await db.query<{ n: number | null }>(
-      'SELECT max(number) AS n FROM versions WHERE project_id = $1 AND test_id = $2',
-      [project, body.testId],
-    )
-    const version = body.version ?? latest?.n
-    if (!version) throw notFound('Published test ' + body.testId)
-    let target = body.target
-    let environmentRevision: number | undefined
-    if (body.environment) {
-      // Pin the revision now so later edits to the environment never change this run. Secret
-      // references stay references; the worker resolves them when the attempt executes.
-      const snapshot = await loadRevision(
-        db,
-        project,
-        body.environment.id,
-        body.environment.revision,
-      )
-      environmentRevision = snapshot.revision
-      target = {
-        baseUrl: snapshot.baseUrl,
-        variables: snapshot.variables,
-        allowedHosts: snapshot.allowedHosts,
-      }
-    }
-    if (!target) throw new HttpError(400, 'Choose an environment or a target')
+    const r = await resolveScope(db, project, start.parse(req.body))
     const id = await queue.enqueue({
       project,
-      test: body.testId,
-      version,
-      target,
-      environmentId: body.environment?.id,
-      environmentRevision,
+      items: r.items,
+      scope: r.scope,
+      sourceRun: r.sourceRun,
+      target: r.target,
+      environmentId: r.environmentId,
+      environmentRevision: r.environmentRevision,
     })
-    return reply.code(201).send(await findRun(project, id))
+    return reply.code(201).send(await loadRun(db, project, id))
   })
 
-  app.get<{ Params: { id: string } }>('/runs/:id', async (req) => {
-    const run = uuid.test(req.params.id) && (await findRun(req.project.id, req.params.id))
+  app.get('/runs', async (req) => {
+    const { limit } = z
+      .object({ limit: z.coerce.number().int().min(1).max(100).default(25) })
+      .parse(req.query)
+    return listRuns(db, req.project.id, limit)
+  })
+
+  async function find(project: string, params: unknown) {
+    const parsed = runId.safeParse(params)
+    const run = parsed.success && (await loadRun(db, project, parsed.data.id))
     if (!run) throw notFound('Run')
     return run
-  })
-
-  async function findRun(project: string, id: string) {
-    const [run] = await db.query<{
-      id: string
-      testId: string
-      version: number
-      environmentId: string | null
-      environmentRevision: number | null
-      target: RunTarget
-      created: number
-    }>(
-      `SELECT id::text, test_id AS "testId", version, environment_id AS "environmentId",
- environment_revision AS "environmentRevision", target,
- round(extract(epoch FROM created_at) * 1000)::float8 AS created
- FROM runs WHERE project_id = $1 AND id = $2`,
-      [project, id],
-    )
-    if (!run) return undefined
-    const attempts = await db.query<{ state: AttemptState }>(
-      `SELECT id::text, number, dispatch, state, test_version AS "testVersion",
- runner_version AS "runnerVersion", worker_id AS worker, error, result,
- round(extract(epoch FROM created_at) * 1000)::float8 AS created,
- round(extract(epoch FROM step_started_at) * 1000)::float8 AS "stepStarted",
- round(extract(epoch FROM finished_at) * 1000)::float8 AS finished
- FROM attempts WHERE run_id = $1 AND project_id = $2 ORDER BY number`,
-      [id, project],
-    )
-    // Variable values never leave the service; their names show what the run resolves.
-    const { variables, ...target } = run.target
-    return {
-      ...run,
-      target: { ...target, variables: Object.keys(variables ?? {}) },
-      status: attempts.at(-1)?.state ?? 'queued',
-      attempts,
-    }
   }
+
+  app.get('/runs/:id', async (req) => find(req.project.id, req.params))
+
+  /** Live progress as server-sent events until the run is final. See cloud/events.ts. */
+  app.get('/runs/:id/events', async (req, reply) => {
+    const run = await find(req.project.id, req.params)
+    reply.hijack()
+    const stream = streamRun({ db, notifications, project: req.project.id, run, res: reply.raw })
+    streams.add(stream)
+    reply.raw.on('close', () => streams.delete(stream))
+  })
 }

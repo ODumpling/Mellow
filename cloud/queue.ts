@@ -2,8 +2,8 @@ import { address } from '../src/model.ts'
 import { transition, type AttemptState } from './attempts.ts'
 import type { Db, Queryable } from './db.ts'
 
-// Durable job queue in PostgreSQL, no external broker. Enqueueing a run creates its first attempt
-// and a job. Workers claim jobs with SELECT … FOR UPDATE SKIP LOCKED, holding a lease that their
+// Durable job queue in PostgreSQL, no external broker. Enqueueing a run creates its items (one per
+// test execution) and, for each, a first attempt and a job. Workers claim jobs with SELECT … FOR UPDATE SKIP LOCKED, holding a lease that their
 // heartbeat extends. A job whose lease expires is reaped: its attempt becomes `interrupted` and,
 // when no step had started, a new attempt is queued (a dispatch retry, bounded by maxDispatches).
 
@@ -22,6 +22,8 @@ export type Job = {
   id: string
   attemptId: string
   runId: string
+  /** The run item: one test execution within the run. */
+  itemId: string
   projectId: string
   testId: string
   /** The pinned published test version. */
@@ -31,15 +33,30 @@ export type Job = {
   environmentKey: string
   /** The run target snapshot stored when the run was enqueued. */
   target: RunTarget
-  /** Attempt number within the run, and its dispatch try (1 unless retried before execution). */
+  /** Attempt number within the item, and its dispatch try (1 unless retried before execution). */
   attempt: number
   dispatch: number
 }
 
-export type EnqueueInput = {
-  project: string
+/** One test execution of a run: a pinned published version. */
+export type EnqueueItem = {
   test: string
   version: number
+  /** The item of an earlier run this one re-runs. */
+  sourceItem?: string | null
+}
+
+export type EnqueueInput = {
+  project: string
+  /** A single test. Shorthand for `items: [{ test, version }]`. */
+  test?: string
+  version?: number
+  /** The run's items, queued in this order. */
+  items?: EnqueueItem[]
+  /** What the run covers. Default `{ kind: 'test' }`. */
+  scope?: unknown
+  /** The run this one re-runs items of. */
+  sourceRun?: string | null
   target: RunTarget
   environmentId?: string | null
   environmentRevision?: number | null
@@ -63,35 +80,35 @@ export const environmentKey = (input: Pick<EnqueueInput, 'environmentId' | 'targ
   input.environmentId ? 'env:' + input.environmentId : 'url:' + new URL(input.target.baseUrl).origin
 
 const jobColumns = `j.id::text, j.attempt_id::text AS "attemptId", a.run_id::text AS "runId",
- j.project_id::text AS "projectId", r.test_id AS "testId", a.test_version AS version,
+ a.item_id::text AS "itemId", j.project_id::text AS "projectId", i.test_id AS "testId",
+ a.test_version AS version,
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
  j.environment_key AS "environmentKey", r.target, a.number AS attempt, a.dispatch`
-const jobFrom = 'jobs j JOIN attempts a ON a.id = j.attempt_id JOIN runs r ON r.id = a.run_id'
+const jobFrom = `jobs j JOIN attempts a ON a.id = j.attempt_id JOIN runs r ON r.id = a.run_id
+ JOIN run_items i ON i.id = a.item_id`
 
 export function createQueue(db: Db, options: QueueOptions = {}) {
   const leaseMs = options.leaseMs ?? 30_000
   const concurrency = options.concurrency ?? 2
   const maxDispatches = options.maxDispatches ?? 3
 
-  /** Queue a new attempt of a run with its job. */
+  /** Queue a new attempt of a run item with its job. */
   async function addAttempt(
     tx: Queryable,
-    run: string,
-    project: string,
-    version: number,
+    item: { run: string; item: string; project: string; version: number },
     job: { environment_key: string; max_concurrency: number },
     dispatch = 1,
   ) {
     const [attempt] = await tx.query<{ id: string }>(
-      `INSERT INTO attempts (run_id, project_id, number, dispatch, test_version)
- SELECT $1, $2, coalesce(max(number), 0) + 1, $3, $4 FROM attempts WHERE run_id = $1
+      `INSERT INTO attempts (run_id, item_id, project_id, number, dispatch, test_version)
+ SELECT $1, $2, $3, coalesce(max(number), 0) + 1, $4, $5 FROM attempts WHERE item_id = $2
  RETURNING id::text`,
-      [run, project, dispatch, version],
+      [item.run, item.item, item.project, dispatch, item.version],
     )
     await tx.query(
       `INSERT INTO jobs (project_id, attempt_id, environment_key, max_concurrency)
  VALUES ($1, $2, $3, $4)`,
-      [project, attempt.id, job.environment_key, job.max_concurrency],
+      [item.project, attempt.id, job.environment_key, job.max_concurrency],
     )
     return attempt.id
   }
@@ -112,6 +129,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
     const [job] = await tx.query<{
       attempt_id: string
       run_id: string
+      item_id: string
       project_id: string
       test_version: number
       environment_key: string
@@ -119,7 +137,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
     }>(
       `DELETE FROM jobs j USING attempts a WHERE j.id = $1 AND a.id = j.attempt_id
  AND j.state = 'claimed' AND ($2::text IS NULL OR j.worker_id = $2)
- RETURNING j.attempt_id::text, a.run_id::text, j.project_id::text, a.test_version,
+ RETURNING j.attempt_id::text, a.run_id::text, a.item_id::text, j.project_id::text, a.test_version,
  j.environment_key, j.max_concurrency`,
       [jobId, worker],
     )
@@ -131,7 +149,12 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       !moved.step_started &&
       moved.dispatch < maxDispatches
     if (retry)
-      await addAttempt(tx, job.run_id, job.project_id, job.test_version, job, moved.dispatch + 1)
+      await addAttempt(
+        tx,
+        { run: job.run_id, item: job.item_id, project: job.project_id, version: job.test_version },
+        job,
+        moved.dispatch + 1,
+      )
     return true
   }
 
@@ -139,26 +162,42 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
     leaseMs,
     maxDispatches,
 
-    /** Create a run with its first queued attempt. Returns the run ID. */
+    /** Create a run with its items, each with a first queued attempt. Returns the run ID. */
     async enqueue(input: EnqueueInput, tx: Queryable = db) {
       address(input.target.baseUrl, '.')
+      const items =
+        input.items ??
+        (input.test && input.version ? [{ test: input.test, version: input.version }] : [])
+      if (!items.length) throw Error('A run needs at least one test')
       const insert = async (q: Queryable) => {
         const [run] = await q.query<{ id: string }>(
-          `INSERT INTO runs (project_id, test_id, version, environment_id, environment_revision,
- target) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb) RETURNING id::text`,
+          `INSERT INTO runs (project_id, environment_id, environment_revision, target, scope,
+ source_run_id) VALUES ($1, $2, $3, $4::text::jsonb, $5::text::jsonb, $6) RETURNING id::text`,
           [
             input.project,
-            input.test,
-            input.version,
             input.environmentId ?? null,
             input.environmentRevision ?? null,
             JSON.stringify(input.target),
+            JSON.stringify(input.scope ?? { kind: 'test' }),
+            input.sourceRun ?? null,
           ],
         )
-        await addAttempt(q, run.id, input.project, input.version, {
+        const job = {
           environment_key: environmentKey(input),
           max_concurrency: input.concurrency ?? concurrency,
-        })
+        }
+        for (const [position, it] of items.entries()) {
+          const [item] = await q.query<{ id: string }>(
+            `INSERT INTO run_items (run_id, project_id, position, test_id, version, source_item_id)
+ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
+            [run.id, input.project, position, it.test, it.version, it.sourceItem ?? null],
+          )
+          await addAttempt(
+            q,
+            { run: run.id, item: item.id, project: input.project, version: it.version },
+            job,
+          )
+        }
         return run.id
       }
       return tx === db ? db.transaction(insert) : insert(tx)
@@ -243,6 +282,28 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
             n++
         return n
       })
+    },
+
+    /**
+     * Where a new job would queue: queued jobs of the project and environment key ahead of it, and
+     * how many of that key are running now against its concurrency limit.
+     */
+    async position(project: string, key: string) {
+      const [row] = await db.query<{ ahead: number; running: number }>(
+        `SELECT count(*) FILTER (WHERE state = 'queued')::int AS ahead,
+ count(*) FILTER (WHERE state = 'claimed')::int AS running
+ FROM jobs WHERE project_id = $1 AND environment_key = $2`,
+        [project, key],
+      )
+      return { ...row, concurrency }
+    },
+
+    /** Record live step progress of a running attempt. Ignored once the attempt ended. */
+    async progress(attemptId: string, progress: unknown) {
+      await db.query(
+        `UPDATE attempts SET progress = $2::text::jsonb WHERE id = $1 AND state = 'running'`,
+        [attemptId, JSON.stringify(progress)],
+      )
     },
 
     /** Attempts in the given IDs that are still running. Used to keep live temp dirs. */
