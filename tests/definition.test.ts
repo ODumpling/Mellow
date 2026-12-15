@@ -8,11 +8,16 @@ import {
   SCHEMA_VERSION,
   createStep,
   loadTest,
+  literal,
   parseDefinition,
+  resolve,
   upgrade,
+  variable,
+  variablesIn,
   type Step,
 } from '../src/definition.ts'
 import { start } from '../server/index.ts'
+import { relative } from '../server/engine.ts'
 
 const legacy = {
   id: 't1',
@@ -31,7 +36,7 @@ test('unversioned definitions upgrade with deterministic step IDs and no data lo
   assert.equal(t.schema, SCHEMA_VERSION)
   assert.deepEqual(t, {
     ...legacy,
-    schema: 1,
+    schema: SCHEMA_VERSION,
     steps: legacy.steps.map((s, i) => ({ id: 'step-' + (i + 1), ...s })),
   })
   // Same input, same IDs: run snapshots and their test upgrade consistently.
@@ -138,4 +143,37 @@ test('stored tests and run snapshots migrate on start', async (t) => {
   } finally {
     await again.app.close()
   }
+})
+
+test('values reference variables; schema 1 text that looks like one stays literal', () => {
+  const v1 = {
+    schema: 1,
+    name: 'Braces',
+    steps: [
+      { id: 'a', action: 'Fill', target: '#q', value: 'x {{name}} \\{{ {{{{' },
+      { id: 'b', action: 'Select', target: '#plan', value: 'Team' },
+    ],
+  }
+  const d = parseDefinition(v1)
+  assert.equal(d.schema, 2)
+  assert.equal(d.steps[1].action, 'Select')
+  assert.deepEqual(variablesIn(d.steps[0].value), [])
+  assert.equal(resolve(d.steps[0].value), v1.steps[0].value)
+  assert.equal(literal('{{a}}'), '\\{{a}}')
+  assert.equal(resolve(literal('{{a}}'), { a: 'no' }), '{{a}}')
+  // Current definitions keep references.
+  const value = 'Hi {{ user }}, ' + variable('pass') + ' \\{{user}}'
+  assert.deepEqual(variablesIn(value, '{{pass}}'), ['user', 'pass'])
+  assert.equal(resolve(value, { user: 'Ada', pass: '$1' }), 'Hi Ada, $1 {{user}}')
+  assert.throws(() => resolve(value, { user: 'Ada' }), /Variable “pass” is not set/)
+  assert.equal(parseDefinition({ ...d, steps: [{ ...d.steps[0], value }] }).steps[0].value, value)
+})
+
+test('resumed recordings open pages relative to the environment', () => {
+  const base = 'http://shop.test/app/'
+  assert.equal(relative('http://shop.test/app/', base), '.')
+  assert.equal(relative('http://shop.test/app/cart?x=1', base), 'cart?x=1')
+  assert.equal(relative('http://shop.test/app/a:b', base), './a:b')
+  assert.equal(relative('http://shop.test/other', base), 'http://shop.test/other')
+  assert.equal(relative('http://shop.test/app/x', 'http://shop.test/app'), 'x')
 })

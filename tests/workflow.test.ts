@@ -4,10 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { chromium } from 'playwright'
 import { start } from '../server/index.ts'
-import { record } from '../server/engine.ts'
-import { createStep, type Step, type StepDraft } from '../src/definition.ts'
+import { record, type Recorder } from '../server/engine.ts'
+import { SCHEMA_VERSION, createStep, type Step, type StepDraft } from '../src/definition.ts'
 
 test('Mellow workspace', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-test-'))
@@ -75,7 +77,7 @@ test('Mellow workspace', async (t) => {
     await btn('Save').click()
     await p.getByText('Edited').waitFor()
     const after = await stored('Edited')
-    assert.equal(after.schema, 1)
+    assert.equal(after.schema, SCHEMA_VERSION)
     assert.deepEqual(
       after.steps.map((s: Step) => [s.id, s.action]),
       [
@@ -298,6 +300,124 @@ test('Mellow workspace', async (t) => {
         'Cancelled',
       a.id,
     )
+  })
+  // Sign-in fixture: the form only welcomes the user with the right password and plan.
+  const login = `<!doctype html><title>Login</title><form><input id=user aria-label=User>
+<input id=pass type=password name=password aria-label=Password><select id=plan aria-label=Plan>
+<option>Solo</option><option>Team</option></select><button>Sign in</button></form><p id=out></p>
+<a href=help>Help</a><script>document.querySelector('form').onsubmit=(e)=>{e.preventDefault()
+out.textContent=pass.value==='hunter2-secret'&&plan.value==='Team'?'Welcome '+user.value:'Denied'}</script>`
+  const fixture = createServer((req, res) =>
+    res
+      .setHeader('content-type', 'text/html')
+      .end(req.url === '/help' ? '<a href="/?from=help">Back to sign in</a>' : login),
+  )
+  await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve))
+  t.after(() => fixture.close())
+  const base = 'http://127.0.0.1:' + (fixture.address() as AddressInfo).port + '/'
+  const secret = 'hunter2-secret'
+  const leaks = (x: unknown) => JSON.stringify(x).includes(secret)
+  const saved = () => {
+    const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
+    const rows = db.prepare("SELECT data FROM items WHERE kind IN ('test','run')").all()
+    db.close()
+    return rows.map((r) => String(r.data))
+  }
+  let signIn: { id: string; steps: Step[] }, env: { id: string }
+  await t.test('record selections, pause and masked passwords', async () => {
+    const steps: Step[] = [createStep({ action: 'Open', target: '.', value: '' })]
+    const ctrl: Recorder = { base }
+    const recorder = await record(base, steps, () => {}, true, ctrl)
+    try {
+      const page = recorder.contexts()[0].pages()[0]
+      // Paused: exploring other pages and typing capture nothing.
+      ctrl.paused = true
+      await page.getByText('Help').click()
+      await page.getByText('Back to sign in').click()
+      await page.waitForURL(base + '?from=help')
+      await page.locator('#user').fill('nobody')
+      await page.locator('#user').press('Tab')
+      await page.waitForTimeout(200)
+      assert.equal(steps.length, 1)
+      ctrl.paused = false
+      await page.locator('#user').fill('ada')
+      await page.locator('#user').press('Tab')
+      await page.locator('#pass').fill(secret)
+      await page.locator('#pass').press('Tab')
+      // selectOption dispatches untrusted events; choose with the keyboard like a tester would.
+      await page.locator('#plan').press('t')
+      assert.equal(await page.locator('#plan').inputValue(), 'Team')
+      await page.getByText('Sign in').click()
+      await page.getByText('Welcome ada').waitFor()
+      await page.waitForTimeout(200)
+    } finally {
+      await recorder.close()
+    }
+    // Resuming elsewhere opens that page first. The password is a variable reference.
+    assert.deepEqual(
+      steps.map((s) => [s.action, s.target, s.value]),
+      [
+        ['Open', '.', ''],
+        ['Open', '?from=help', ''],
+        ['Fill', '#user', 'ada'],
+        ['Fill', '#pass', '{{password}}'],
+        ['Select', '#plan', 'Team'],
+        ['Click', 'Sign in', ''],
+      ],
+    )
+    assert.ok(!leaks(steps))
+    signIn = await api('tests', {
+      schema: SCHEMA_VERSION,
+      name: 'Recorded sign-in',
+      steps: [...steps, createStep({ action: 'Check text', target: '#out', value: 'Welcome ada' })],
+    })
+    assert.equal(signIn.steps[3].value, '{{password}}')
+    // Runs resolve the password from the environment and never store it.
+    env = await api('envs', { name: 'Sign-in fixture', url: base, variables: { password: secret } })
+    const run = await api('runs', { env: env.id, test: signIn.id })
+    assert.equal(run.env.variables, undefined)
+    assert.equal(await finished(run.id), 'Passed')
+    const bare = await api('envs', { name: 'No variables', url: base })
+    const missing = await api('runs', { env: bare.id, test: signIn.id })
+    assert.equal(await finished(missing.id), 'Failed')
+    const { frames } = await api('runs/' + missing.id)
+    assert.equal(frames.at(-1).error, 'Variable “password” is not set in this environment')
+    assert.ok(!saved().some(leaks), 'no saved test or run contains the password')
+    assert.ok(!leaks((await api('state')).tests))
+    // Pausing needs an active recording.
+    const idle = await fetch(origin + '/api/record/pause', {
+      method: 'POST',
+      headers: { 'x-mellow': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ paused: true }),
+    })
+    assert.equal(idle.status, 400)
+  })
+  await t.test('convert a typed value into an environment variable', async () => {
+    await p.goto(origin)
+    await p.getByLabel('Environment', { exact: true }).selectOption(env.id)
+    await p.getByText('Recorded sign-in').click()
+    await p.getByText('Variables: password.').waitFor()
+    p.once('dialog', (d) => d.accept('username'))
+    await p.getByTitle('Use variable').first().click()
+    await p.waitForFunction(
+      () =>
+        document.querySelector<HTMLInputElement>('input[aria-label=Value]')?.value ===
+        '{{username}}',
+    )
+    await p.getByText('Variables: username, password.').waitFor()
+    await btn('Save').click()
+    await p.getByText('Recorded sign-in').waitFor()
+    const state = await api('state')
+    const stored = state.tests.find((t: { id: string }) => t.id === signIn.id)
+    assert.equal(stored.steps[2].value, '{{username}}')
+    // The typed value moved to the selected environment.
+    assert.deepEqual(state.envs.find((e: { id: string }) => e.id === env.id).variables, {
+      password: secret,
+      username: 'ada',
+    })
+    const run = await api('runs', { env: env.id, test: signIn.id })
+    assert.equal(await finished(run.id), 'Passed')
+    assert.ok(!saved().some(leaks))
   })
   assert.deepEqual(errors, [])
 })

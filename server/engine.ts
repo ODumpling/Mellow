@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { address, type Run, type RequestInfo } from '../src/model.ts'
-import { createStep, parseDefinition, stepDraft, type Step } from '../src/definition.ts'
+import { createStep, parseDefinition, resolve, stepDraft, type Step } from '../src/definition.ts'
 export function locate(p: Page, t: string) {
   if (/^(css=|#|\.|\[|\/\/)/.test(t)) return p.locator(t)
   return p
@@ -11,8 +11,9 @@ export function locate(p: Page, t: string) {
     .or(p.getByText(t, { exact: true }))
     .or(p.getByRole('button', { name: t, exact: true }))
 }
-async function perform(p: Page, s: Step, base: string) {
+async function perform(p: Page, s: Step, base: string, vars?: Record<string, string>) {
   const el = locate(p, s.target)
+  const value = () => resolve(s.value, vars)
   switch (s.action) {
     case 'Open':
       await p.goto(address(base, s.target), { waitUntil: 'domcontentloaded', timeout: 15000 })
@@ -21,10 +22,13 @@ async function perform(p: Page, s: Step, base: string) {
       await el.click()
       break
     case 'Fill':
-      await el.fill(s.value)
+      await el.fill(value())
+      break
+    case 'Select':
+      await el.selectOption(value().split('\n'))
       break
     case 'Press':
-      await el.press(s.value)
+      await el.press(value())
       break
     case 'Check visible':
       await el.waitFor({ state: 'visible' })
@@ -33,13 +37,15 @@ async function perform(p: Page, s: Step, base: string) {
       await p.waitForURL(address(base, s.target))
       break
     case 'Check text': {
-      const deadline = Date.now() + 3000
+      const expected = value(),
+        deadline = Date.now() + 3000
       let actual = ''
       do {
         actual = await el.innerText()
-        if (actual.includes(s.value)) return
+        if (actual.includes(expected)) return
         await p.waitForTimeout(100)
       } while (Date.now() < deadline)
+      // The unresolved value keeps variable contents out of the report.
       throw Error('Expected “' + s.value + '” · Saw “' + actual.slice(0, 160) + '”')
     }
   }
@@ -51,6 +57,8 @@ export type Control = {
   cancel?: boolean
   once?: boolean
   capture?: boolean
+  /** Environment variables for `{{name}}` references, read when the run starts. Never saved. */
+  variables?: Record<string, string>
 }
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
@@ -127,7 +135,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url)
+        await perform(p, s, r.env.url, ctrl.variables)
       } catch (e) {
         if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
       }
@@ -179,14 +187,41 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     save()
   }
 }
-export async function record(url: string, steps: Step[], done: () => void, headless = false) {
+/** Live recorder state. While `paused`, nothing is captured. `base` is the environment URL. */
+export type Recorder = { paused?: boolean; base?: string }
+/** Open target for `url`: relative to the environment when inside it, absolute otherwise. */
+export function relative(url: string, base?: string) {
+  const root = base && (base.endsWith('/') ? base : base + '/')
+  if (!root || !url.startsWith(root)) return url
+  const rest = url.slice(root.length)
+  return !rest ? '.' : /^[^/?#]*:/.test(rest) ? './' + rest : rest
+}
+export async function record(
+  url: string,
+  steps: Step[],
+  done: () => void,
+  headless = false,
+  ctrl: Recorder = {},
+) {
   const browser = await chromium.launch({ headless })
   try {
     const p = await browser.newPage()
+    // Navigating while paused leaves the page somewhere the recorded steps never went:
+    // the first step after resuming opens that page so the test replays from there.
+    let moved = false
+    p.on('framenavigated', (f) => {
+      if (f === p.mainFrame() && ctrl.paused) moved = true
+    })
     await p.exposeBinding('mellowStep', ({ frame }, data: unknown) => {
-      if (frame !== p.mainFrame() || steps.length >= 200) return
+      if (frame !== p.mainFrame() || ctrl.paused || steps.length + +moved >= 200) return
       const parsed = stepDraft.safeParse(data)
-      if (parsed.success) steps.push(createStep(parsed.data))
+      if (!parsed.success) return
+      if (moved)
+        steps.push(
+          createStep({ action: 'Open', target: relative(frame.url(), ctrl.base), value: '' }),
+        )
+      moved = false
+      steps.push(createStep(parsed.data))
     })
     await p.addInitScript({ path: join(process.cwd(), 'server', 'capture.js') })
     p.on('close', () => void browser.close())

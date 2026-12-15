@@ -34,6 +34,8 @@ import {
   Keyboard,
   CircleCheck,
   ExternalLink,
+  Braces,
+  ChevronsUpDown,
 } from 'lucide-react'
 import { active, type Run, type Env, type Summary } from './model'
 import {
@@ -41,6 +43,9 @@ import {
   actions,
   createStep,
   parseDefinition,
+  variable,
+  variableName,
+  variablesIn,
   type Step,
   type StepDraft,
   type Test,
@@ -49,7 +54,14 @@ import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import './style.css'
-type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
+type State = {
+  tests: Test[]
+  envs: Env[]
+  runs: Summary[]
+  recording: boolean
+  paused: boolean
+  steps: Step[]
+}
 async function api<T = any>(
   url: string,
   data?: unknown,
@@ -141,6 +153,7 @@ function App() {
     envs: [],
     runs: [],
     recording: false,
+    paused: false,
     steps: [],
   })
   const [page, go] = useState('Tests'),
@@ -151,7 +164,16 @@ function App() {
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false)
-  const [environment, configure] = useState<Env>()
+  const [environment, configure] = useState<Env>(),
+    [vars, setVars] = useState('')
+  const editEnv = (e?: Env) => {
+    configure(e)
+    setVars(
+      Object.entries(e?.variables ?? {})
+        .map(([k, v]) => k + '=' + v)
+        .join('\n'),
+    )
+  }
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
@@ -379,9 +401,13 @@ function App() {
                           edit({ ...draft, steps: [...draft.steps, ...extra] })
                           setRec(false)
                         } else {
-                          if (draft.steps[0]?.action !== 'Open')
-                            throw Error('Start with an Open step')
-                          await api('record', { env: selected.id, path: draft.steps[0].target })
+                          if (!selected) throw Error('Create an environment first')
+                          // Without an Open step the recorder starts at the base URL and adds one.
+                          const start = draft.steps[0]
+                          await api('record', {
+                            env: selected.id,
+                            path: start?.action === 'Open' ? start.target : undefined,
+                          })
                           setRec(true)
                         }
                       } finally {
@@ -397,11 +423,26 @@ function App() {
                       ? 'Opening browser…'
                       : 'Record steps'}
                 </button>
+                {rec && (
+                  <button
+                    onClick={() =>
+                      guard(async () => {
+                        await api('record/pause', { paused: !state.paused })
+                        await refresh()
+                      })
+                    }
+                  >
+                    {state.paused ? <Play /> : <Pause />}
+                    {state.paused ? 'Resume recording' : 'Pause recording'}
+                  </button>
+                )}
               </div>
               <p>
-                {rec
-                  ? 'Interact with the Chromium window. Finish recording to append captured clicks and fields.'
-                  : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector.'}
+                {rec && state.paused
+                  ? 'Paused. Explore freely: nothing is captured until you resume.'
+                  : rec
+                    ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
+                    : 'Open uses the selected environment. Use . for its start page. Target elements by exact text, label, #id or css= selector. Use {{name}} in a value for an environment variable.'}
               </p>
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
@@ -435,13 +476,53 @@ function App() {
                         value={s.target}
                         onChange={(e) => patch({ target: e.target.value })}
                       />
-                      {['Check text', 'Fill', 'Press'].includes(s.action) && (
-                        <input
-                          aria-label="Value"
-                          placeholder={s.action === 'Press' ? 'Key, e.g. Enter' : 'Value'}
-                          value={s.value}
-                          onChange={(e) => patch({ value: e.target.value })}
-                        />
+                      {['Check text', 'Fill', 'Select', 'Press'].includes(s.action) && (
+                        <>
+                          <input
+                            aria-label="Value"
+                            placeholder={
+                              s.action === 'Press'
+                                ? 'Key, e.g. Enter'
+                                : s.action === 'Select'
+                                  ? 'Option'
+                                  : 'Value'
+                            }
+                            value={s.value}
+                            onChange={(e) => patch({ value: e.target.value })}
+                          />
+                          <button
+                            title="Use variable"
+                            onClick={() =>
+                              guard(async () => {
+                                const name = prompt(
+                                  'Variable name. Its value comes from the environment when the test runs.',
+                                  variablesIn(s.value)[0] ?? '',
+                                )?.trim()
+                                if (!name) return
+                                variableName.parse(name)
+                                // Keep the typed value as the variable's value in the selected
+                                // environment, unless that environment already defines it.
+                                const typed = variablesIn(s.value).length ? '' : s.value
+                                const target = state.envs.find((e) => e.id === selected?.id)
+                                if (
+                                  typed &&
+                                  target &&
+                                  !['demo', 'fixed'].includes(target.id) &&
+                                  !Object.hasOwn(target.variables ?? {}, name)
+                                ) {
+                                  await api('envs', {
+                                    ...target,
+                                    variables: { ...target.variables, [name]: typed },
+                                  })
+                                  await refresh()
+                                }
+                                patch({ value: variable(name) })
+                              })
+                            }
+                          >
+                            <Braces />
+                          </button>
+                        </>
                       )}
                       <button title="Move up" disabled={!i} onClick={() => move(-1)}>
                         <ArrowUp />
@@ -469,9 +550,26 @@ function App() {
                   Add step
                 </button>
               </fieldset>
+              {(() => {
+                const names = variablesIn(...draft.steps.map((s) => s.value))
+                const missing = names.filter((n) => !Object.hasOwn(selected?.variables ?? {}, n))
+                return (
+                  names.length > 0 && (
+                    <p>
+                      Variables: {names.join(', ')}.{' '}
+                      {missing.length > 0 && (
+                        <span className="stop">
+                          Set {missing.join(', ')} in {selected?.name ?? 'an environment'} before
+                          running.
+                        </span>
+                      )}
+                    </p>
+                  )
+                )
+              })()}
               <p>
-                Use test data only. Recorded fields and report snapshots may contain private
-                information.
+                Use test data only. Passwords and fields marked sensitive are recorded as variables.
+                Other recorded values and report snapshots may contain private information.
               </p>
             </>
           ) : run ? (
@@ -523,7 +621,7 @@ function App() {
                 ) : page === 'Environments' ? (
                   <button
                     className="primary"
-                    onClick={() => configure({ id: '', name: '', url: '' })}
+                    onClick={() => editEnv({ id: '', name: '', url: '' })}
                   >
                     <Plus /> Add environment
                   </button>
@@ -679,7 +777,7 @@ function App() {
                       </div>
                       {!['demo', 'fixed'].includes(e.id) && (
                         <>
-                          <button title="Edit environment" onClick={() => configure(e)}>
+                          <button title="Edit environment" onClick={() => editEnv(e)}>
                             <Pencil />
                           </button>
                           <button title="Delete environment" onClick={() => remove('env', e)}>
@@ -724,8 +822,15 @@ function App() {
             onSubmit={(e) => {
               e.preventDefault()
               guard(async () => {
-                const saved = await api('envs', environment)
-                configure(undefined)
+                const variables: Record<string, string> = {}
+                for (const [i, line] of vars.split('\n').entries()) {
+                  if (!line.trim()) continue
+                  const at = line.indexOf('=')
+                  if (at < 1) throw Error('Variables line ' + (i + 1) + ': use name=value')
+                  variables[line.slice(0, at).trim()] = line.slice(at + 1)
+                }
+                const saved = await api('envs', { ...environment, variables })
+                editEnv(undefined)
                 choose(saved.id)
                 await refresh()
               })
@@ -746,12 +851,25 @@ function App() {
               value={environment.url}
               onChange={(e) => configure({ ...environment, url: e.target.value })}
             />
+            <p>Variables</p>
+            <textarea
+              aria-label="Variables"
+              rows={4}
+              spellCheck={false}
+              placeholder={'username=ada\npassword=…'}
+              value={vars}
+              onChange={(e) => setVars(e.target.value)}
+            />
+            <label>
+              One name=value per line. Steps use {'{{name}}'}. Stored as plain text on this machine
+              and never saved in reports.
+            </label>
             {error && <p className="stop">{error}</p>}
             <div className="row">
               <button
                 type="button"
                 onClick={() => {
-                  configure(undefined)
+                  editEnv(undefined)
                   warn('')
                 }}
               >
@@ -891,11 +1009,13 @@ function Report({
               Icon =
                 s.action === 'Open'
                   ? ExternalLink
-                  : s.action === 'Click'
-                    ? MousePointer2
-                    : s.action.startsWith('Check')
-                      ? CircleCheck
-                      : Keyboard
+                  : s.action === 'Select'
+                    ? ChevronsUpDown
+                    : s.action === 'Click'
+                      ? MousePointer2
+                      : s.action.startsWith('Check')
+                        ? CircleCheck
+                        : Keyboard
             return (
               <button
                 key={s.id ?? i}

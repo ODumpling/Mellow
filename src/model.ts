@@ -1,11 +1,17 @@
 import { z } from 'zod'
-import type { Test } from './definition.ts'
+import { variableName, type Test } from './definition.ts'
 export const environment = z.object({
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
     const u = new URL(v)
     return !u.username && !u.password && !u.search && !u.hash
   }, 'Use a base URL without credentials, query or fragment'),
+  /** Values for `{{name}}` references, resolved when a run starts. Stored as plain local text and
+   * never copied into run snapshots. */
+  variables: z
+    .record(variableName, z.string().max(4000))
+    .refine((v) => Object.keys(v).length <= 100, 'Use up to 100 variables')
+    .optional(),
 })
 export type Env = z.infer<typeof environment> & { id: string }
 export type RequestInfo = {

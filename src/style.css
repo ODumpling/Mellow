@@ -12,7 +12,8 @@ body {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   border: 1px solid #dfdfe9;
@@ -555,8 +556,14 @@ fieldset {
 .overlay p {
   margin: 18px 0 4px;
 }
-.overlay input {
+.overlay input,
+.overlay textarea {
   width: 100%;
+}
+.overlay textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  resize: vertical;
 }
 .overlay .row {
   margin-top: 24px;
