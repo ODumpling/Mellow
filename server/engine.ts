@@ -32,7 +32,7 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
-import { excerpt, minSecretLength, redactText, redactUrl } from './redact.ts'
+import { excerpt, minSecretLength, redactTest, redactText, redactUrl } from './redact.ts'
 import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
@@ -113,8 +113,9 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
 /**
  * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
- * `vars`. Check request steps read the requests captured so far in `requests`. A value typed into
- * a sensitive field is added to `secrets`, so evidence recorded from then on redacts it.
+ * `vars`. Check request steps read the requests captured so far from `requests`, with unredacted
+ * URLs (origin and path). A value typed into a sensitive field (a literal Fill value, or one with
+ * variables) is added to `secrets`, so evidence recorded from then on redacts it.
  */
 export async function perform(
   p: Page,
@@ -122,7 +123,7 @@ export async function perform(
   base: string,
   frame?: Frame,
   vars?: Record<string, string>,
-  requests?: readonly RequestInfo[],
+  requests?: () => readonly RequestInfo[],
   secrets?: Set<string>,
 ) {
   const deadline = Date.now() + timeouts.step
@@ -131,7 +132,7 @@ export async function perform(
     if (!requests) throw Error('Request checks need request capture')
     for (;;) {
       if (p.isClosed()) throw Error('The browser closed')
-      const o = requestOutcome(s, requests, base)
+      const o = requestOutcome(s, requests(), base)
       if (o.passed || o.settled || Date.now() >= deadline)
         return report(frame, o.expected, o.actual, o.passed)
       // Re-evaluate when any request completes or fails, until the deadline.
@@ -186,7 +187,12 @@ export async function perform(
       })
     throw e
   }
-  if (secrets && ['Fill', 'Select', 'Press'].includes(s.action) && variablesIn(s.value).length)
+  // Typed literals count too; literal options and keys (e.g. Enter) are not secrets.
+  const typed =
+    s.action === 'Fill'
+      ? !!s.value
+      : ['Select', 'Press'].includes(s.action) && variablesIn(s.value).length > 0
+  if (secrets && typed)
     if (await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true)) {
       secrets.add(value())
       for (const name of variablesIn(s.value)) if (vars?.[name]) secrets.add(vars[name])
@@ -303,12 +309,15 @@ const recordCost = (url: string) => url.length + 360
 
 // Form fields are always masked in screenshots, in every frame, and so are sensitive elements.
 const masked = 'input, textarea, [contenteditable=true], ' + sensitive
+// Content whose text cannot be inspected, masked whole once the run has known secrets.
+const opaque = 'canvas, embed, object'
 
 /**
  * Screenshot masks: form fields, sensitive elements and any text showing a secret, in every
- * frame. Undefined when safe masking cannot be established: a frame cannot be inspected, or a
- * secret still shows in visible text outside every mask (e.g. broken by a space, which no text
- * match finds). The image is then withheld.
+ * frame, and canvases and embedded objects once there are secrets. Undefined when safe masking
+ * cannot be established: a frame cannot be inspected, or a secret still shows in visible text
+ * outside every mask (e.g. broken by a space, which no text match finds). The image is then
+ * withheld.
  */
 async function masks(p: Page, secrets: Set<string>) {
   const values = [...secrets].filter((v) => v.trim().length >= minSecretLength)
@@ -317,6 +326,7 @@ async function masks(p: Page, secrets: Set<string>) {
   for (const f of p.frames()) {
     let cover = f.locator(masked)
     for (const v of values) cover = cover.or(f.getByText(v))
+    if (values.length) cover = cover.or(f.locator(opaque))
     list.push(cover)
     if (!values.length) continue
     // Visible text outside the masked elements, without whitespace. No named helpers: page
@@ -339,7 +349,7 @@ async function masks(p: Page, secrets: Set<string>) {
   }
   return list
 }
-export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
+export async function execute(r: Run, ctrl: Control, dir: string, persist: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
   let i = -1,
     bytes = 0,
@@ -356,18 +366,27 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     if (f && kind === 'images') f.imageOmitted = true
   }
   const pending = new Map<Request, RequestInfo>()
+  // Unredacted origin and path of each recorded request, in memory only, for Check request.
+  const rawUrls = new WeakMap<RequestInfo, string>()
   const seen = new Set<string>()
   // Everything recorded below is redacted as it is recorded (server/redact.ts).
   const secrets = new Set(ctrl.secrets?.filter(Boolean))
   const clean = (text: string) => redactText(text, secrets)
+  // Steps execute from `test`; the run saves only a redacted snapshot of it, rescrubbed on every
+  // save as secrets become known.
+  let test = r.test
+  const save = () => {
+    r.test = redactTest(test, secrets)
+    persist()
+  }
   const excerpts: Promise<void>[] = []
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
   try {
+    // The runner consumes the same validated definition the editor saves.
+    const { steps } = (test = { ...test, ...parseDefinition(test) })
     r.status = 'Running'
     save()
-    // The runner consumes the same validated definition the editor saves.
-    const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
     const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
     const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser({ args: runArgs }))
     const { name, version } = describeBrowser(browser)
@@ -398,6 +417,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       pending.set(req, row)
       r.requests.push(row)
+      try {
+        const u = new URL(req.url())
+        rawUrls.set(row, u.origin + u.pathname)
+      } catch {}
     })
     p.on('response', (res) => {
       const item = pending.get(res.request())
@@ -479,7 +502,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url, frame, ctrl.variables, r.requests, secrets)
+        const requests = () => r.requests.map((q) => ({ ...q, url: rawUrls.get(q) ?? q.url }))
+        await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
       } catch (e) {
         if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
       }

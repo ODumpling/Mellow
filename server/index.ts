@@ -41,6 +41,7 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
+import { redactTest, restoreSteps } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
@@ -244,11 +245,22 @@ export async function start(
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const current = runnable(store, parent?.test.id ?? body.test ?? '')
     // Reruns repeat exactly what the original executed; otherwise see versions.target.
-    const { test, published, draft } = parent ?? versions.target(current, body.draft)
+    const { test, published, draft } = parent
+      ? rerun(parent, current)
+      : versions.target(current, body.draft)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && builtIn.includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
     return { parent, test, env, published, draft }
+  }
+  /** A rerun of `parent`: its snapshot is redacted, so redacted steps come from the published
+   * version it ran (unchanged since) or, for a draft run, the current draft. */
+  function rerun(parent: Run, current: Test) {
+    let source = current.steps
+    try {
+      if (parent.published) source = versions.version(parent.test.id, parent.published).steps
+    } catch {}
+    return { ...parent, test: { ...parent.test, steps: restoreSteps(parent.test.steps, source) } }
   }
   /** Recent runs of a test with step evidence, same environment first. */
   function previous(test: string, env: string): Run[] {
@@ -296,7 +308,8 @@ export async function start(
     }
     const ctrl: Control = { ...debugging?.control }
     jobs.set(run.id, ctrl)
-    put('run', run)
+    // Saved without URL queries; execute rescrubs known secrets as they become known.
+    const queued = put('run', { ...run, test: redactTest(run.test, []) })
     tail = tail
       .then(async () => {
         if (ctrl.cancel) return
@@ -309,7 +322,7 @@ export async function start(
       .finally(() => {
         jobs.delete(run.id)
       })
-    return run
+    return queued
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),

@@ -13,7 +13,7 @@ import { remoteBackend } from '../cloud/remotebackend.ts'
 import { projectSecretVar } from '../cloud/secrets.ts'
 import { startWorker, type Worker } from '../cloud/worker.ts'
 import { execute, timeouts } from '../server/engine.ts'
-import { excerpt, redactText, redactUrl, redacted } from '../server/redact.ts'
+import { excerpt, redactText, redactUrl, redacted, restoreSteps } from '../server/redact.ts'
 import { SCHEMA_VERSION, createStep, type Step, type StepDraft } from '../src/definition.ts'
 import type { CloudRun } from '../src/cloud.ts'
 import type { Run } from '../src/model.ts'
@@ -56,8 +56,9 @@ test('redaction helpers strip credentials, queries and secret values', () => {
 
 /** The application: signs in with the typed password and key and shows the secret around. */
 async function site(t: { after(fn: () => unknown): void }) {
-  const received = { cookie: '', authorization: '', path: '' }
+  const received = { cookie: '', authorization: '', path: '', urls: [] as string[] }
   const server = createServer((req, res) => {
+    received.urls.push(req.url ?? '')
     if (req.url?.startsWith('/api/items/')) {
       received.path = req.url
       received.authorization = req.headers.authorization ?? ''
@@ -360,4 +361,115 @@ test('hosted and remote workers save no seeded secret in the database or evidenc
     assert.ok(frames.some((f) => f.image) && frames.some((f) => f.imageWithheld))
     assert.match(m.summary.steps.at(-1).error, /\[redacted\]/)
   }
+})
+
+/** A run of `drafts` against `url`, with every snapshot the store would save. */
+async function runSteps(t: { after(fn: () => unknown): void }, url: string, drafts: StepDraft[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-redaction-steps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run: Run = {
+    id: 'r3',
+    test: {
+      schema: SCHEMA_VERSION,
+      id: 't3',
+      name: 'Steps',
+      steps: drafts.map(createStep),
+      version: 1,
+      updated: Date.now(),
+    },
+    env: { id: 'e1', name: 'Local', url },
+    status: 'Queued',
+    created: Date.now(),
+    duration: 0,
+    frames: [],
+    requests: [],
+  }
+  const original = structuredClone(run.test.steps)
+  const saved: { snapshot: string; frames: number }[] = []
+  await execute(run, {}, dir, () =>
+    saved.push({ snapshot: JSON.stringify(run), frames: run.frames.length }),
+  )
+  return { run, original, saved, dir }
+}
+
+test('the saved test snapshot omits literal sensitive values and query values', async (t) => {
+  const app = await site(t)
+  const QUERY = 'Qv5-seeded-query-6610'
+  const { run, original, saved } = await runSteps(t, app.url, [
+    { action: 'Open', target: 'login?token=' + QUERY, value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+    { action: 'Click', target: role('Sign in'), value: '' },
+    { action: 'Check visible', target: { by: 'text', value: 'Signed in' }, value: '' },
+  ])
+  assert.equal(run.status, 'Passed', run.error ?? run.frames.at(-1)?.error)
+  // Execution used the real values.
+  assert.ok(app.received.urls.includes('/login?token=' + QUERY))
+  assert.match(app.received.path, new RegExp(PASSWORD))
+  // Every snapshot saved after the password was typed (step 2) is clean, the final one included.
+  for (const { snapshot } of saved.filter((x) => x.frames >= 3))
+    assertClean('saved run', snapshot, [PASSWORD, QUERY])
+  assert.equal(run.test.steps[0].target, 'login?' + redacted)
+  assert.equal(run.test.steps[1].value, redacted)
+  // A rerun restores redacted steps from the definition they came from.
+  assert.deepEqual(restoreSteps(run.test.steps, original), original)
+})
+
+test('screenshots mask canvases once the run has known secrets', async (t) => {
+  // The canvas draws the password, which no DOM text inspection can find.
+  const server = createServer((_, res) =>
+    res
+      .writeHead(200, { 'content-type': 'text/html' })
+      .end(
+        `<body style="margin:0;background:#fff"><canvas id="c" width="900" height="120"></canvas>` +
+          `<label>Password <input type="password"></label><script>const g = c.getContext('2d');` +
+          `g.font = '900 90px sans-serif'; g.fillText(${JSON.stringify(PASSWORD)}, 0, 100)</script></body>`,
+      ),
+  )
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  t.after(() => server.close())
+  const { run, dir } = await runSteps(
+    t,
+    'http://127.0.0.1:' + (server.address() as { port: number }).port + '/',
+    [
+      { action: 'Open', target: '.', value: '' },
+      { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+    ],
+  )
+  assert.equal(run.status, 'Passed')
+  const [before, after] = run.frames.map((f) => readFileSync(join(dir, f.image!)))
+  assert.ok((await darkPixels(before)) > 2000)
+  assert.ok((await darkPixels(after)) < 200)
+})
+
+test('cookie header lines lose every value; only JSON and plain text excerpts are kept', () => {
+  for (const line of [
+    'Cookie: a=1; session=ck-secret-1; theme=ck-secret-2',
+    'Set-Cookie: id=ck-secret-3; Path=/',
+  ])
+    assert.doesNotMatch(redactText('request failed\n' + line + '\nnext line'), /ck-secret/)
+  assert.match(redactText('Set-Cookie: id=x; Path=/\nok'), /^Set-Cookie: \[redacted\]\nok$/)
+  const body = `<user><token>xml-secret</token></user>`
+  for (const type of [
+    'application/xml',
+    'text/html',
+    'text/xml',
+    'application/x-www-form-urlencoded',
+  ])
+    assert.equal(excerpt(body, type), undefined, type)
+  assert.ok(excerpt('{"a":1}', 'application/problem+json; charset=utf-8'))
+  assert.ok(excerpt('ok', 'text/plain;charset=utf-8'))
+})
+
+test('request checks match the real URL; only the redacted outcome is saved', async (t) => {
+  const app = await site(t)
+  const { run, saved } = await runSteps(t, app.url, [
+    { action: 'Open', target: '.', value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Password' }, value: PASSWORD },
+    { action: 'Click', target: role('Sign in'), value: '' },
+    { action: 'Check request', target: 'api/items/' + PASSWORD, value: '200' },
+  ])
+  assert.equal(run.status, 'Passed', run.frames.at(-1)?.error)
+  const check = run.frames.at(-1)!
+  assert.match(check.actual!, /\/api\/items\/\[redacted\] → 200/)
+  assertClean('saved run', saved.at(-1)!.snapshot, [PASSWORD])
 })

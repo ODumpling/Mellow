@@ -313,5 +313,5 @@ export function publishing(
     })
   }
 
-  return { describe, target, migrate, latest, all, held, pull }
+  return { describe, target, migrate, latest, version, all, held, pull }
 }
