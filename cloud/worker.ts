@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import type { Run } from '../src/model.ts'
 import { execute, type Control } from '../server/engine.ts'
 import type { Db } from './db.ts'
-import { createQueue, type Job, type Queue, type RunTarget } from './queue.ts'
+import { createQueue, type Job, type Queue, type RunTarget, type WorkerPool } from './queue.ts'
 import type { Outcome } from './evidence.ts'
 import { findVersion } from './routes/tests.ts'
 import { loadRevision } from './environments.ts'
@@ -56,6 +56,8 @@ export type WorkerOptions = {
   /** Heartbeat interval. Default a third of the queue lease. */
   heartbeatMs?: number
   deps?: Partial<WorkerDeps>
+  /** Claim only this customer pool's jobs. Default: hosted, jobs without a pool. */
+  pool?: WorkerPool
 }
 
 const version = JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8'))
@@ -350,7 +352,11 @@ export function startWorker(options: WorkerOptions) {
           browser = await chromium.launch({
             args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
           })
-        const job = await queue.claim(name, 'mellow/' + version + ' chromium/' + browser.version())
+        const job = await queue.claim(
+          name,
+          'mellow/' + version + ' chromium/' + browser.version(),
+          options.pool,
+        )
         if (job) await attempt(job, browser)
         else await nap(pollMs)
       } catch (e) {

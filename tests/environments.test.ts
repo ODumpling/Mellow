@@ -27,6 +27,7 @@ const staging: EnvironmentInput = {
   variables: { username: 'ada' },
   secrets: { password: 'env:STAGING_PASSWORD' },
   testData: { name: 'Seeded shop', data: { customer: 'ada@example.com' } },
+  workerPool: null,
 }
 const key = 'test-fingerprint-key-0123456789'
 
@@ -112,6 +113,7 @@ test('cloud environments: CRUD, revisions, secret references and the resolved de
       variables: [],
       secrets: [{ name: 'password', ref: 'env:STAGING_PASSWORD', resolved: 'at execution' }],
       testData: 'Seeded shop',
+      workerPool: null,
     })
     const first = (await call('/v1/environments/' + env.id + '/resolved?revision=1')).body
     assert.deepEqual([first.revision, first.current, first.variables], [1, false, ['username']])
@@ -152,6 +154,7 @@ test('cloud environments: CRUD, revisions, secret references and the resolved de
       variables: { username: 'ada' },
       secretRefs: { password: 'env:STAGING_PASSWORD' },
       testData: { name: 'Seeded shop', data: { customer: 'ada@example.com' } },
+      workerPool: null,
     })
     assert.equal((await loadRevision(cloud.db, cloud.projectId, env.id)).revision, 2)
     const staging = (value?: string) =>

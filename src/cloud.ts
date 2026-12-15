@@ -65,6 +65,19 @@ export const secretRef = z
     'Enter a secret reference such as env:STAGING_PASSWORD, never the secret itself',
   )
 
+/** A customer-hosted worker pool name, e.g. `onprem` or `eu-office`. */
+export const workerPool = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(
+    /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/,
+    'Worker pool names use letters, digits and dashes, up to 40 characters',
+  )
+
+/** Where a run executes: the hosted workers (null) or a customer worker pool. */
+export const poolLabel = (pool: string | null) => (pool ? 'Pool ' + pool : 'Hosted workers')
+
 /** A cloud environment as created or replaced. Every change writes a new revision. */
 export const environmentInput = z
   .object({
@@ -93,6 +106,8 @@ export const environmentInput = z
       .strict()
       .nullable()
       .default(null),
+    /** Customer worker pool whose workers run this environment's jobs. Null: hosted workers. */
+    workerPool: workerPool.nullable().default(null),
   })
   .strict()
   .refine(
@@ -119,6 +134,20 @@ export type ResolvedDestination = {
   variables: string[]
   secrets: { name: string; ref: string; resolved: 'at execution' }[]
   testData: string | null
+  /** The worker pool that runs it; null for hosted workers. */
+  workerPool: string | null
+}
+
+/** A worker token as listed. The value is returned once, when it is created, and never again. */
+export type WorkerToken = {
+  id: string
+  name: string
+  pool: string
+  /** The value's first characters, to tell tokens apart. */
+  prefix: string
+  created: number
+  lastUsed: number | null
+  revoked: number | null
 }
 
 // Cloud runs (#21). A run groups one or more items, one per test execution; each item has one or
@@ -224,6 +253,8 @@ export type CloudRunSummary = {
   environmentId: string | null
   environmentRevision: number | null
   environmentName: string | null
+  /** The worker pool its jobs were queued for; null for hosted workers. */
+  workerPool: string | null
   baseUrl: string
   /** Detailed evidence is uploaded even when the run passes. */
   diagnostic: boolean
@@ -263,6 +294,8 @@ export type RunPreview = {
   browser: { name: 'chromium'; version: string | null; runner: string | null }
   /** The resolved environment revision, or null for an ad-hoc target. */
   environment: ResolvedDestination | null
+  /** The worker pool that would run it; null for hosted workers. */
+  workerPool: string | null
   target: { baseUrl: string; allowedHosts: string[]; variables: string[] }
   queue: {
     /** Queued attempts of this project and environment that would start first. */
@@ -281,7 +314,7 @@ export type RunPreview = {
  */
 export type InputChange =
   | {
-      input: 'version' | 'runner' | 'environment' | 'revision' | 'baseUrl' | 'allowedHosts'
+      input: 'version' | 'runner' | 'environment' | 'revision' | 'pool' | 'baseUrl' | 'allowedHosts'
       from: string
       to: string
     }
@@ -306,6 +339,8 @@ export type AttemptInputs = {
   requestedRunner: string | null
   sourceAttemptId: string | null
   environment: { id: string; name: string | null; revision: number } | null
+  /** The worker pool it was queued for; null for hosted workers. */
+  pool: string | null
   baseUrl: string
   allowedHosts: string[]
   variables: string[]

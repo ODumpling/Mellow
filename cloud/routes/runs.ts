@@ -84,6 +84,7 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
       target: r.target,
       environmentId: r.environmentId,
       environmentRevision: r.environmentRevision,
+      workerPool: r.workerPool,
       diagnostic: body.diagnostic,
     })
     return reply.code(201).send(await loadRun(db, project, id))
