@@ -89,7 +89,7 @@ import { groupRuns, latestRun } from './filters'
 import { DraftBar, Versions, useAutosave } from './Publish'
 import { CloudPage } from './CloudPanel'
 import { parseStepLink } from './cloud'
-import { BrowserNotice, LocalBrowser, browserName } from './LocalBrowser'
+import { BrowserNotice, BrowserSettings, LocalBrowser, browserName } from './LocalBrowser'
 import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
@@ -1680,6 +1680,7 @@ function App() {
                             {running ? 'Running' : 'Ready'}
                           </span>
                         </div>
+                        <BrowserSettings api={api} />
                         {Object.keys(breaks).length > 0 && (
                           <div className="settings-row">
                             <div>

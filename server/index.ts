@@ -53,7 +53,15 @@ import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
-import { browserInfo, configureBrowsers, installManaged, type BrowserSetup } from './browser.ts'
+import {
+  browserInfo,
+  browserOptions,
+  configureBrowsers,
+  installManaged,
+  preferBrowser,
+  type BrowserSetup,
+} from './browser.ts'
+import type { BrowserPreference } from '../src/browser.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
@@ -144,6 +152,10 @@ export async function start(
     db.prepare('delete from items where kind=? and id=?').run(kind, key)
   }
   const store = { put, get, all, remove, jobs }
+  // The browser and profile chosen in Settings, kept in the workspace.
+  preferBrowser(
+    all<BrowserPreference & { id: string }>('pref').find((p) => p.id === 'browser') ?? {},
+  )
   function loadSettings(): WorkspaceSettings {
     const saved = all<{ id: string }>('pref').find((p) => p.id === 'settings')
     const parsed = workspaceSettings.safeParse(saved ?? {})
@@ -399,6 +411,22 @@ export async function start(
   }
   // The local browser and its version; the download is offered when none is found.
   app.get('/api/browser', async () => browserInfo())
+  // Choose the browser (or automatic) and one of its profiles (or a fresh one) for local runs.
+  app.put('/api/browser', async (req) => {
+    const body = z
+      .object({
+        browser: z.enum(['chrome', 'msedge', 'chromium', 'managed']).optional(),
+        profile: z.string().max(200).optional(),
+      })
+      .parse(req.body)
+    const option = browserOptions().find((o) => o.id === body.browser)
+    if (body.browser && !option) throw Error('That browser is not installed')
+    if (body.profile && !option?.profiles.some((p) => p.id === body.profile))
+      throw Error('That profile no longer exists')
+    put('pref', { id: 'browser', ...body })
+    preferBrowser(body)
+    return browserInfo()
+  })
   app.post('/api/browser/install', async () => {
     void installManaged()
     return browserInfo()
