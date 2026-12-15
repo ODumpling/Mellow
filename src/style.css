@@ -60,8 +60,7 @@
 
   --shadow-xs: 0 1px 2px 0 rgba(9, 9, 11, 0.05);
   --shadow-sm: 0 1px 3px 0 rgba(9, 9, 11, 0.08), 0 1px 2px -1px rgba(9, 9, 11, 0.06);
-  --shadow-dialog:
-    0 20px 25px -5px rgba(9, 9, 11, 0.12), 0 8px 10px -6px rgba(9, 9, 11, 0.08);
+  --shadow-dialog: 0 20px 25px -5px rgba(9, 9, 11, 0.12), 0 8px 10px -6px rgba(9, 9, 11, 0.08);
   --backdrop: rgba(9, 9, 11, 0.25);
 
   --diff-added-bg: rgba(16, 185, 129, 0.08);
@@ -531,7 +530,12 @@ p {
 }
 
 header {
-  height: 56px;
+  height: var(--topbar-height);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--surface);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   border-bottom: 1px solid var(--border-subtle);
   padding: 0 36px;
   color: var(--ink-muted);
@@ -2515,4 +2519,73 @@ kbd {
     border-left: none;
     border-top: 1px solid var(--border-subtle);
   }
+}
+
+/* Window title bar. The header (and in Electron the sidebar header) is the top bar. */
+:root {
+  /* Match TOPBAR_HEIGHT in desktop/main.cjs. */
+  --topbar-base-height: 52px;
+  --topbar-height: var(--topbar-base-height);
+  --native-controls-inset: 0px;
+}
+/* Windows/Linux Electron: the native window buttons sit over the page's top-right corner. */
+.wco {
+  --topbar-height: max(40px, env(titlebar-area-height, var(--topbar-base-height)));
+  --native-controls-inset: calc(
+    100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px)
+  );
+}
+.shell.collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.shell.collapsed > aside {
+  display: none;
+}
+.sidebar-toggle {
+  padding: 4px;
+  margin-left: -4px;
+  border-radius: var(--radius-sm);
+}
+/* Electron: the sheet meets the window's top edge so the sidebar header and the page header
+   form one bar, with the window buttons centred in it. */
+.electron .body {
+  padding-top: 0;
+}
+.electron .sheet {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.electron header {
+  border-radius: 0;
+}
+.electron .sidebar-header {
+  display: flex;
+  align-items: center;
+  height: var(--topbar-height);
+  padding-block: 0;
+}
+/* Clear the macOS window buttons (x 16px, three 14px buttons). */
+.drag-region.clear-window-buttons {
+  padding-left: 88px;
+}
+.wco header.drag-region {
+  padding-right: calc(var(--native-controls-inset) + 16px);
+}
+.drag-region {
+  -webkit-app-region: drag;
+}
+/* Electron 44+ passes app-region down to children. `initial` adds no rectangle of its own, while
+   an explicit `none` counts as no-drag and breaks dragging. The layer lets the rules below win. */
+@layer base {
+  .drag-region > * {
+    -webkit-app-region: initial;
+  }
+}
+.drag-region button,
+.drag-region input,
+.drag-region textarea,
+.drag-region select,
+.drag-region a {
+  -webkit-app-region: no-drag;
 }
