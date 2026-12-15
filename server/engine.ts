@@ -1,14 +1,22 @@
 import { chromium, type Browser, type Locator, type Page, type Request } from 'playwright'
 import { createHash } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { address, type Frame, type Run, type RequestInfo } from '../src/model.ts'
+import {
+  address,
+  type Candidate,
+  type Frame,
+  type PickerState,
+  type Run,
+  type RequestInfo,
+} from '../src/model.ts'
 import {
   createStep,
   describeTarget,
   isPageStep,
   parseDefinition,
   stepDraft,
+  target,
   type Step,
   type Target,
 } from '../src/definition.ts'
@@ -248,6 +256,83 @@ export async function record(url: string, steps: Step[], done: () => void, headl
     browser.on('disconnected', done)
     await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
     return browser
+  } catch (e) {
+    await browser.close()
+    throw e
+  }
+}
+
+/** Highlights every element the target matches in the picker page. */
+export async function preview(p: Page, t: Target) {
+  return locate(p, t).evaluateAll((els) =>
+    (
+      window as unknown as { mellowPicker: { highlight(e: Element[]): number } }
+    ).mellowPicker.highlight(els),
+  )
+}
+
+/**
+ * Opens a browser at the state before `steps[index]` by replaying the earlier steps, then lets the
+ * tester pick an element. Picks update `state` with candidate targets and preview the preferred one.
+ * Nothing is saved here: the editor saves a chosen target only after the tester confirms it.
+ */
+export async function openPicker(
+  base: string,
+  steps: Step[],
+  index: number,
+  state: PickerState,
+  done: () => void,
+  headless = false,
+) {
+  const s = steps[index]
+  if (!s || isPageStep(s)) throw Error('Choose a step that targets an element')
+  const browser = await chromium.launch({ headless })
+  try {
+    const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+    p.setDefaultTimeout(timeouts.step)
+    if (steps[0]?.action !== 'Open')
+      await p.goto(address(base, '.'), {
+        waitUntil: 'domcontentloaded',
+        timeout: timeouts.navigation,
+      })
+    for (const [i, earlier] of steps.slice(0, index).entries())
+      try {
+        await perform(p, earlier, base)
+      } catch (e) {
+        throw Error(
+          'Step ' +
+            (i + 1) +
+            ' failed before the picker opened: ' +
+            (e as Error).message.split('\n')[0],
+        )
+      }
+    let latest = 0
+    await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown) => {
+      if (frame !== p.mainFrame() || !Array.isArray(raw)) return
+      const pick = ++latest
+      const candidates: Candidate[] = []
+      for (const c of raw.slice(0, 6)) {
+        const parsed = target.safeParse(c)
+        // Text is what a Check text step verifies, so it makes a poor target for one.
+        if (!parsed.success || (s.action === 'Check text' && parsed.data.by === 'text')) continue
+        const matches = await locate(p, parsed.data)
+          .count()
+          .catch(() => 0)
+        candidates.push({ ...parsed.data, matches })
+      }
+      if (pick !== latest || !candidates.length) return
+      const unique = candidates.findIndex((c) => c.matches === 1)
+      Object.assign(state, { status: 'picked', candidates, choice: Math.max(0, unique) })
+      await preview(p, candidates[state.choice!]).catch(() => {})
+    })
+    for (const name of ['locator.js', 'picker.js']) {
+      await p.addInitScript({ path: script(name) })
+      await p.evaluate(readFileSync(script(name), 'utf8'))
+    }
+    p.on('close', () => void browser.close())
+    browser.on('disconnected', done)
+    state.status = 'ready'
+    return { browser, page: p }
   } catch (e) {
     await browser.close()
     throw e

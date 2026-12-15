@@ -40,6 +40,13 @@ Every step waits for its condition for at most 3.5 seconds (15 seconds for **Ope
 
 **Run all** queues the visible tests. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
 
+## Repair a broken step
+
+1. Create a test with **Open** `.`, **Click** by **Role and name** button “Add to basket”, and **Check text** `#count` containing `1`. Run it on **Demo · Changed**, a variant of the shop whose button is now “Add to bag”. The click step fails because its target matches nothing.
+2. Open the test. The step shows a warning with **Repair**. Repair opens a visible Chromium window on the run's environment and replays the earlier steps to reach the broken step. Replayed steps make real requests and can change application data.
+3. Click the element the step should use. The click does not reach the page. The editor lists the possible targets in order of preference with their match counts, and the browser highlights every element the selected target matches. Choose another target to preview it instead.
+4. **Confirm and save** stores the selected target in the step, keeping its step ID, and closes the browser. Only targets that match exactly one element can be confirmed. **Cancel** closes the browser without changing the test. Run the test on **Demo · Changed** again to see it pass.
+
 ## Storage and scope
 
 - Tests are versioned JSON definitions (`schema` 2, see [src/definition.ts](src/definition.ts)) shared by the editor and runner. Element targets are structured, for example `{ "by": "role", "role": "button", "value": "Add to basket" }`. Every step has a stable ID that survives edits and reorders, and each report frame records the ID of the step it ran. Definitions are validated when loaded, saved and run. Workspaces from earlier versions upgrade automatically on start, keeping test order, revisions and run history. Schema 1 string targets keep their meaning: `css=…`, `#id`, `.class`, `[attr]` and `//xpath` become CSS selector targets and other text becomes a **Text, label or button** target.
@@ -48,7 +55,7 @@ Every step waits for its condition for at most 3.5 seconds (15 seconds for **Ope
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
-- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
+- This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording and repair require a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
 - See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
 
 ## Verify

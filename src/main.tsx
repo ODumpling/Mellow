@@ -35,8 +35,9 @@ import {
   CircleCheck,
   ExternalLink,
   TriangleAlert,
+  Crosshair,
 } from 'lucide-react'
-import { active, type Run, type Env, type Summary } from './model'
+import { active, type Run, type Env, type PickerState, type Summary } from './model'
 import {
   SCHEMA_VERSION,
   actions,
@@ -62,6 +63,7 @@ type State = {
   runs: Summary[]
   recording: boolean
   steps: Step[]
+  picker?: PickerState
 }
 async function api<T = any>(
   url: string,
@@ -208,6 +210,7 @@ function App() {
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
+  const picking = !!state.picker
   // Target problems from the latest finished run of the open test. Step IDs are stable, so they
   // still apply after reorders; a step whose target has changed since is no longer flagged.
   const lastRun = draft?.id
@@ -257,14 +260,17 @@ function App() {
         if (!closed) warn('Cannot reach the Mellow service')
       }
       if (!closed)
-        timer = window.setTimeout(tick, running || rec || (run && active(run)) ? 450 : 4000)
+        timer = window.setTimeout(
+          tick,
+          running || rec || picking || (run && active(run)) ? 450 : 4000,
+        )
     }
     tick()
     return () => {
       closed = true
       clearTimeout(timer)
     }
-  }, [run?.id, running, rec, page])
+  }, [run?.id, running, rec, picking, page])
   function navigate(name: string) {
     if (rec || busy) return
     if (
@@ -328,7 +334,42 @@ function App() {
   }
   const failed = [...latest.values()].filter((item) => item.status === 'Failed')
   const head = draft ? 'Test editor' : run ? 'Run report' : page
-  const lock = rec || busy
+  const lock = rec || busy || picking
+  const repair = (s: Step) =>
+    guard(async () => {
+      if (!draft) return
+      const env = state.envs.some((e) => e.id === findings?.env) ? findings!.env : selected?.id
+      wait(true)
+      try {
+        await api('picker', { env, steps: draft.steps, step: s.id })
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    })
+  const closePicker = () =>
+    guard(async () => {
+      await api('picker/close', {})
+      await refresh()
+    })
+  // Saves the chosen target only now, after the tester confirms the previewed match.
+  const confirmRepair = () =>
+    guard(async () => {
+      const picked = state.picker?.candidates?.[state.picker.choice ?? 0]
+      if (!draft || !state.picker || !picked) return
+      const { matches: _, ...target } = picked
+      const next = {
+        ...draft,
+        steps: draft.steps.map((s) =>
+          s.id === state.picker!.step ? ({ ...s, target } as Step) : s,
+        ),
+      }
+      parseDefinition(next)
+      const saved = await api<Test>('tests', next)
+      await api('picker/close', {})
+      edit(saved)
+      await refresh()
+    })
   return (
     <div className="shell">
       <aside>
@@ -445,7 +486,7 @@ function App() {
                 <span className="count">{draft.steps.length}</span>
                 <div className="grow" />
                 <button
-                  disabled={busy}
+                  disabled={busy || picking}
                   className={rec ? 'stop' : ''}
                   onClick={() =>
                     guard(async () => {
@@ -480,6 +521,20 @@ function App() {
                   ? 'Interact with the Chromium window. Finish recording to append captured clicks and fields.'
                   : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector.'}
               </p>
+              {state.picker && (
+                <RepairPanel
+                  picker={state.picker}
+                  steps={draft.steps}
+                  choose={(choice) =>
+                    guard(async () => {
+                      await api('picker/choose', { choice })
+                      await refresh()
+                    })
+                  }
+                  cancel={closePicker}
+                  confirm={confirmRepair}
+                />
+              )}
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
                   const change = (steps: Step[]) => edit({ ...draft, steps })
@@ -604,6 +659,10 @@ function App() {
                                 ' elements in the last run. Make it more specific.'
                               : 'This target matched nothing in the last run.'}
                           </span>
+                          <button onClick={() => repair(s)}>
+                            <Crosshair />
+                            Repair
+                          </button>
                         </div>
                       )}
                     </Fragment>
@@ -1126,6 +1185,75 @@ function Report({
         </div>
       </div>
     </>
+  )
+}
+/** Picker controls for repairing a step: choose a previewed target, then confirm or cancel. */
+function RepairPanel({
+  picker,
+  steps,
+  choose,
+  cancel,
+  confirm,
+}: {
+  picker: PickerState
+  steps: Step[]
+  choose: (choice: number) => void
+  cancel: () => void
+  confirm: () => void
+}) {
+  const index = steps.findIndex((s) => s.id === picker.step)
+  const step = steps[index]
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  return (
+    <section className="repair" aria-label="Repair step">
+      <h3>
+        <Crosshair /> Repair step {index + 1}
+      </h3>
+      {step && <p>Current target: {describeTarget(step.target)}</p>}
+      {picker.status === 'opening' ? (
+        <p>Opening Chromium and replaying the earlier steps…</p>
+      ) : !chosen ? (
+        <p>
+          Click the element this step should use in the Chromium window. Earlier steps were replayed
+          there and may have changed application data.
+        </p>
+      ) : (
+        <>
+          <p>The browser highlights what the selected target matches.</p>
+          {picker.candidates!.map((c, i) => (
+            <label className="candidate" key={i}>
+              <input
+                type="radio"
+                name="candidate"
+                checked={i === picker.choice}
+                onChange={() => choose(i)}
+              />
+              <span className="grow">
+                {kinds[c.by]} · {describeTarget(c)}
+              </span>
+              <span className={c.matches === 1 ? 'count' : 'count bad'}>
+                {c.matches} {c.matches === 1 ? 'match' : 'matches'}
+              </span>
+            </label>
+          ))}
+          {chosen.matches !== 1 && (
+            <p className="targetWarning" role="status">
+              <TriangleAlert />
+              {chosen.matches
+                ? 'This target matches ' + chosen.matches + ' elements. Choose one with 1 match.'
+                : 'This target matches nothing on this page.'}
+            </p>
+          )}
+        </>
+      )}
+      <div className="row">
+        <div className="grow" />
+        <button onClick={cancel}>Cancel</button>
+        <button className="primary" disabled={!step || chosen?.matches !== 1} onClick={confirm}>
+          <Check /> Confirm and save
+        </button>
+      </div>
+    </section>
   )
 }
 createRoot(document.getElementById('root')!).render(<App />)

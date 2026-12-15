@@ -5,21 +5,26 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
-import { environment, active, address, type Env, type Run } from '../src/model.ts'
+import { environment, active, address, type Env, type PickerState, type Run } from '../src/model.ts'
 import {
   SCHEMA_VERSION,
   loadTest,
   parseDefinition,
   upgrade,
+  step,
   type Step,
   type Test,
 } from '../src/definition.ts'
 import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
-import { execute, record, type Control } from './engine.ts'
-import { examples, demo } from './demo.ts'
+import { execute, openPicker, preview, record, type Control } from './engine.ts'
+import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 
-export async function start(port = 4173, root = resolve('.mellow')) {
+/** Built-in demo environments: read only and reset to the current origin on start. */
+const builtIn = ['demo', 'fixed', 'changed']
+
+/** `headless` runs the repair picker without a window (tests). */
+export async function start(port = 4173, root = resolve('.mellow'), options = { headless: false }) {
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
@@ -94,6 +99,8 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
     steps: Step[] = []
+  let picker: Awaited<ReturnType<typeof openPicker>> | undefined,
+    pickerState: PickerState | undefined
   let origin = ''
   app.addHook('onRequest', async (req, res) => {
     if (
@@ -111,18 +118,21 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   )
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
+  app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
   // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
   app.post('/basket/demo/', async (_, res) => {
     await new Promise((resolve) => setTimeout(resolve, 1500))
     return res.code(500).send({ ok: false })
   })
   app.post('/basket/fixed/', async () => ({ ok: true }))
+  app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
     tests: tests(),
     envs: all<Env>('env'),
     runs: summaries(),
     recording: !!recording || starting,
     steps,
+    picker: pickerState,
   }))
   app.post('/api/tests', async (req) => {
     const body = (req.body ?? {}) as Partial<Test>,
@@ -138,14 +148,13 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   })
   app.post('/api/envs', async (req) => {
     const body = req.body as Env
-    if (['demo', 'fixed'].includes(body.id)) throw Error('Built-in environments are read only')
+    if (builtIn.includes(body.id)) throw Error('Built-in environments are read only')
     if (body.id) get('env', body.id)
     return put('env', { ...environment.parse(body), id: body.id || id() })
   })
   app.delete<{ Params: { kind: string; id: string } }>('/api/:kind/:id', async (req) => {
     const { kind, id: key } = req.params
-    if (!['env', 'test', 'run'].includes(kind) || ['demo', 'fixed'].includes(key))
-      throw Error('Invalid item')
+    if (!['env', 'test', 'run'].includes(kind) || builtIn.includes(key)) throw Error('Invalid item')
     const imagesToRemove = new Set<string>()
     if (kind === 'run') {
       if (jobs.has(key)) throw Error('Stop this run before deleting it')
@@ -171,7 +180,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const test = parent?.test ?? loadTest(get('test', body.test || ''))
     let env = body.env ? get<Env>('env', body.env) : parent?.env
-    if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
+    if (env && builtIn.includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
     if (jobs.size >= 100) throw Error('Queue full. Wait for existing runs to finish.')
     const run: Run = {
@@ -241,6 +250,45 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     await recording?.close()
     return steps
   })
+  // Repair picker: replay the steps before a broken step in a visible browser and pick a new target.
+  // The service never saves the pick; the editor saves it after the tester confirms.
+  app.post('/api/picker', async (req) => {
+    if (pickerState || recording || starting) throw Error('Close the open browser first')
+    const body = z
+      .object({ env: z.string(), steps: z.array(step).min(1).max(200), step: z.string() })
+      .parse(req.body)
+    const index = body.steps.findIndex((s) => s.id === body.step)
+    const state: PickerState = (pickerState = { step: body.step, status: 'opening' })
+    try {
+      picker = await openPicker(
+        get<Env>('env', body.env).url,
+        body.steps,
+        index,
+        state,
+        () => {
+          if (pickerState === state) pickerState = picker = undefined
+        },
+        options.headless,
+      )
+      return { ok: true }
+    } catch (e) {
+      pickerState = undefined
+      throw e
+    }
+  })
+  app.post('/api/picker/choose', async (req) => {
+    const { choice } = z.object({ choice: z.number().int().min(0) }).parse(req.body)
+    const candidate = pickerState?.candidates?.[choice]
+    if (!picker || !candidate) throw Error('Pick an element first')
+    pickerState!.choice = choice
+    await preview(picker.page, candidate)
+    return { ok: true }
+  })
+  app.post('/api/picker/close', async () => {
+    await picker?.browser.close()
+    pickerState = picker = undefined
+    return { ok: true }
+  })
   await app.register(files, { root: resolve('dist') })
   // Images are content-addressed, so a prefetched image is reused when its step is shown.
   await app.register(files, {
@@ -257,6 +305,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       await c.browser?.close()
     }
     await recording?.close()
+    await picker?.browser.close()
     await tail
     db.close()
   })
@@ -272,6 +321,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       })
   }
   for (const [key, name] of [
+    ['changed', 'Demo · Changed'],
     ['fixed', 'Demo · Fixed'],
     ['demo', 'Demo · Staging'],
   ]) {
@@ -282,7 +332,8 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   for (const run of summaries())
     if (active(run))
       put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
-  return { origin, app }
+  // Test hook: the open repair picker page.
+  return { origin, app, picker: () => picker?.page }
 }
 if (process.argv[1]?.endsWith('index.ts'))
   start(Number(process.env.PORT || 4173)).then(({ origin }) =>

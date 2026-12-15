@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Test } from './definition.ts'
+import type { Target, Test } from './definition.ts'
 export const environment = z.object({
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
@@ -56,4 +56,15 @@ export function address(base: string, path: string) {
   if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password)
     throw Error('Use an HTTP or HTTPS address')
   return u.href
+}
+/** A target proposed by the repair picker with the number of elements it matches. */
+export type Candidate = Target & { matches: number }
+/** Open repair picker session, polled by the editor through /api/state. */
+export type PickerState = {
+  /** ID of the step being repaired. */
+  step: string
+  status: 'opening' | 'ready' | 'picked'
+  candidates?: Candidate[]
+  /** Index of the previewed candidate. */
+  choice?: number
 }
