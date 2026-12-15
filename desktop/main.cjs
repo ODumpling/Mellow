@@ -1,16 +1,57 @@
-const { app, BrowserWindow, utilityProcess, dialog, safeStorage } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  utilityProcess,
+  dialog,
+  safeStorage,
+  nativeTheme,
+  ipcMain,
+} = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
 const smoke = process.env.MELLOW_SMOKE === '1'
 let worker, temp
+// The page header doubles as the title bar. Match --topbar-base-height in src/style.css.
+const TOPBAR_HEIGHT = 52
+// macOS 26 window buttons are 14pt across.
+const MACOS_WINDOW_BUTTON_RADIUS = 7
+// Windows draws its caption buttons 40px tall; CSS reads it back through env(titlebar-area-height).
+const WINDOWS_TITLEBAR_HEIGHT = 40
+// Fully transparent (#00000000) does not work on Linux.
+const TITLEBAR_COLOR = '#01000000'
+const TITLEBAR_LIGHT_SYMBOL_COLOR = '#1f2937'
+const TITLEBAR_DARK_SYMBOL_COLOR = '#f8fafc'
+function titleBarOverlay() {
+  return {
+    color: TITLEBAR_COLOR,
+    height: process.platform === 'win32' ? WINDOWS_TITLEBAR_HEIGHT : TOPBAR_HEIGHT,
+    symbolColor: nativeTheme.shouldUseDarkColors
+      ? TITLEBAR_DARK_SYMBOL_COLOR
+      : TITLEBAR_LIGHT_SYMBOL_COLOR,
+  }
+}
+function titleBarOptions() {
+  if (process.platform === 'darwin')
+    return {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 16, y: TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS },
+    }
+  return { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay() }
+}
 async function openWorkspace(origin) {
   const win = new BrowserWindow({
     width: 1390,
     height: 900,
     minWidth: 980,
     minHeight: 680,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    ...titleBarOptions(),
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -80,6 +121,16 @@ function fail(error) {
   else dialog.showErrorBox('Mellow', String(error))
   app.exit(1)
 }
+// The app's Light/Dark/System setting drives nativeTheme, so the window buttons follow it.
+ipcMain.on('mellow:theme', (_event, theme) => {
+  if (['system', 'light', 'dark'].includes(theme)) nativeTheme.themeSource = theme
+})
+// Windows and Linux draw the window buttons over the page; recolour them with the theme.
+nativeTheme.on('updated', () => {
+  if (process.platform === 'darwin') return
+  for (const win of BrowserWindow.getAllWindows())
+    if (!win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay())
+})
 app
   .whenReady()
   .then(async () => {

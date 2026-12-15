@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { isElectron, isMac, setNativeTheme, syncDesktopClasses } from './desktop'
 import {
   FlaskConical,
   History,
@@ -181,6 +182,7 @@ function storedTheme(): Theme {
 function applyTheme(theme: Theme) {
   if (theme === 'system') delete document.documentElement.dataset.theme
   else document.documentElement.dataset.theme = theme
+  setNativeTheme(theme)
   try {
     if (theme === 'system') localStorage.removeItem(THEME_KEY)
     else localStorage.setItem(THEME_KEY, theme)
@@ -287,7 +289,8 @@ function App() {
     [error, warn] = useState(''),
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
-    [busy, wait] = useState(false)
+    [busy, wait] = useState(false),
+    [sidebar, showSidebar] = useState(true)
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState('')
   const [breaks, setBreaks] = useState(storedBreakpoints),
@@ -610,9 +613,15 @@ function App() {
       await refresh()
     })
   return (
-    <div className="shell">
+    <div className={sidebar ? 'shell' : 'shell collapsed'}>
       <aside>
-        <div className="sidebar-header">
+        <div
+          className={
+            isElectron
+              ? 'sidebar-header drag-region' + (isMac ? ' clear-window-buttons' : '')
+              : 'sidebar-header'
+          }
+        >
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 40 40">
@@ -665,8 +674,23 @@ function App() {
       </aside>
       <div className="body">
         <div className="sheet">
-          <header>
-            <PanelLeft /> Workspace <ChevronRight />
+          <header
+            className={
+              isElectron
+                ? 'drag-region' + (isMac && !sidebar ? ' clear-window-buttons' : '')
+                : undefined
+            }
+          >
+            <button
+              className="flat sidebar-toggle"
+              aria-label={sidebar ? 'Hide sidebar' : 'Show sidebar'}
+              title={sidebar ? 'Hide sidebar' : 'Show sidebar'}
+              aria-expanded={sidebar}
+              onClick={() => showSidebar(!sidebar)}
+            >
+              <PanelLeft />
+            </button>
+            Workspace <ChevronRight />
             <span className="crumb-current">{head}</span>
             <div className="grow" />
             <div className="select">
@@ -687,982 +711,1001 @@ function App() {
             </div>
           </header>
           <main>
-          <BrowserNotice api={api} />
-          {error && (
-            <div className="error">
-              {error}
-              <button onClick={() => warn('')}>
-                <X />
-              </button>
-            </div>
-          )}
-          {draft ? (
-            <>
-              <div className="row">
-                <button disabled={lock} onClick={() => navigate('Tests')}>
-                  <ArrowLeft /> Tests
+            <BrowserNotice api={api} />
+            {error && (
+              <div className="error">
+                {error}
+                <button onClick={() => warn('')}>
+                  <X />
                 </button>
-                <DraftBar
-                  api={api}
-                  draft={draft}
-                  edit={edit}
-                  autosave={{ ...autosave, reset: loaded }}
-                  lock={lock}
-                  guard={guard}
-                  refresh={async () => {
-                    await refresh()
-                  }}
-                  runDraft={(id) => launch(id, undefined, false, { draft: true })}
-                />
-                {breakpoints(draft.id).length > 0 && (
-                  <button
-                    className="primary"
-                    disabled={lock}
-                    onClick={() =>
-                      guard(async () => {
-                        const marks = breakpoints(draft.id)
-                        const t = await save()
-                        if (t)
-                          await launch(t.id, undefined, false, { breakpoints: marks, draft: true })
-                      })
-                    }
-                  >
-                    <Bug /> Save & debug
-                  </button>
-                )}
               </div>
-              <input
-                className="title"
-                placeholder="Name your test"
-                aria-label="Test name"
-                value={draft.name}
-                onChange={(e) => changes.change({ name: e.target.value }, 'name')}
-              />
-              <div className="row">
-                <h3>Test steps</h3>
-                <span className="count">{draft.steps.length}</span>
-                <div className="grow" />
-                <button
-                  title="Undo (Ctrl+Z)"
-                  aria-label="Undo"
-                  disabled={lock || !changes.canUndo}
-                  onClick={changes.undo}
-                >
-                  <Undo2 />
-                </button>
-                <button
-                  title="Redo (Ctrl+Shift+Z)"
-                  aria-label="Redo"
-                  disabled={lock || !changes.canRedo}
-                  onClick={changes.redo}
-                >
-                  <Redo2 />
-                </button>
-                <button
-                  disabled={busy || picking || rec}
-                  title="Open a browser at the selected step and highlight its target"
-                  onClick={() =>
-                    guard(async () => {
-                      if (!selected) throw Error('Create an environment first')
-                      const at =
-                        chosenStep ?? draft.steps.find((s) => !isPageStep(s)) ?? draft.steps[0]
-                      wait(true)
-                      try {
-                        select(at.id)
-                        const opened = await api<InspectorState>('inspect/open', {
-                          env: selected.id,
-                          steps: draft.steps,
-                          step: at.id,
+            )}
+            {draft ? (
+              <>
+                <div className="row">
+                  <button disabled={lock} onClick={() => navigate('Tests')}>
+                    <ArrowLeft /> Tests
+                  </button>
+                  <DraftBar
+                    api={api}
+                    draft={draft}
+                    edit={edit}
+                    autosave={{ ...autosave, reset: loaded }}
+                    lock={lock}
+                    guard={guard}
+                    refresh={async () => {
+                      await refresh()
+                    }}
+                    runDraft={(id) => launch(id, undefined, false, { draft: true })}
+                  />
+                  {breakpoints(draft.id).length > 0 && (
+                    <button
+                      className="primary"
+                      disabled={lock}
+                      onClick={() =>
+                        guard(async () => {
+                          const marks = breakpoints(draft.id)
+                          const t = await save()
+                          if (t)
+                            await launch(t.id, undefined, false, {
+                              breakpoints: marks,
+                              draft: true,
+                            })
                         })
-                        setShown({ open: true, step: opened.step, matches: opened.matches })
-                        await refresh()
-                      } finally {
-                        wait(false)
                       }
-                    })
-                  }
-                >
-                  <Eye />
-                  {inspecting && chosen >= 0 ? 'Replay to step ' + (chosen + 1) : 'Show in browser'}
-                </button>
-                {inspecting && (
+                    >
+                      <Bug /> Save & debug
+                    </button>
+                  )}
+                </div>
+                <input
+                  className="title"
+                  placeholder="Name your test"
+                  aria-label="Test name"
+                  value={draft.name}
+                  onChange={(e) => changes.change({ name: e.target.value }, 'name')}
+                />
+                <div className="row">
+                  <h3>Test steps</h3>
+                  <span className="count">{draft.steps.length}</span>
+                  <div className="grow" />
                   <button
+                    title="Undo (Ctrl+Z)"
+                    aria-label="Undo"
+                    disabled={lock || !changes.canUndo}
+                    onClick={changes.undo}
+                  >
+                    <Undo2 />
+                  </button>
+                  <button
+                    title="Redo (Ctrl+Shift+Z)"
+                    aria-label="Redo"
+                    disabled={lock || !changes.canRedo}
+                    onClick={changes.redo}
+                  >
+                    <Redo2 />
+                  </button>
+                  <button
+                    disabled={busy || picking || rec}
+                    title="Open a browser at the selected step and highlight its target"
                     onClick={() =>
                       guard(async () => {
-                        await api('inspect/close', {})
-                        setShown(undefined)
-                        await refresh()
-                      })
-                    }
-                  >
-                    <EyeOff /> Close browser
-                  </button>
-                )}
-                <button
-                  disabled={busy || picking || inspecting}
-                  className={rec ? 'stop' : ''}
-                  onClick={() =>
-                    guard(async () => {
-                      wait(true)
-                      try {
-                        if (rec) {
-                          const extra = await api<Step[]>('finish', {})
-                          if (extra.length) changes.change({ steps: [...draft.steps, ...extra] })
-                          setRec(false)
-                        } else {
-                          if (!selected) throw Error('Create an environment first')
-                          // Without an Open step the recorder starts at the base URL and adds one.
-                          const start = draft.steps[0]
-                          await api('record', {
+                        if (!selected) throw Error('Create an environment first')
+                        const at =
+                          chosenStep ?? draft.steps.find((s) => !isPageStep(s)) ?? draft.steps[0]
+                        wait(true)
+                        try {
+                          select(at.id)
+                          const opened = await api<InspectorState>('inspect/open', {
                             env: selected.id,
-                            path: start?.action === 'Open' ? start.target : undefined,
+                            steps: draft.steps,
+                            step: at.id,
                           })
-                          setRec(true)
+                          setShown({ open: true, step: opened.step, matches: opened.matches })
+                          await refresh()
+                        } finally {
+                          wait(false)
                         }
-                      } finally {
-                        wait(false)
-                      }
-                    })
-                  }
-                >
-                  {rec ? <Square /> : <Disc color="#dc2626" />}
-                  {rec
-                    ? 'Finish recording (' + state.steps.length + ')'
-                    : busy
-                      ? 'Opening browser…'
-                      : 'Record steps'}
-                </button>
-                {rec && (
-                  <button
-                    onClick={() =>
-                      guard(async () => {
-                        await api('record/pause', { paused: !state.paused })
-                        await refresh()
                       })
                     }
                   >
-                    {state.paused ? <Play /> : <Pause />}
-                    {state.paused ? 'Resume recording' : 'Pause recording'}
+                    <Eye />
+                    {inspecting && chosen >= 0
+                      ? 'Replay to step ' + (chosen + 1)
+                      : 'Show in browser'}
                   </button>
-                )}
-              </div>
-              <p>
-                {rec && state.paused
-                  ? 'Paused. Explore freely: nothing is captured until you resume.'
-                  : rec
-                    ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
-                    : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
-              </p>
-              <p>
-                Select a step number to pause before that step when you run from the editor. Run to
-                here starts a fresh browser and executes through a step, then pauses.
-                {breakpoints(draft.id).length > 0 &&
-                  ' Pauses before step ' +
-                    draft.steps
-                      .flatMap((s, i) => (breakpoints(draft.id).includes(s.id) ? [i + 1] : []))
-                      .join(', ') +
-                    '.'}
-              </p>
-              <p>
-                Drag a step by its handle, or focus the handle and press the Up and Down arrow keys,
-                to reorder. Disabled steps stay in the test and are skipped when it runs. Show in
-                browser replays the steps before the selected step, then highlights its target;
-                select another step to highlight it there.
-              </p>
-              {(inspecting || rec) && chosenStep && shown?.open && shown.step === chosenStep.id && (
-                <p className="shown" role="status">
-                  <Crosshair />
-                  {isPageStep(chosenStep)
-                    ? 'Step ' + (chosen + 1) + ' has no element to highlight.'
-                    : !shown.matches
-                      ? 'Step ' +
-                        (chosen + 1) +
-                        ' matches nothing on the browser’s current page.' +
-                        (inspecting ? ' Replay to step ' + (chosen + 1) + ' to reach it.' : '')
-                      : 'Step ' +
-                        (chosen + 1) +
-                        ' is highlighted in the browser · ' +
-                        (shown.matches === 1 ? '1 match' : shown.matches + ' matches')}
-                </p>
-              )}
-              {state.picker && !state.picker.step && (
-                <CheckPanel
-                  picker={state.picker}
-                  choose={(choice) =>
-                    guard(async () => {
-                      await api('picker/choose', { choice })
-                      await refresh()
-                    })
-                  }
-                  cancel={closePicker}
-                  add={confirmCheck}
-                />
-              )}
-              {state.picker?.step && (
-                <RepairPanel
-                  picker={state.picker}
-                  steps={draft.steps}
-                  choose={(choice) =>
-                    guard(async () => {
-                      await api('picker/choose', { choice })
-                      await refresh()
-                    })
-                  }
-                  cancel={closePicker}
-                  confirm={confirmRepair}
-                />
-              )}
-              <fieldset disabled={lock}>
-                <span className="sr-only" role="status">
-                  {announcement}
-                </span>
-                {draft.steps.map((s, i) => {
-                  const change = (steps: Step[]) => changes.change({ steps })
-                  // Typing into one field of one step is a single undo level.
-                  const patch = (update: Partial<Step>, typing?: string) =>
-                    changes.change(
-                      {
-                        steps: draft.steps.map((v, j) =>
-                          j === i ? ({ ...v, ...update } as Step) : v,
-                        ),
-                      },
-                      typing && s.id + ':' + typing,
-                    )
-                  const finding = findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
-                  const flagged =
-                    finding && finding.target === JSON.stringify(s.target) ? finding : undefined
-                  return (
-                    <Fragment key={s.id}>
-                      <div
-                        className={
-                          'step row' +
-                          (s.id === focused ? ' selected' : '') +
-                          (s.disabled ? ' off' : '') +
-                          (moving && moving.over === i && moving.from !== i
-                            ? moving.from < i
-                              ? ' dropAfter'
-                              : ' dropBefore'
-                            : '')
-                        }
-                        role="group"
-                        aria-label={'Step ' + (i + 1)}
-                        onFocus={() => select(s.id)}
-                        onClick={() => select(s.id)}
-                        onDragOver={(e) => {
-                          if (!moving) return
-                          e.preventDefault()
-                          if (moving.over !== i) setMoving({ ...moving, over: i })
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault()
-                          if (moving) reorder(moving.from, i)
-                          setMoving(undefined)
-                        }}
-                      >
-                        <p className="sentence">
-                          {s.disabled && <span className="chip">Disabled · skipped</span>}
-                          <span>{describeStep(s)}</span>
-                        </p>
-                        <button
-                          className="handle"
-                          draggable
-                          aria-label={'Reorder step ' + (i + 1)}
-                          title="Drag, or press the Up and Down arrow keys, to reorder"
-                          ref={(el) => {
-                            if (el) handles.current.set(s.id, el)
-                            else handles.current.delete(s.id)
-                          }}
-                          onDragStart={(e) => {
-                            e.dataTransfer.effectAllowed = 'move'
-                            e.dataTransfer.setData('text/plain', s.id)
-                            const row = e.currentTarget.closest('.step')
-                            if (row) e.dataTransfer.setDragImage(row, 16, 16)
-                            setMoving({ from: i })
-                          }}
-                          onDragEnd={() => setMoving(undefined)}
-                          onKeyDown={(e) => {
-                            const to = (
-                              {
-                                ArrowUp: i - 1,
-                                ArrowDown: i + 1,
-                                Home: 0,
-                                End: draft.steps.length - 1,
-                              } as Record<string, number>
-                            )[e.key]
-                            if (to === undefined) return
-                            e.preventDefault()
-                            reorder(i, to)
-                            setRefocus(s.id)
-                          }}
-                        >
-                          <GripVertical />
-                        </button>
-                        <button
-                          className={'gutter' + (breakpoints(draft.id).includes(s.id) ? ' on' : '')}
-                          title={
-                            s.disabled
-                              ? 'Disabled steps are skipped and never pause'
-                              : 'Pause before step ' + (i + 1)
+                  {inspecting && (
+                    <button
+                      onClick={() =>
+                        guard(async () => {
+                          await api('inspect/close', {})
+                          setShown(undefined)
+                          await refresh()
+                        })
+                      }
+                    >
+                      <EyeOff /> Close browser
+                    </button>
+                  )}
+                  <button
+                    disabled={busy || picking || inspecting}
+                    className={rec ? 'stop' : ''}
+                    onClick={() =>
+                      guard(async () => {
+                        wait(true)
+                        try {
+                          if (rec) {
+                            const extra = await api<Step[]>('finish', {})
+                            if (extra.length) changes.change({ steps: [...draft.steps, ...extra] })
+                            setRec(false)
+                          } else {
+                            if (!selected) throw Error('Create an environment first')
+                            // Without an Open step the recorder starts at the base URL and adds one.
+                            const start = draft.steps[0]
+                            await api('record', {
+                              env: selected.id,
+                              path: start?.action === 'Open' ? start.target : undefined,
+                            })
+                            setRec(true)
                           }
-                          disabled={s.disabled}
-                          aria-pressed={breakpoints(draft.id).includes(s.id)}
-                          onClick={() => {
-                            const marks = breakpoints(draft.id)
-                            mark(
-                              draft.id,
-                              marks.includes(s.id)
-                                ? marks.filter((b) => b !== s.id)
-                                : [...marks, s.id],
-                            )
+                        } finally {
+                          wait(false)
+                        }
+                      })
+                    }
+                  >
+                    {rec ? <Square /> : <Disc color="#dc2626" />}
+                    {rec
+                      ? 'Finish recording (' + state.steps.length + ')'
+                      : busy
+                        ? 'Opening browser…'
+                        : 'Record steps'}
+                  </button>
+                  {rec && (
+                    <button
+                      onClick={() =>
+                        guard(async () => {
+                          await api('record/pause', { paused: !state.paused })
+                          await refresh()
+                        })
+                      }
+                    >
+                      {state.paused ? <Play /> : <Pause />}
+                      {state.paused ? 'Resume recording' : 'Pause recording'}
+                    </button>
+                  )}
+                </div>
+                <p>
+                  {rec && state.paused
+                    ? 'Paused. Explore freely: nothing is captured until you resume.'
+                    : rec
+                      ? 'Interact with the Chromium window. Finish recording to append captured clicks, fields and selections. Passwords are recorded as variables.'
+                      : 'Open uses the selected environment. Use . for its start page. Find elements by role and name, test ID, label, exact text or CSS selector. Use {{name}} in a value for an environment variable.'}
+                </p>
+                <p>
+                  Select a step number to pause before that step when you run from the editor. Run
+                  to here starts a fresh browser and executes through a step, then pauses.
+                  {breakpoints(draft.id).length > 0 &&
+                    ' Pauses before step ' +
+                      draft.steps
+                        .flatMap((s, i) => (breakpoints(draft.id).includes(s.id) ? [i + 1] : []))
+                        .join(', ') +
+                      '.'}
+                </p>
+                <p>
+                  Drag a step by its handle, or focus the handle and press the Up and Down arrow
+                  keys, to reorder. Disabled steps stay in the test and are skipped when it runs.
+                  Show in browser replays the steps before the selected step, then highlights its
+                  target; select another step to highlight it there.
+                </p>
+                {(inspecting || rec) &&
+                  chosenStep &&
+                  shown?.open &&
+                  shown.step === chosenStep.id && (
+                    <p className="shown" role="status">
+                      <Crosshair />
+                      {isPageStep(chosenStep)
+                        ? 'Step ' + (chosen + 1) + ' has no element to highlight.'
+                        : !shown.matches
+                          ? 'Step ' +
+                            (chosen + 1) +
+                            ' matches nothing on the browser’s current page.' +
+                            (inspecting ? ' Replay to step ' + (chosen + 1) + ' to reach it.' : '')
+                          : 'Step ' +
+                            (chosen + 1) +
+                            ' is highlighted in the browser · ' +
+                            (shown.matches === 1 ? '1 match' : shown.matches + ' matches')}
+                    </p>
+                  )}
+                {state.picker && !state.picker.step && (
+                  <CheckPanel
+                    picker={state.picker}
+                    choose={(choice) =>
+                      guard(async () => {
+                        await api('picker/choose', { choice })
+                        await refresh()
+                      })
+                    }
+                    cancel={closePicker}
+                    add={confirmCheck}
+                  />
+                )}
+                {state.picker?.step && (
+                  <RepairPanel
+                    picker={state.picker}
+                    steps={draft.steps}
+                    choose={(choice) =>
+                      guard(async () => {
+                        await api('picker/choose', { choice })
+                        await refresh()
+                      })
+                    }
+                    cancel={closePicker}
+                    confirm={confirmRepair}
+                  />
+                )}
+                <fieldset disabled={lock}>
+                  <span className="sr-only" role="status">
+                    {announcement}
+                  </span>
+                  {draft.steps.map((s, i) => {
+                    const change = (steps: Step[]) => changes.change({ steps })
+                    // Typing into one field of one step is a single undo level.
+                    const patch = (update: Partial<Step>, typing?: string) =>
+                      changes.change(
+                        {
+                          steps: draft.steps.map((v, j) =>
+                            j === i ? ({ ...v, ...update } as Step) : v,
+                          ),
+                        },
+                        typing && s.id + ':' + typing,
+                      )
+                    const finding =
+                      findings?.run === lastRun?.id ? findings?.steps[s.id] : undefined
+                    const flagged =
+                      finding && finding.target === JSON.stringify(s.target) ? finding : undefined
+                    return (
+                      <Fragment key={s.id}>
+                        <div
+                          className={
+                            'step row' +
+                            (s.id === focused ? ' selected' : '') +
+                            (s.disabled ? ' off' : '') +
+                            (moving && moving.over === i && moving.from !== i
+                              ? moving.from < i
+                                ? ' dropAfter'
+                                : ' dropBefore'
+                              : '')
+                          }
+                          role="group"
+                          aria-label={'Step ' + (i + 1)}
+                          onFocus={() => select(s.id)}
+                          onClick={() => select(s.id)}
+                          onDragOver={(e) => {
+                            if (!moving) return
+                            e.preventDefault()
+                            if (moving.over !== i) setMoving({ ...moving, over: i })
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault()
+                            if (moving) reorder(moving.from, i)
+                            setMoving(undefined)
                           }}
                         >
-                          {i + 1}
-                        </button>
-                        <select
-                          aria-label="Action"
-                          value={s.action}
-                          onChange={(e) => {
-                            const action = e.target.value as Action
-                            // Keep the target when switching between element actions, or
-                            // between Open and Check URL.
-                            const next = blank(action, isPageStep(s) ? undefined : s.target)
-                            if (paths.includes(action) && paths.includes(s.action))
-                              next.target = s.target
-                            change(
-                              draft.steps.map((v, j) =>
-                                j === i ? ({ ...next, id: s.id } as Step) : v,
-                              ),
-                            )
-                          }}
-                        >
-                          {actions.map((a) => (
-                            <option key={a}>{a}</option>
-                          ))}
-                        </select>
-                        {s.action === 'Check request' && (
-                          <select
-                            aria-label="Method"
-                            value={s.method ?? ''}
-                            onChange={(e) =>
-                              patch({
-                                method: (e.target.value || undefined) as (typeof methods)[number],
-                              })
-                            }
+                          <p className="sentence">
+                            {s.disabled && <span className="chip">Disabled · skipped</span>}
+                            <span>{describeStep(s)}</span>
+                          </p>
+                          <button
+                            className="handle"
+                            draggable
+                            aria-label={'Reorder step ' + (i + 1)}
+                            title="Drag, or press the Up and Down arrow keys, to reorder"
+                            ref={(el) => {
+                              if (el) handles.current.set(s.id, el)
+                              else handles.current.delete(s.id)
+                            }}
+                            onDragStart={(e) => {
+                              e.dataTransfer.effectAllowed = 'move'
+                              e.dataTransfer.setData('text/plain', s.id)
+                              const row = e.currentTarget.closest('.step')
+                              if (row) e.dataTransfer.setDragImage(row, 16, 16)
+                              setMoving({ from: i })
+                            }}
+                            onDragEnd={() => setMoving(undefined)}
+                            onKeyDown={(e) => {
+                              const to = (
+                                {
+                                  ArrowUp: i - 1,
+                                  ArrowDown: i + 1,
+                                  Home: 0,
+                                  End: draft.steps.length - 1,
+                                } as Record<string, number>
+                              )[e.key]
+                              if (to === undefined) return
+                              e.preventDefault()
+                              reorder(i, to)
+                              setRefocus(s.id)
+                            }}
                           >
-                            <option value="">Any method</option>
-                            {methods.map((m) => (
-                              <option key={m}>{m}</option>
+                            <GripVertical />
+                          </button>
+                          <button
+                            className={
+                              'gutter' + (breakpoints(draft.id).includes(s.id) ? ' on' : '')
+                            }
+                            title={
+                              s.disabled
+                                ? 'Disabled steps are skipped and never pause'
+                                : 'Pause before step ' + (i + 1)
+                            }
+                            disabled={s.disabled}
+                            aria-pressed={breakpoints(draft.id).includes(s.id)}
+                            onClick={() => {
+                              const marks = breakpoints(draft.id)
+                              mark(
+                                draft.id,
+                                marks.includes(s.id)
+                                  ? marks.filter((b) => b !== s.id)
+                                  : [...marks, s.id],
+                              )
+                            }}
+                          >
+                            {i + 1}
+                          </button>
+                          <select
+                            aria-label="Action"
+                            value={s.action}
+                            onChange={(e) => {
+                              const action = e.target.value as Action
+                              // Keep the target when switching between element actions, or
+                              // between Open and Check URL.
+                              const next = blank(action, isPageStep(s) ? undefined : s.target)
+                              if (paths.includes(action) && paths.includes(s.action))
+                                next.target = s.target
+                              change(
+                                draft.steps.map((v, j) =>
+                                  j === i ? ({ ...next, id: s.id } as Step) : v,
+                                ),
+                              )
+                            }}
+                          >
+                            {actions.map((a) => (
+                              <option key={a}>{a}</option>
                             ))}
                           </select>
-                        )}
-                        {isPageStep(s) ? (
-                          <input
-                            aria-label="Target"
-                            className="grow"
-                            placeholder={
-                              s.action === 'Check request'
-                                ? 'URL pattern, e.g. /basket/*'
-                                : 'Path or URL'
-                            }
-                            value={s.target}
-                            onChange={(e) => patch({ target: e.target.value }, 'target')}
-                          />
-                        ) : (
-                          <>
+                          {s.action === 'Check request' && (
                             <select
-                              aria-label="Find by"
-                              value={s.target.by}
-                              onChange={(e) => {
-                                const by = e.target.value as LocatorKind
-                                const { role: _, ...rest } = s.target
+                              aria-label="Method"
+                              value={s.method ?? ''}
+                              onChange={(e) =>
                                 patch({
-                                  target:
-                                    by === 'role'
-                                      ? { ...rest, by, role: s.target.role ?? 'button' }
-                                      : { ...rest, by },
+                                  method: (e.target.value || undefined) as (typeof methods)[number],
                                 })
-                              }}
+                              }
                             >
-                              {locatorKinds.map((k) => (
-                                <option key={k} value={k}>
-                                  {kinds[k]}
-                                </option>
+                              <option value="">Any method</option>
+                              {methods.map((m) => (
+                                <option key={m}>{m}</option>
                               ))}
                             </select>
-                            {s.target.by === 'role' && (
-                              <select
-                                aria-label="Role"
-                                value={s.target.role}
-                                onChange={(e) =>
-                                  patch({ target: { ...s.target, role: e.target.value } })
-                                }
-                              >
-                                {[...new Set([...roles, s.target.role!])].map((r) => (
-                                  <option key={r}>{r}</option>
-                                ))}
-                              </select>
-                            )}
+                          )}
+                          {isPageStep(s) ? (
                             <input
                               aria-label="Target"
                               className="grow"
-                              placeholder={hints[s.target.by]}
-                              value={s.target.value}
-                              onChange={(e) =>
-                                patch({ target: { ...s.target, value: e.target.value } }, 'target')
+                              placeholder={
+                                s.action === 'Check request'
+                                  ? 'URL pattern, e.g. /basket/*'
+                                  : 'Path or URL'
                               }
+                              value={s.target}
+                              onChange={(e) => patch({ target: e.target.value }, 'target')}
                             />
-                          </>
-                        )}
-                        {valueHints[s.action] && (
-                          <input
-                            aria-label="Value"
-                            className={templated.includes(s.action) ? undefined : 'short'}
-                            placeholder={valueHints[s.action]}
-                            inputMode={
-                              ['Check count', 'Check request'].includes(s.action)
-                                ? 'numeric'
-                                : undefined
-                            }
-                            value={s.value}
-                            onChange={(e) => patch({ value: e.target.value }, 'value')}
-                          />
-                        )}
-                        {templated.includes(s.action) && (
-                          <>
-                            <button
-                              title="Use variable"
-                              onClick={() =>
-                                guard(async () => {
-                                  const name = prompt(
-                                    'Variable name. Its value comes from the environment when the test runs.',
-                                    variablesIn(s.value)[0] ?? '',
-                                  )?.trim()
-                                  if (!name) return
-                                  variableName.parse(name)
-                                  // Keep the typed value as the variable's value in the selected
-                                  // environment, unless that environment already defines it.
-                                  const typed = variablesIn(s.value).length ? '' : s.value
-                                  const target = state.envs.find((e) => e.id === selected?.id)
-                                  if (
-                                    typed &&
-                                    target &&
-                                    !builtIn.includes(target.id) &&
-                                    !Object.hasOwn(target.variables ?? {}, name)
-                                  ) {
-                                    await api('envs', {
-                                      ...target,
-                                      variables: { ...target.variables, [name]: typed },
-                                    })
-                                    await refresh()
+                          ) : (
+                            <>
+                              <select
+                                aria-label="Find by"
+                                value={s.target.by}
+                                onChange={(e) => {
+                                  const by = e.target.value as LocatorKind
+                                  const { role: _, ...rest } = s.target
+                                  patch({
+                                    target:
+                                      by === 'role'
+                                        ? { ...rest, by, role: s.target.role ?? 'button' }
+                                        : { ...rest, by },
+                                  })
+                                }}
+                              >
+                                {locatorKinds.map((k) => (
+                                  <option key={k} value={k}>
+                                    {kinds[k]}
+                                  </option>
+                                ))}
+                              </select>
+                              {s.target.by === 'role' && (
+                                <select
+                                  aria-label="Role"
+                                  value={s.target.role}
+                                  onChange={(e) =>
+                                    patch({ target: { ...s.target, role: e.target.value } })
                                   }
-                                  patch({ value: variable(name) })
-                                })
+                                >
+                                  {[...new Set([...roles, s.target.role!])].map((r) => (
+                                    <option key={r}>{r}</option>
+                                  ))}
+                                </select>
+                              )}
+                              <input
+                                aria-label="Target"
+                                className="grow"
+                                placeholder={hints[s.target.by]}
+                                value={s.target.value}
+                                onChange={(e) =>
+                                  patch(
+                                    { target: { ...s.target, value: e.target.value } },
+                                    'target',
+                                  )
+                                }
+                              />
+                            </>
+                          )}
+                          {valueHints[s.action] && (
+                            <input
+                              aria-label="Value"
+                              className={templated.includes(s.action) ? undefined : 'short'}
+                              placeholder={valueHints[s.action]}
+                              inputMode={
+                                ['Check count', 'Check request'].includes(s.action)
+                                  ? 'numeric'
+                                  : undefined
                               }
-                            >
-                              <Braces />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          title="Run to here"
-                          onClick={() =>
-                            guard(async () => {
-                              const t = await save()
-                              if (t) await runToHere(t.steps, i, t.id, undefined, true)
-                            })
-                          }
-                        >
-                          <ArrowRightToLine />
-                        </button>
-                        <button
-                          title="Disable step"
-                          aria-pressed={!!s.disabled}
-                          className={s.disabled ? 'on' : ''}
-                          onClick={() =>
-                            change(
-                              draft.steps.map((v, j) =>
-                                j === i ? setDisabled(v, !v.disabled) : v,
-                              ),
-                            )
-                          }
-                        >
-                          <PowerOff />
-                        </button>
-                        <button
-                          title="Delete step"
-                          onClick={() => change(draft.steps.filter((_, j) => i !== j))}
-                        >
-                          <Trash2 />
-                        </button>
-                      </div>
-                      {flagged && (
-                        <div className="targetWarning row" role="status">
-                          <TriangleAlert />
-                          <span className="grow">
-                            {flagged.matches
-                              ? 'This target matched ' +
-                                flagged.matches +
-                                ' elements in the last run. Make it more specific.'
-                              : 'This target matched nothing in the last run.'}
-                          </span>
-                          <button onClick={() => repair(s)}>
-                            <Crosshair />
-                            Repair
+                              value={s.value}
+                              onChange={(e) => patch({ value: e.target.value }, 'value')}
+                            />
+                          )}
+                          {templated.includes(s.action) && (
+                            <>
+                              <button
+                                title="Use variable"
+                                onClick={() =>
+                                  guard(async () => {
+                                    const name = prompt(
+                                      'Variable name. Its value comes from the environment when the test runs.',
+                                      variablesIn(s.value)[0] ?? '',
+                                    )?.trim()
+                                    if (!name) return
+                                    variableName.parse(name)
+                                    // Keep the typed value as the variable's value in the selected
+                                    // environment, unless that environment already defines it.
+                                    const typed = variablesIn(s.value).length ? '' : s.value
+                                    const target = state.envs.find((e) => e.id === selected?.id)
+                                    if (
+                                      typed &&
+                                      target &&
+                                      !builtIn.includes(target.id) &&
+                                      !Object.hasOwn(target.variables ?? {}, name)
+                                    ) {
+                                      await api('envs', {
+                                        ...target,
+                                        variables: { ...target.variables, [name]: typed },
+                                      })
+                                      await refresh()
+                                    }
+                                    patch({ value: variable(name) })
+                                  })
+                                }
+                              >
+                                <Braces />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            title="Run to here"
+                            onClick={() =>
+                              guard(async () => {
+                                const t = await save()
+                                if (t) await runToHere(t.steps, i, t.id, undefined, true)
+                              })
+                            }
+                          >
+                            <ArrowRightToLine />
+                          </button>
+                          <button
+                            title="Disable step"
+                            aria-pressed={!!s.disabled}
+                            className={s.disabled ? 'on' : ''}
+                            onClick={() =>
+                              change(
+                                draft.steps.map((v, j) =>
+                                  j === i ? setDisabled(v, !v.disabled) : v,
+                                ),
+                              )
+                            }
+                          >
+                            <PowerOff />
+                          </button>
+                          <button
+                            title="Delete step"
+                            onClick={() => change(draft.steps.filter((_, j) => i !== j))}
+                          >
+                            <Trash2 />
                           </button>
                         </div>
-                      )}
-                    </Fragment>
+                        {flagged && (
+                          <div className="targetWarning row" role="status">
+                            <TriangleAlert />
+                            <span className="grow">
+                              {flagged.matches
+                                ? 'This target matched ' +
+                                  flagged.matches +
+                                  ' elements in the last run. Make it more specific.'
+                                : 'This target matched nothing in the last run.'}
+                            </span>
+                            <button onClick={() => repair(s)}>
+                              <Crosshair />
+                              Repair
+                            </button>
+                          </div>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                  <div className="row">
+                    <button
+                      onClick={() =>
+                        changes.change({ steps: [...draft.steps, createStep(blank())] })
+                      }
+                    >
+                      <Plus />
+                      Add step
+                    </button>
+                    <button onClick={pickCheck}>
+                      <Crosshair />
+                      Pick element to check
+                    </button>
+                  </div>
+                </fieldset>
+                {(() => {
+                  const names = variablesIn(...draft.steps.map((s) => s.value))
+                  const missing = names.filter((n) => !Object.hasOwn(selected?.variables ?? {}, n))
+                  return (
+                    names.length > 0 && (
+                      <p>
+                        Variables: {names.join(', ')}.{' '}
+                        {missing.length > 0 && (
+                          <span className="stop">
+                            Set {missing.join(', ')} in {selected?.name ?? 'an environment'} before
+                            running.
+                          </span>
+                        )}
+                      </p>
+                    )
                   )
-                })}
-                <div className="row">
-                  <button
-                    onClick={() => changes.change({ steps: [...draft.steps, createStep(blank())] })}
-                  >
-                    <Plus />
-                    Add step
-                  </button>
-                  <button onClick={pickCheck}>
-                    <Crosshair />
-                    Pick element to check
-                  </button>
-                </div>
-              </fieldset>
-              {(() => {
-                const names = variablesIn(...draft.steps.map((s) => s.value))
-                const missing = names.filter((n) => !Object.hasOwn(selected?.variables ?? {}, n))
-                return (
-                  names.length > 0 && (
+                })()}
+                <Versions api={api} draft={draft} />
+                <p>
+                  Use test data only. Passwords and fields marked sensitive are recorded as
+                  variables. Other recorded values and report snapshots may contain private
+                  information.
+                </p>
+              </>
+            ) : run ? (
+              <Report
+                key={run.id}
+                run={run}
+                env={selected}
+                back={() => navigate('Runs')}
+                discard={() =>
+                  guard(async () => {
+                    if (confirm('Delete this run and its report?')) {
+                      await api('run/' + run.id, undefined, 'DELETE')
+                      navigate('Runs')
+                      await refresh()
+                    }
+                  })
+                }
+                rerun={(original) => guard(() => launch(undefined, run.id, original))}
+                runToHere={(n) => guard(() => runToHere(run.test.steps, n, undefined, run.id))}
+                control={(action) =>
+                  guard(async () => {
+                    await api('runs/' + run.id + '/' + action, {})
+                  })
+                }
+              />
+            ) : (
+              <>
+                <div className="row heading">
+                  <div>
+                    <h1>
+                      {page === 'Tests'
+                        ? 'Test library'
+                        : page === 'Runs'
+                          ? 'Test runs'
+                          : page === 'Cloud'
+                            ? 'Cloud'
+                            : page === 'Settings'
+                              ? 'Settings'
+                              : 'Environments'}
+                    </h1>
                     <p>
-                      Variables: {names.join(', ')}.{' '}
-                      {missing.length > 0 && (
-                        <span className="stop">
-                          Set {missing.join(', ')} in {selected?.name ?? 'an environment'} before
-                          running.
-                        </span>
-                      )}
+                      {page === 'Tests'
+                        ? 'Create, organise and run your browser tests.'
+                        : page === 'Runs'
+                          ? 'Review results and replay each step.'
+                          : page === 'Cloud'
+                            ? 'Share published versions through the cloud API.'
+                            : page === 'Settings'
+                              ? 'Manage appearance and workspace preferences.'
+                              : 'Choose where your tests run.'}
                     </p>
-                  )
-                )
-              })()}
-              <Versions api={api} draft={draft} />
-              <p>
-                Use test data only. Passwords and fields marked sensitive are recorded as variables.
-                Other recorded values and report snapshots may contain private information.
-              </p>
-            </>
-          ) : run ? (
-            <Report
-              key={run.id}
-              run={run}
-              env={selected}
-              back={() => navigate('Runs')}
-              discard={() =>
-                guard(async () => {
-                  if (confirm('Delete this run and its report?')) {
-                    await api('run/' + run.id, undefined, 'DELETE')
-                    navigate('Runs')
-                    await refresh()
-                  }
-                })
-              }
-              rerun={(original) => guard(() => launch(undefined, run.id, original))}
-              runToHere={(n) => guard(() => runToHere(run.test.steps, n, undefined, run.id))}
-              control={(action) =>
-                guard(async () => {
-                  await api('runs/' + run.id + '/' + action, {})
-                })
-              }
-            />
-          ) : (
-            <>
-              <div className="row heading">
-                <div>
-                  <h1>
-                    {page === 'Tests'
-                      ? 'Test library'
-                      : page === 'Runs'
-                        ? 'Test runs'
-                        : page === 'Cloud'
-                          ? 'Cloud'
-                          : page === 'Settings'
-                            ? 'Settings'
-                            : 'Environments'}
-                  </h1>
-                  <p>
-                    {page === 'Tests'
-                      ? 'Create, organise and run your browser tests.'
-                      : page === 'Runs'
-                        ? 'Review results and replay each step.'
-                        : page === 'Cloud'
-                          ? 'Share published versions through the cloud API.'
-                          : page === 'Settings'
-                            ? 'Manage appearance and workspace preferences.'
-                            : 'Choose where your tests run.'}
-                  </p>
-                </div>
-                <div className="grow" />
-                {page === 'Tests' ? (
-                  <button className="primary" onClick={() => openTest()}>
-                    <Plus /> New test
-                  </button>
-                ) : page === 'Environments' ? (
-                  <button
-                    className="primary"
-                    onClick={() => editEnv({ id: '', name: '', url: '' })}
-                  >
-                    <Plus /> Add environment
-                  </button>
-                ) : null}
-              </div>
-              {page === 'Tests' && (() => {
-                const activeTests = state.tests.filter((t) => !t.archived)
-                const latestByTest = new Map<string, Summary>()
-                for (const r of state.runs) {
-                  if (selected && r.env.id !== selected.id) continue
-                  if (!latestByTest.has(r.test.id)) latestByTest.set(r.test.id, r)
-                }
-                let passing = 0,
-                  failing = 0
-                for (const t of activeTests) {
-                  const st = latestByTest.get(t.id)?.status
-                  if (st === 'Passed') passing++
-                  else if (st === 'Failed') failing++
-                }
-                const published = activeTests.filter((t) => t.published).length
-                return (
-                  <div className="stats" aria-label="Workspace overview">
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Active tests</div>
-                      <div className="stat-value">{activeTests.length}</div>
-                      <div className="stat-meta">
-                        <span className="badge neutral">{published} published</span>
-                        <span>in library</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Passing</div>
-                      <div className="stat-value">{passing}</div>
-                      <div className="stat-meta">
-                        <span className="badge lime">
-                          {activeTests.length
-                            ? Math.round((passing / activeTests.length) * 100) + '%'
-                            : '0%'}
-                        </span>
-                        <span>on {selected?.name ?? 'current env'}</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Failing</div>
-                      <div className="stat-value">{failing}</div>
-                      <div className="stat-meta">
-                        <span className={failing ? 'badge rose' : 'badge neutral'}>
-                          {failing ? 'Needs attention' : 'All clear'}
-                        </span>
-                        <span>latest run</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Total runs</div>
-                      <div className="stat-value">{state.runs.length}</div>
-                      <div className="stat-meta">
-                        <span className="badge neutral">{state.envs.length} envs</span>
-                        <span>configured</span>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })()}
-              {page === 'Runs' && (() => {
-                const finished = state.runs.filter((r) => !active(r))
-                const passedCount = finished.filter((r) => r.status === 'Passed').length
-                const activeCount = state.runs.length - finished.length
-                const rate = finished.length
-                  ? Math.round((passedCount / finished.length) * 100) + '%'
-                  : '—'
-                return (
-                  <div className="stats" aria-label="Runs overview">
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Total runs</div>
-                      <div className="stat-value">{state.runs.length}</div>
-                      <div className="stat-meta">
-                        <span className="badge neutral">{finished.length} completed</span>
-                        <span>recorded</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Pass rate</div>
-                      <div className="stat-value">{rate}</div>
-                      <div className="stat-meta">
-                        <span className="badge lime">{passedCount} passed</span>
-                        <span>across all envs</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">Open failures</div>
-                      <div className="stat-value">{failed.length}</div>
-                      <div className="stat-meta">
-                        <span className={failed.length ? 'badge rose' : 'badge neutral'}>
-                          {failed.length ? 'Retryable' : 'None'}
-                        </span>
-                        <span>latest per test</span>
-                      </div>
-                    </div>
-                    <div className="stat">
-                      <hr />
-                      <div className="stat-label">In progress</div>
-                      <div className="stat-value">{activeCount}</div>
-                      <div className="stat-meta">
-                        <span className={activeCount ? 'badge sky' : 'badge neutral'}>
-                          {activeCount ? 'Active' : 'Idle'}
-                        </span>
-                        <span>local runner</span>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })()}
-              {page === 'Runs' && (
-                <div className="row toolbar">
-                  <div className="search">
-                    <Search />
-                    <input
-                      placeholder="Search runs…"
-                      value={search}
-                      onChange={(e) => filter(e.target.value)}
-                    />
                   </div>
                   <div className="grow" />
-                  <button
-                    disabled={!failed.length}
-                    title="Retry the latest failed run for each filtered test and environment"
-                    onClick={() =>
-                      guard(async () => {
-                        for (const r of failed) await api('runs', { parent: r.id })
-                        filter('')
-                        await refresh()
-                      })
+                  {page === 'Tests' ? (
+                    <button className="primary" onClick={() => openTest()}>
+                      <Plus /> New test
+                    </button>
+                  ) : page === 'Environments' ? (
+                    <button
+                      className="primary"
+                      onClick={() => editEnv({ id: '', name: '', url: '' })}
+                    >
+                      <Plus /> Add environment
+                    </button>
+                  ) : null}
+                </div>
+                {page === 'Tests' &&
+                  (() => {
+                    const activeTests = state.tests.filter((t) => !t.archived)
+                    const latestByTest = new Map<string, Summary>()
+                    for (const r of state.runs) {
+                      if (selected && r.env.id !== selected.id) continue
+                      if (!latestByTest.has(r.test.id)) latestByTest.set(r.test.id, r)
                     }
-                  >
-                    <RotateCcw />
-                    Retry failures ({failed.length})
-                  </button>
-                </div>
-              )}
-              {page === 'Tests' ? (
-                <Library
-                  api={api}
-                  tests={state.tests}
-                  runs={state.runs}
-                  env={selected?.id}
-                  guard={guard}
-                  refresh={async () => void (await refresh())}
-                  open={openTest}
-                  run={(id) => launch(id)}
-                  report={async (id) => {
-                    view(await openReport(id))
-                    go('Runs')
-                  }}
-                  runAll={async (ids) => {
-                    for (const id of ids) await api('runs', { test: id, env: selected.id })
-                    navigate('Runs')
-                    await refresh()
-                  }}
-                />
-              ) : page === 'Cloud' ? (
-                <CloudPage
-                  api={api}
-                  guard={guard}
-                  refresh={async () => void (await refresh())}
-                  link={link}
-                />
-              ) : page === 'Settings' ? (
-                <div className="settings">
-                  <hr />
-                  <section className="settings-section">
-                    <div className="settings-info">
-                      <h2>Appearance</h2>
-                      <p>
-                        Choose how Mellow looks. System automatically matches your device light or
-                        dark mode.
-                      </p>
-                    </div>
-                    <div className="settings-control">
-                      <div className="theme-picker" role="radiogroup" aria-label="Color theme">
-                        {(
-                          [
-                            ['system', 'System', 'Match OS setting', Monitor],
-                            ['light', 'Light', 'Always light', Sun],
-                            ['dark', 'Dark', 'Always dark', Moon],
-                          ] as const
-                        ).map(([value, title, desc, Icon]) => (
-                          <button
-                            key={value}
-                            type="button"
-                            role="radio"
-                            aria-checked={theme === value}
-                            className={'theme-option' + (theme === value ? ' selected' : '')}
-                            onClick={() => setTheme(value)}
-                          >
-                            <Icon />
-                            <strong>{title}</strong>
-                            <span>{desc}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </section>
-                  <hr />
-                  <section className="settings-section">
-                    <div className="settings-info">
-                      <h2>Workspace</h2>
-                      <p>Active target environment and local browser runner status.</p>
-                    </div>
-                    <div className="settings-control">
-                      <div className="settings-row">
-                        <div>
-                          <strong>Active environment</strong>
-                          <span>{selected?.url || 'No environment configured'}</span>
+                    let passing = 0,
+                      failing = 0
+                    for (const t of activeTests) {
+                      const st = latestByTest.get(t.id)?.status
+                      if (st === 'Passed') passing++
+                      else if (st === 'Failed') failing++
+                    }
+                    const published = activeTests.filter((t) => t.published).length
+                    return (
+                      <div className="stats" aria-label="Workspace overview">
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Active tests</div>
+                          <div className="stat-value">{activeTests.length}</div>
+                          <div className="stat-meta">
+                            <span className="badge neutral">{published} published</span>
+                            <span>in library</span>
+                          </div>
                         </div>
-                        <select
-                          aria-label="Default environment"
-                          disabled={lock}
-                          value={selected?.id || ''}
-                          onChange={(e) => choose(e.target.value)}
-                        >
-                          {state.envs.map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {e.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="settings-row">
-                        <div>
-                          <strong>Browser runner</strong>
-                          <span>
-                            <LocalBrowser api={api} fallback="Chromium runner" />
-                          </span>
-                        </div>
-                        <span className={running ? 'badge sky' : 'badge lime'}>
-                          {running ? 'Running' : 'Ready'}
-                        </span>
-                      </div>
-                      {Object.keys(breaks).length > 0 && (
-                        <div className="settings-row">
-                          <div>
-                            <strong>Saved breakpoints</strong>
-                            <span>
-                              {Object.values(breaks).reduce((n, list) => n + list.length, 0)} across{' '}
-                              {Object.keys(breaks).length} test
-                              {Object.keys(breaks).length === 1 ? '' : 's'}
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Passing</div>
+                          <div className="stat-value">{passing}</div>
+                          <div className="stat-meta">
+                            <span className="badge lime">
+                              {activeTests.length
+                                ? Math.round((passing / activeTests.length) * 100) + '%'
+                                : '0%'}
                             </span>
+                            <span>on {selected?.name ?? 'current env'}</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setBreaks({})
-                              try {
-                                localStorage.removeItem(BREAKPOINTS)
-                              } catch {}
-                            }}
-                          >
-                            Clear all
-                          </button>
                         </div>
-                      )}
-                    </div>
-                  </section>
-                </div>
-              ) : (
-                <div className="table">
-                  {page === 'Runs' ? (
-                    <>
-                      <div className="tr th">
-                        <span>Test name</span>
-                        <span>Result</span>
-                        <span>Started</span>
-                        <span>Duration</span>
-                      </div>
-                      {runs.map((r) => (
-                        <button
-                          key={r.id}
-                          className="tr"
-                          onClick={() => guard(async () => view(await openReport(r.id)))}
-                        >
-                          <div>
-                            {r.test.name}
-                            <label>
-                              {r.env.name} · {ranLabel(r)}
-                            </label>
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Failing</div>
+                          <div className="stat-value">{failing}</div>
+                          <div className="stat-meta">
+                            <span className={failing ? 'badge rose' : 'badge neutral'}>
+                              {failing ? 'Needs attention' : 'All clear'}
+                            </span>
+                            <span>latest run</span>
                           </div>
-                          <Status run={r} />
-                          <span>{date(r.created)}</span>
-                          <span>
-                            {ms(r.duration)} <ChevronRight />
-                          </span>
-                        </button>
-                      ))}
-                      {!runs.length && (
-                        <p className="empty">
-                          No runs found. Run a test from the library to see its report.
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    state.envs.map((e) => (
-                      <div className="row env" key={e.id}>
-                        <Globe2 />
-                        <div className="grow">
-                          {e.name}
-                          <label>{e.url}</label>
                         </div>
-                        {!builtIn.includes(e.id) && (
-                          <>
-                            <button title="Edit environment" onClick={() => editEnv(e)}>
-                              <Pencil />
-                            </button>
-                            <button title="Delete environment" onClick={() => remove('env', e)}>
-                              <Trash2 />
-                            </button>
-                          </>
-                        )}
-                        <button onClick={() => choose(e.id)}>
-                          {selected?.id === e.id ? (
-                            <>
-                              <Check />
-                              Selected
-                            </>
-                          ) : (
-                            'Use environment'
-                          )}
-                        </button>
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Total runs</div>
+                          <div className="stat-value">{state.runs.length}</div>
+                          <div className="stat-meta">
+                            <span className="badge neutral">{state.envs.length} envs</span>
+                            <span>configured</span>
+                          </div>
+                        </div>
                       </div>
-                    ))
-                  )}
-                </div>
-              )}
-              {page === 'Tests' &&
-                state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
-                  <div className="tip">
-                    <Activity />
-                    <div>
-                      <strong>Try a failed run</strong>
-                      <p>
-                        Run the notebook test on Demo · Staging. Inspect the failed basket request,
-                        then rerun on Demo · Fixed.
-                      </p>
+                    )
+                  })()}
+                {page === 'Runs' &&
+                  (() => {
+                    const finished = state.runs.filter((r) => !active(r))
+                    const passedCount = finished.filter((r) => r.status === 'Passed').length
+                    const activeCount = state.runs.length - finished.length
+                    const rate = finished.length
+                      ? Math.round((passedCount / finished.length) * 100) + '%'
+                      : '—'
+                    return (
+                      <div className="stats" aria-label="Runs overview">
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Total runs</div>
+                          <div className="stat-value">{state.runs.length}</div>
+                          <div className="stat-meta">
+                            <span className="badge neutral">{finished.length} completed</span>
+                            <span>recorded</span>
+                          </div>
+                        </div>
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Pass rate</div>
+                          <div className="stat-value">{rate}</div>
+                          <div className="stat-meta">
+                            <span className="badge lime">{passedCount} passed</span>
+                            <span>across all envs</span>
+                          </div>
+                        </div>
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">Open failures</div>
+                          <div className="stat-value">{failed.length}</div>
+                          <div className="stat-meta">
+                            <span className={failed.length ? 'badge rose' : 'badge neutral'}>
+                              {failed.length ? 'Retryable' : 'None'}
+                            </span>
+                            <span>latest per test</span>
+                          </div>
+                        </div>
+                        <div className="stat">
+                          <hr />
+                          <div className="stat-label">In progress</div>
+                          <div className="stat-value">{activeCount}</div>
+                          <div className="stat-meta">
+                            <span className={activeCount ? 'badge sky' : 'badge neutral'}>
+                              {activeCount ? 'Active' : 'Idle'}
+                            </span>
+                            <span>local runner</span>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()}
+                {page === 'Runs' && (
+                  <div className="row toolbar">
+                    <div className="search">
+                      <Search />
+                      <input
+                        placeholder="Search runs…"
+                        value={search}
+                        onChange={(e) => filter(e.target.value)}
+                      />
                     </div>
+                    <div className="grow" />
+                    <button
+                      disabled={!failed.length}
+                      title="Retry the latest failed run for each filtered test and environment"
+                      onClick={() =>
+                        guard(async () => {
+                          for (const r of failed) await api('runs', { parent: r.id })
+                          filter('')
+                          await refresh()
+                        })
+                      }
+                    >
+                      <RotateCcw />
+                      Retry failures ({failed.length})
+                    </button>
                   </div>
                 )}
-            </>
-          )}
+                {page === 'Tests' ? (
+                  <Library
+                    api={api}
+                    tests={state.tests}
+                    runs={state.runs}
+                    env={selected?.id}
+                    guard={guard}
+                    refresh={async () => void (await refresh())}
+                    open={openTest}
+                    run={(id) => launch(id)}
+                    report={async (id) => {
+                      view(await openReport(id))
+                      go('Runs')
+                    }}
+                    runAll={async (ids) => {
+                      for (const id of ids) await api('runs', { test: id, env: selected.id })
+                      navigate('Runs')
+                      await refresh()
+                    }}
+                  />
+                ) : page === 'Cloud' ? (
+                  <CloudPage
+                    api={api}
+                    guard={guard}
+                    refresh={async () => void (await refresh())}
+                    link={link}
+                  />
+                ) : page === 'Settings' ? (
+                  <div className="settings">
+                    <hr />
+                    <section className="settings-section">
+                      <div className="settings-info">
+                        <h2>Appearance</h2>
+                        <p>
+                          Choose how Mellow looks. System automatically matches your device light or
+                          dark mode.
+                        </p>
+                      </div>
+                      <div className="settings-control">
+                        <div className="theme-picker" role="radiogroup" aria-label="Color theme">
+                          {(
+                            [
+                              ['system', 'System', 'Match OS setting', Monitor],
+                              ['light', 'Light', 'Always light', Sun],
+                              ['dark', 'Dark', 'Always dark', Moon],
+                            ] as const
+                          ).map(([value, title, desc, Icon]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              role="radio"
+                              aria-checked={theme === value}
+                              className={'theme-option' + (theme === value ? ' selected' : '')}
+                              onClick={() => setTheme(value)}
+                            >
+                              <Icon />
+                              <strong>{title}</strong>
+                              <span>{desc}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+                    <hr />
+                    <section className="settings-section">
+                      <div className="settings-info">
+                        <h2>Workspace</h2>
+                        <p>Active target environment and local browser runner status.</p>
+                      </div>
+                      <div className="settings-control">
+                        <div className="settings-row">
+                          <div>
+                            <strong>Active environment</strong>
+                            <span>{selected?.url || 'No environment configured'}</span>
+                          </div>
+                          <select
+                            aria-label="Default environment"
+                            disabled={lock}
+                            value={selected?.id || ''}
+                            onChange={(e) => choose(e.target.value)}
+                          >
+                            {state.envs.map((e) => (
+                              <option key={e.id} value={e.id}>
+                                {e.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="settings-row">
+                          <div>
+                            <strong>Browser runner</strong>
+                            <span>
+                              <LocalBrowser api={api} fallback="Chromium runner" />
+                            </span>
+                          </div>
+                          <span className={running ? 'badge sky' : 'badge lime'}>
+                            {running ? 'Running' : 'Ready'}
+                          </span>
+                        </div>
+                        {Object.keys(breaks).length > 0 && (
+                          <div className="settings-row">
+                            <div>
+                              <strong>Saved breakpoints</strong>
+                              <span>
+                                {Object.values(breaks).reduce((n, list) => n + list.length, 0)}{' '}
+                                across {Object.keys(breaks).length} test
+                                {Object.keys(breaks).length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBreaks({})
+                                try {
+                                  localStorage.removeItem(BREAKPOINTS)
+                                } catch {}
+                              }}
+                            >
+                              Clear all
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+                ) : (
+                  <div className="table">
+                    {page === 'Runs' ? (
+                      <>
+                        <div className="tr th">
+                          <span>Test name</span>
+                          <span>Result</span>
+                          <span>Started</span>
+                          <span>Duration</span>
+                        </div>
+                        {runs.map((r) => (
+                          <button
+                            key={r.id}
+                            className="tr"
+                            onClick={() => guard(async () => view(await openReport(r.id)))}
+                          >
+                            <div>
+                              {r.test.name}
+                              <label>
+                                {r.env.name} · {ranLabel(r)}
+                              </label>
+                            </div>
+                            <Status run={r} />
+                            <span>{date(r.created)}</span>
+                            <span>
+                              {ms(r.duration)} <ChevronRight />
+                            </span>
+                          </button>
+                        ))}
+                        {!runs.length && (
+                          <p className="empty">
+                            No runs found. Run a test from the library to see its report.
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      state.envs.map((e) => (
+                        <div className="row env" key={e.id}>
+                          <Globe2 />
+                          <div className="grow">
+                            {e.name}
+                            <label>{e.url}</label>
+                          </div>
+                          {!builtIn.includes(e.id) && (
+                            <>
+                              <button title="Edit environment" onClick={() => editEnv(e)}>
+                                <Pencil />
+                              </button>
+                              <button title="Delete environment" onClick={() => remove('env', e)}>
+                                <Trash2 />
+                              </button>
+                            </>
+                          )}
+                          <button onClick={() => choose(e.id)}>
+                            {selected?.id === e.id ? (
+                              <>
+                                <Check />
+                                Selected
+                              </>
+                            ) : (
+                              'Use environment'
+                            )}
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+                {page === 'Tests' &&
+                  state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
+                    <div className="tip">
+                      <Activity />
+                      <div>
+                        <strong>Try a failed run</strong>
+                        <p>
+                          Run the notebook test on Demo · Staging. Inspect the failed basket
+                          request, then rerun on Demo · Fixed.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+              </>
+            )}
           </main>
         </div>
       </div>
@@ -2117,4 +2160,5 @@ function CheckPanel({
     </section>
   )
 }
+syncDesktopClasses()
 createRoot(document.getElementById('root')!).render(<App />)
