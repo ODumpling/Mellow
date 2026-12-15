@@ -1,4 +1,11 @@
-import { chromium, type Browser, type Locator, type Page, type Request } from 'playwright'
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Locator,
+  type Page,
+  type Request,
+} from 'playwright'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -253,6 +260,15 @@ export type Control = {
   breakpoints?: Set<string>
   /** Local debugger, Run to here: pause after this step. */
   through?: string
+  /** Cloud workers: run in a fresh context of this already open browser, which stays open.
+   * Without it, the run launches and closes its own browser. */
+  shared?: Browser
+  /** The run's browser context, closed when the run ends. Set by execute. */
+  context?: BrowserContext
+  /** Prepares the fresh context before its page opens, e.g. to restrict hosts. */
+  prepare?: (context: BrowserContext) => Promise<void>
+  /** Awaited before each enabled step executes, e.g. to record durably that execution began. */
+  beforeStep?: (s: Step) => Promise<void>
 }
 export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
@@ -268,9 +284,16 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     save()
     // The runner consumes the same validated definition the editor saves.
     const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
-    const browser = (ctrl.browser = await chromium.launch())
+    const browser = ctrl.shared ?? (ctrl.browser = await chromium.launch())
     if (ctrl.cancel) return
-    const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
+    const context = (ctrl.context = await browser.newContext({
+      viewport: { width: 1100, height: 680 },
+      // Requests a service worker serves bypass routing, so shared (cloud) workers block them to
+      // keep the host allow list complete.
+      ...(ctrl.shared ? { serviceWorkers: 'block' as const } : {}),
+    }))
+    await ctrl.prepare?.(context)
+    const p = await context.newPage()
     p.setDefaultTimeout(timeouts.step)
     p.on('request', (req) => {
       if (r.requests.length >= 2000) {
@@ -339,6 +362,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
         r.status = 'Running'
       }
       if (ctrl.cancel) break
+      await ctrl.beforeStep?.(s)
       i = r.frames.length
       const frame: Frame = { step: s.id, start: now(), end: 0 }
       r.frames.push(frame)
@@ -390,7 +414,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
   } finally {
     i = r.frames.length
     closing = true
-    await ctrl.browser?.close().catch(() => {})
+    await ctrl.context?.close().catch(() => {})
+    if (!ctrl.shared) await ctrl.browser?.close().catch(() => {})
     for (const item of pending.values()) if (item.end === undefined) item.interrupted = true
     if (ctrl.cancel) {
       r.status = 'Cancelled'

@@ -13,7 +13,8 @@
     "browser": "playwright install chromium",
     "smoke": "MELLOW_SMOKE=1 npm run desktop",
     "bench": "tsx bench/capture.ts",
-    "cloud": "tsx cloud/index.ts"
+    "cloud": "tsx cloud/index.ts",
+    "cloud:worker": "tsx cloud/worker.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
