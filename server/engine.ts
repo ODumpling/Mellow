@@ -10,6 +10,7 @@ import {
   type Run,
   type RequestInfo,
 } from '../src/model.ts'
+import { outcome, quote, requestOutcome, short } from '../src/checks.ts'
 import {
   createStep,
   describeTarget,
@@ -18,6 +19,7 @@ import {
   resolve,
   stepDraft,
   target,
+  variablesIn,
   type Step,
   type Target,
 } from '../src/definition.ts'
@@ -70,9 +72,37 @@ async function find(p: Page, t: Target, left: () => number, frame?: Frame) {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+// Fields whose values never appear in reports. Same list as the recorder (server/capture.js).
+const sensitive =
+  'input[type=password],[autocomplete*=password],[autocomplete^=cc-],[autocomplete=one-time-code],[data-private],[data-sensitive]'
+
+/** Waits until the target matches exactly `n` elements. Uses Playwright waits, never sleeps. */
+async function reachCount(el: Locator, n: number, left: () => number) {
+  for (;;) {
+    if (n > 0) await el.nth(n - 1).waitFor({ state: 'attached', timeout: left() })
+    await el.nth(n).waitFor({ state: 'detached', timeout: left() })
+    if ((await el.count()) === n) return
+  }
+}
+
+/** A field's current value: selected option labels for a select, text for other elements. */
+const fieldValue = (e: Element) =>
+  e instanceof HTMLSelectElement
+    ? [...e.selectedOptions].map((o) => o.label).join('\n')
+    : e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement
+      ? e.value
+      : (e.textContent ?? '')
+
+/** Records a check's expected and actual values on the frame and fails when they differ. */
+function report(frame: Frame | undefined, expected: string, actual: string, passed: boolean) {
+  if (frame) Object.assign(frame, { expected, actual })
+  if (!passed) throw Error(outcome(expected, actual))
+}
+
 /**
- * Performs one step within a bounded time. Sets `frame.matches` for element steps. Values resolve
- * `{{name}}` references from `vars`.
+ * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
+ * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
+ * `vars`. Check request steps read the requests captured so far in `requests`.
  */
 export async function perform(
   p: Page,
@@ -80,18 +110,69 @@ export async function perform(
   base: string,
   frame?: Frame,
   vars?: Record<string, string>,
+  requests?: readonly RequestInfo[],
 ) {
   const deadline = Date.now() + timeouts.step
   const left = () => Math.max(1, deadline - Date.now())
+  if (s.action === 'Check request') {
+    if (!requests) throw Error('Request checks need request capture')
+    for (;;) {
+      if (p.isClosed()) throw Error('The browser closed')
+      const o = requestOutcome(s, requests, base)
+      if (o.passed || o.settled || Date.now() >= deadline)
+        return report(frame, o.expected, o.actual, o.passed)
+      // Re-evaluate when any request completes or fails, until the deadline.
+      await Promise.race([
+        p.waitForEvent('response', { timeout: left() }).catch(() => {}),
+        p.waitForEvent('requestfailed', { timeout: left() }).catch(() => {}),
+      ])
+    }
+  }
   if (isPageStep(s)) {
     const url = address(base, s.target)
     if (s.action === 'Open')
       await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
-    else await p.waitForURL(url, { timeout: left() })
+    else {
+      const seen = () => {
+        const u = new URL(p.url())
+        return short(u.origin + u.pathname, base)
+      }
+      const passed = await p.waitForURL(url, { timeout: left() }).then(
+        () => true,
+        (e) => {
+          if (p.isClosed()) throw e
+          return false
+        },
+      )
+      report(frame, short(url, base), seen(), passed)
+    }
     return
   }
   const value = () => resolve(s.value, vars)
-  const el = await find(p, s.target, left, frame)
+  if (s.action === 'Check count') {
+    // Count targets may match any number of elements, so the exactly-one rule does not apply.
+    const el = locate(p, s.target)
+    const expected = Number(s.value)
+    const passed = await reachCount(el, expected, left).then(
+      () => true,
+      (e) => {
+        if (p.isClosed()) throw e
+        return false
+      },
+    )
+    return report(frame, String(expected), String(await el.count()), passed)
+  }
+  let el: Locator
+  try {
+    el = await find(p, s.target, left, frame)
+  } catch (e) {
+    if (frame && s.action.startsWith('Check'))
+      Object.assign(frame, {
+        expected: s.action === 'Check visible' ? 'visible' : quote(s.value),
+        actual: frame.matches ? frame.matches + ' elements' : 'no element',
+      })
+    throw e
+  }
   switch (s.action) {
     case 'Click':
       await el.click({ timeout: left() })
@@ -105,20 +186,57 @@ export async function perform(
     case 'Press':
       await el.press(value(), { timeout: left() })
       break
-    case 'Check visible':
-      await el.waitFor({ state: 'visible', timeout: left() })
+    case 'Check visible': {
+      const passed = await el.waitFor({ state: 'visible', timeout: left() }).then(
+        () => true,
+        () => false,
+      )
+      report(frame, 'visible', passed ? 'visible' : 'hidden', passed)
       break
+    }
     case 'Check text': {
       const expected = value()
-      try {
-        await el
-          .filter({ hasText: new RegExp(escape(expected)) })
-          .waitFor({ state: 'attached', timeout: left() })
-      } catch {
-        const actual = await el.innerText({ timeout: 500 }).catch(() => '')
-        // The unresolved value keeps variable contents out of the report.
-        throw Error('Expected “' + s.value + '” · Saw “' + actual.slice(0, 160) + '”')
-      }
+      const passed = await el
+        .filter({ hasText: new RegExp(escape(expected)) })
+        .waitFor({ state: 'attached', timeout: left() })
+        .then(
+          () => true,
+          () => false,
+        )
+      const actual = await el.innerText({ timeout: 500 }).catch(() => '')
+      // The unresolved value keeps variable contents out of the report.
+      report(frame, quote(s.value), quote(actual), passed)
+      break
+    }
+    case 'Check value': {
+      const expected = value()
+      const field = await el.elementHandle({ timeout: left() })
+      // Same reading as fieldValue, inlined because page functions cannot share code.
+      const passed = await p
+        .waitForFunction(
+          ([e, v]) =>
+            (e instanceof HTMLSelectElement
+              ? [...e.selectedOptions].map((o) => o.label).join('\n')
+              : e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement
+                ? e.value
+                : (e.textContent ?? '')) === v,
+          [field, expected] as const,
+          { timeout: left() },
+        )
+        .then(
+          () => true,
+          () => false,
+        )
+      const actual = await el.evaluate(fieldValue).catch(() => '')
+      // Variable contents and sensitive fields stay out of the report.
+      const hidden =
+        variablesIn(s.value).length > 0 || (await el.evaluate((e, q) => e.matches(q), sensitive))
+      report(
+        frame,
+        quote(s.value),
+        hidden ? (passed ? quote(s.value) : 'a different value') : quote(actual),
+        passed,
+      )
     }
   }
 }
@@ -213,7 +331,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url, frame, ctrl.variables)
+        await perform(p, s, r.env.url, frame, ctrl.variables, r.requests)
       } catch (e) {
         if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
       }
@@ -329,8 +447,9 @@ export async function preview(p: Page, t: Target) {
 
 /**
  * Opens a browser at the state before `steps[index]` by replaying the earlier steps, then lets the
- * tester pick an element. Picks update `state` with candidate targets and preview the preferred one.
- * Nothing is saved here: the editor saves a chosen target only after the tester confirms it.
+ * tester pick an element. With `index` equal to `steps.length` it replays every step so the tester
+ * can pick an element for a new check. Picks update `state` with candidate targets and preview the
+ * preferred one. Nothing is saved here: the editor saves a choice only after the tester confirms it.
  */
 export async function openPicker(
   base: string,
@@ -342,7 +461,8 @@ export async function openPicker(
   vars?: Record<string, string>,
 ) {
   const s = steps[index]
-  if (!s || isPageStep(s)) throw Error('Choose a step that targets an element')
+  if (index !== steps.length && (!s || isPageStep(s)))
+    throw Error('Choose a step that targets an element')
   const browser = await chromium.launch({ headless })
   try {
     const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
@@ -354,7 +474,8 @@ export async function openPicker(
       })
     for (const [i, earlier] of steps.slice(0, index).entries())
       try {
-        await perform(p, earlier, base, undefined, vars)
+        // Request checks only read captured requests, which the picker does not record.
+        if (earlier.action !== 'Check request') await perform(p, earlier, base, undefined, vars)
       } catch (e) {
         throw Error(
           'Step ' +
@@ -364,14 +485,14 @@ export async function openPicker(
         )
       }
     let latest = 0
-    await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown) => {
+    await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown, sample: unknown) => {
       if (frame !== p.mainFrame() || !Array.isArray(raw)) return
       const pick = ++latest
       const candidates: Candidate[] = []
       for (const c of raw.slice(0, 6)) {
         const parsed = target.safeParse(c)
         // Text is what a Check text step verifies, so it makes a poor target for one.
-        if (!parsed.success || (s.action === 'Check text' && parsed.data.by === 'text')) continue
+        if (!parsed.success || (s?.action === 'Check text' && parsed.data.by === 'text')) continue
         const matches = await locate(p, parsed.data)
           .count()
           .catch(() => 0)
@@ -379,7 +500,16 @@ export async function openPicker(
       }
       if (pick !== latest || !candidates.length) return
       const unique = candidates.findIndex((c) => c.matches === 1)
-      Object.assign(state, { status: 'picked', candidates, choice: Math.max(0, unique) })
+      const read = sample && typeof sample === 'object' ? (sample as Record<string, unknown>) : {}
+      Object.assign(state, {
+        status: 'picked',
+        candidates,
+        choice: Math.max(0, unique),
+        sample: {
+          text: typeof read.text === 'string' ? read.text.slice(0, 500) : '',
+          value: typeof read.value === 'string' ? read.value.slice(0, 4000) : undefined,
+        },
+      })
       await preview(p, candidates[state.choice!]).catch(() => {})
     })
     for (const name of ['locator.js', 'picker.js']) {

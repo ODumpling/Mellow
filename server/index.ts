@@ -327,14 +327,20 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     await recording?.close()
     return steps
   })
-  // Repair picker: replay the steps before a broken step in a visible browser and pick a new target.
-  // The service never saves the pick; the editor saves it after the tester confirms.
+  // Picker: replay the steps before a broken step in a visible browser and pick a new target, or,
+  // without `step`, replay every step and pick an element for a new check. The service never saves
+  // the pick; the editor saves it after the tester confirms.
   app.post('/api/picker', async (req) => {
     if (pickerState || recording || starting) throw Error('Close the open browser first')
     const body = z
-      .object({ env: z.string(), steps: z.array(step).min(1).max(200), step: z.string() })
+      .object({
+        env: z.string(),
+        steps: z.array(step).min(1).max(200),
+        step: z.string().optional(),
+      })
       .parse(req.body)
-    const index = body.steps.findIndex((s) => s.id === body.step)
+    const index =
+      body.step === undefined ? body.steps.length : body.steps.findIndex((s) => s.id === body.step)
     const env = get<Env>('env', body.env)
     const state: PickerState = (pickerState = { step: body.step, status: 'opening' })
     try {

@@ -37,7 +37,7 @@ import {
   TriangleAlert,
   Crosshair,
 } from 'lucide-react'
-import { active, type Run, type Env, type PickerState, type Summary } from './model'
+import { active, type Frame, type Run, type Env, type PickerState, type Summary } from './model'
 import {
   SCHEMA_VERSION,
   actions,
@@ -46,7 +46,9 @@ import {
   isPageAction,
   isPageStep,
   locatorKinds,
+  methods,
   parseDefinition,
+  literal,
   variable,
   variableName,
   variablesIn,
@@ -54,8 +56,10 @@ import {
   type LocatorKind,
   type Step,
   type StepDraft,
+  type Target,
   type Test,
 } from './definition'
+import { expectedRequest, outcome } from './checks'
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
@@ -154,10 +158,31 @@ function storedBreakpoints(): Record<string, string[]> {
   }
 }
 type RunOptions = { breakpoints?: string[]; through?: string; confirmed?: boolean }
-const blank = (action: Action = 'Click'): StepDraft =>
-  isPageAction(action)
-    ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
-    : { action: action as 'Click', target: { by: 'text', value: '' }, value: '' }
+const blank = (action: Action = 'Click', element: Target = { by: 'text', value: '' }): StepDraft =>
+  action === 'Check request'
+    ? { action, target: '', value: '200', method: 'POST' }
+    : action === 'Check count'
+      ? { action, target: element, value: '1' }
+      : isPageAction(action)
+        ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+        : { action: action as 'Click', target: element, value: '' }
+/** Placeholder for a step's value, or nothing when the action takes no value. */
+const valueHints: Partial<Record<Action, string>> = {
+  Fill: 'Value',
+  Select: 'Option',
+  Press: 'Key, e.g. Enter',
+  'Check text': 'Value',
+  'Check value': 'Expected value',
+  'Check count': 'Expected count',
+  'Check request': 'Status, e.g. 200 or 2xx',
+}
+/** Actions whose target is a path or URL. */
+const paths: Action[] = ['Open', 'Check URL']
+/** Actions whose value may refer to environment variables. */
+const templated: Action[] = ['Fill', 'Select', 'Press', 'Check text', 'Check value']
+/** Checks the picker can add for a picked element. */
+const elementChecks = ['Check visible', 'Check text', 'Check value', 'Check count'] as const
+type ElementCheck = (typeof elementChecks)[number]
 /** Read-only demo environments (server/index.ts). */
 const builtIn = ['demo', 'fixed', 'changed']
 const kinds: Record<LocatorKind, string> = {
@@ -443,6 +468,30 @@ function App() {
       await api('picker/close', {})
       await refresh()
     })
+  // Replays every step in a visible browser so the tester can pick an element to check.
+  const pickCheck = () =>
+    guard(async () => {
+      if (!draft) return
+      wait(true)
+      try {
+        await api('picker', { env: selected?.id, steps: parseDefinition(draft).steps })
+        await refresh()
+      } finally {
+        wait(false)
+      }
+    })
+  // Adds the check as the last step only now, after the tester confirms it.
+  const confirmCheck = (check: StepDraft) =>
+    guard(async () => {
+      if (!draft) return
+      const next = { ...draft, steps: [...draft.steps, createStep(check)] }
+      parseDefinition(next)
+      const saved = await api<Test>('tests', next)
+      await api('picker/close', {})
+      autosave.reset(saved)
+      edit(saved)
+      await refresh()
+    })
   // Saves the chosen target only now, after the tester confirms the previewed match.
   const confirmRepair = () =>
     guard(async () => {
@@ -647,7 +696,20 @@ function App() {
                       .join(', ') +
                     '.'}
               </p>
-              {state.picker && (
+              {state.picker && !state.picker.step && (
+                <CheckPanel
+                  picker={state.picker}
+                  choose={(choice) =>
+                    guard(async () => {
+                      await api('picker/choose', { choice })
+                      await refresh()
+                    })
+                  }
+                  cancel={closePicker}
+                  add={confirmCheck}
+                />
+              )}
+              {state.picker?.step && (
                 <RepairPanel
                   picker={state.picker}
                   steps={draft.steps}
@@ -699,11 +761,15 @@ function App() {
                           value={s.action}
                           onChange={(e) => {
                             const action = e.target.value as Action
-                            // Keep the target when switching between element actions.
-                            patch(
-                              isPageAction(action) === isPageAction(s.action)
-                                ? { action, value: '' }
-                                : blank(action),
+                            // Keep the target when switching between element actions, or
+                            // between Open and Check URL.
+                            const next = blank(action, isPageStep(s) ? undefined : s.target)
+                            if (paths.includes(action) && paths.includes(s.action))
+                              next.target = s.target
+                            change(
+                              draft.steps.map((v, j) =>
+                                j === i ? ({ ...next, id: s.id } as Step) : v,
+                              ),
                             )
                           }}
                         >
@@ -711,11 +777,31 @@ function App() {
                             <option key={a}>{a}</option>
                           ))}
                         </select>
+                        {s.action === 'Check request' && (
+                          <select
+                            aria-label="Method"
+                            value={s.method ?? ''}
+                            onChange={(e) =>
+                              patch({
+                                method: (e.target.value || undefined) as (typeof methods)[number],
+                              })
+                            }
+                          >
+                            <option value="">Any method</option>
+                            {methods.map((m) => (
+                              <option key={m}>{m}</option>
+                            ))}
+                          </select>
+                        )}
                         {isPageStep(s) ? (
                           <input
                             aria-label="Target"
                             className="grow"
-                            placeholder="Path or URL"
+                            placeholder={
+                              s.action === 'Check request'
+                                ? 'URL pattern, e.g. /basket/*'
+                                : 'Path or URL'
+                            }
                             value={s.target}
                             onChange={(e) => patch({ target: e.target.value })}
                           />
@@ -765,20 +851,22 @@ function App() {
                             />
                           </>
                         )}
-                        {['Check text', 'Fill', 'Select', 'Press'].includes(s.action) && (
+                        {valueHints[s.action] && (
+                          <input
+                            aria-label="Value"
+                            className={templated.includes(s.action) ? undefined : 'short'}
+                            placeholder={valueHints[s.action]}
+                            inputMode={
+                              ['Check count', 'Check request'].includes(s.action)
+                                ? 'numeric'
+                                : undefined
+                            }
+                            value={s.value}
+                            onChange={(e) => patch({ value: e.target.value })}
+                          />
+                        )}
+                        {templated.includes(s.action) && (
                           <>
-                            <input
-                              aria-label="Value"
-                              placeholder={
-                                s.action === 'Press'
-                                  ? 'Key, e.g. Enter'
-                                  : s.action === 'Select'
-                                    ? 'Option'
-                                    : 'Value'
-                              }
-                              value={s.value}
-                              onChange={(e) => patch({ value: e.target.value })}
-                            />
                             <button
                               title="Use variable"
                               onClick={() =>
@@ -860,12 +948,18 @@ function App() {
                     </Fragment>
                   )
                 })}
-                <button
-                  onClick={() => edit({ ...draft, steps: [...draft.steps, createStep(blank())] })}
-                >
-                  <Plus />
-                  Add step
-                </button>
+                <div className="row">
+                  <button
+                    onClick={() => edit({ ...draft, steps: [...draft.steps, createStep(blank())] })}
+                  >
+                    <Plus />
+                    Add step
+                  </button>
+                  <button onClick={pickCheck}>
+                    <Crosshair />
+                    Pick element to check
+                  </button>
+                </div>
               </fieldset>
               {(() => {
                 const names = variablesIn(...draft.steps.map((s) => s.value))
@@ -1316,7 +1410,12 @@ function Report({
                 <div className="grow">
                   {marks.has(s.id) && <i className="dot" title="Breakpoint" />}
                   {i + 1}. {s.action}
-                  <label>{describeTarget(s.target)}</label>
+                  <label>
+                    {s.action === 'Check request' ? expectedRequest(s) : describeTarget(s.target)}
+                  </label>
+                  {f?.error && f.expected !== undefined && (
+                    <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
+                  )}
                   {i === r.passed && <em className="Passed">Last success</em>}
                   {i === r.failed && <em className="Failed">First failure</em>}
                   {i === next && <em className="Paused">Paused before this step</em>}
@@ -1331,7 +1430,7 @@ function Report({
           })}
         </div>
         <div className="card viewer">
-          {frame?.error && <div className="error">{frame.error}</div>}
+          {frame && <Outcome frame={frame} />}
           <div className="screen">
             {frame?.image ? (
               <img src={'/images/' + frame.image} alt={'After step ' + (index + 1)} />
@@ -1397,6 +1496,65 @@ function Report({
     </>
   )
 }
+/**
+ * A step's result in the report. Checks show what they expected and what they saw, e.g.
+ * Expected 1 · Saw 0, plus any further error such as a target that needs repair.
+ */
+function Outcome({ frame }: { frame: Frame }) {
+  const shown = frame.expected !== undefined ? outcome(frame.expected, frame.actual ?? '') : ''
+  if (!shown) return frame.error ? <div className="error">{frame.error}</div> : null
+  return (
+    <div className={frame.error ? 'error check' : 'passed check'}>
+      <span>
+        Expected <b>{frame.expected}</b> · Saw <b>{frame.actual}</b>
+      </span>
+      {frame.error && frame.error !== shown && <span>{frame.error}</span>}
+    </div>
+  )
+}
+/** Picked element's candidate targets with their match counts. Choosing one previews it. */
+function Candidates({
+  picker,
+  choose,
+  many,
+}: {
+  picker: PickerState
+  choose: (choice: number) => void
+  /** The step may match several elements (count checks). */
+  many?: boolean
+}) {
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  if (!chosen) return null
+  return (
+    <>
+      <p>The browser highlights what the selected target matches.</p>
+      {picker.candidates!.map((c, i) => (
+        <label className="candidate" key={i}>
+          <input
+            type="radio"
+            name="candidate"
+            checked={i === picker.choice}
+            onChange={() => choose(i)}
+          />
+          <span className="grow">
+            {kinds[c.by]} · {describeTarget(c)}
+          </span>
+          <span className={c.matches === 1 || (many && c.matches) ? 'count' : 'count bad'}>
+            {c.matches} {c.matches === 1 ? 'match' : 'matches'}
+          </span>
+        </label>
+      ))}
+      {chosen.matches !== 1 && !(many && chosen.matches) && (
+        <p className="targetWarning" role="status">
+          <TriangleAlert />
+          {chosen.matches
+            ? 'This target matches ' + chosen.matches + ' elements. Choose one with 1 match.'
+            : 'This target matches nothing on this page.'}
+        </p>
+      )}
+    </>
+  )
+}
 /** Picker controls for repairing a step: choose a previewed target, then confirm or cancel. */
 function RepairPanel({
   picker,
@@ -1414,6 +1572,8 @@ function RepairPanel({
   const index = steps.findIndex((s) => s.id === picker.step)
   const step = steps[index]
   const chosen = picker.candidates?.[picker.choice ?? 0]
+  // A count check may match any number of elements; every other step needs exactly one.
+  const many = step?.action === 'Check count'
   return (
     <section className="repair" aria-label="Repair step">
       <h3>
@@ -1428,39 +1588,111 @@ function RepairPanel({
           there and may have changed application data.
         </p>
       ) : (
+        <Candidates picker={picker} choose={choose} many={many} />
+      )}
+      <div className="row">
+        <div className="grow" />
+        <button onClick={cancel}>Cancel</button>
+        <button
+          className="primary"
+          disabled={!step || !chosen || (many ? !chosen.matches : chosen.matches !== 1)}
+          onClick={confirm}
+        >
+          <Check /> Confirm and save
+        </button>
+      </div>
+    </section>
+  )
+}
+/**
+ * Picker controls for adding a check: pick an element in the browser, choose its target and the
+ * kind of check, adjust the expected value (prefilled from the element), then add it as the last
+ * step.
+ */
+function CheckPanel({
+  picker,
+  choose,
+  cancel,
+  add,
+}: {
+  picker: PickerState
+  choose: (choice: number) => void
+  cancel: () => void
+  add: (step: StepDraft) => void
+}) {
+  const chosen = picker.candidates?.[picker.choice ?? 0]
+  const [kind, setKind] = useState<ElementCheck>('Check visible')
+  const [typed, type] = useState<string>()
+  const sample = picker.sample
+  // Prefilled from the picked element until the tester edits it.
+  const prefill =
+    kind === 'Check count'
+      ? String(chosen?.matches ?? 1)
+      : kind === 'Check value'
+        ? (sample?.value ?? '')
+        : kind === 'Check text'
+          ? (sample?.text.split('\n')[0].trim().slice(0, 160) ?? '')
+          : ''
+  const expected = typed ?? prefill
+  useEffect(() => type(undefined), [kind, sample?.text, sample?.value, picker.choice])
+  const many = kind === 'Check count'
+  const ready = !!chosen && (many || chosen.matches === 1)
+  return (
+    <section className="repair" aria-label="Add a check">
+      <h3>
+        <Crosshair /> Add a check
+      </h3>
+      {picker.status === 'opening' ? (
+        <p>Opening Chromium and replaying every step…</p>
+      ) : !chosen ? (
+        <p>
+          Click the element to check in the Chromium window. The test's steps were replayed there
+          and may have changed application data.
+        </p>
+      ) : (
         <>
-          <p>The browser highlights what the selected target matches.</p>
-          {picker.candidates!.map((c, i) => (
-            <label className="candidate" key={i}>
+          <Candidates picker={picker} choose={choose} many={many} />
+          <div className="checkKinds" role="radiogroup" aria-label="Check">
+            {elementChecks.map((k) => (
+              <label key={k}>
+                <input type="radio" name="check" checked={k === kind} onChange={() => setKind(k)} />
+                {k}
+              </label>
+            ))}
+          </div>
+          {kind !== 'Check visible' && (
+            <div className="row">
               <input
-                type="radio"
-                name="candidate"
-                checked={i === picker.choice}
-                onChange={() => choose(i)}
+                aria-label="Expected"
+                className="grow"
+                placeholder={valueHints[kind]}
+                value={expected}
+                onChange={(e) => type(e.target.value)}
               />
-              <span className="grow">
-                {kinds[c.by]} · {describeTarget(c)}
-              </span>
-              <span className={c.matches === 1 ? 'count' : 'count bad'}>
-                {c.matches} {c.matches === 1 ? 'match' : 'matches'}
-              </span>
-            </label>
-          ))}
-          {chosen.matches !== 1 && (
-            <p className="targetWarning" role="status">
-              <TriangleAlert />
-              {chosen.matches
-                ? 'This target matches ' + chosen.matches + ' elements. Choose one with 1 match.'
-                : 'This target matches nothing on this page.'}
-            </p>
+            </div>
           )}
         </>
       )}
       <div className="row">
         <div className="grow" />
         <button onClick={cancel}>Cancel</button>
-        <button className="primary" disabled={!step || chosen?.matches !== 1} onClick={confirm}>
-          <Check /> Confirm and save
+        <button
+          className="primary"
+          disabled={!ready}
+          onClick={() => {
+            const { matches: _, ...target } = chosen!
+            add(
+              kind === 'Check count'
+                ? { action: kind, target, value: expected.trim() }
+                : {
+                    action: kind,
+                    target,
+                    value: kind === 'Check visible' ? '' : literal(expected),
+                  },
+            )
+          }}
+        >
+          <Check /> Add check
         </button>
       </div>
     </section>

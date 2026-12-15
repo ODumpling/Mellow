@@ -11,7 +11,8 @@ import { z } from 'zod'
 //   and run snapshots upgrade on service start.
 //
 // Versions: 0 unversioned. 1 stable step IDs. 2 variable references (`{{name}}`) in step values.
-// 3 structured element targets instead of target strings.
+// 3 structured element targets instead of target strings. Check value, Check count and
+// Check request were added to schema 3 as new step kinds, without changing existing steps.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
 export const SCHEMA_VERSION = 3
@@ -25,7 +26,10 @@ export const actions = [
   'Press',
   'Check text',
   'Check visible',
+  'Check value',
+  'Check count',
   'Check URL',
+  'Check request',
 ] as const
 export type Action = (typeof actions)[number]
 
@@ -34,9 +38,29 @@ export const stepId = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,64}$/, 'Step IDs use 1-64 letters, digits, - or _')
 
-/** Actions whose target is a path or URL. Every other action targets an element. */
-export const pageActions = ['Open', 'Check URL'] as const
-const elementActions = ['Click', 'Fill', 'Select', 'Press', 'Check text', 'Check visible'] as const
+/** Actions whose target is a path, URL or URL pattern. Every other action targets an element. */
+export const pageActions = ['Open', 'Check URL', 'Check request'] as const
+const elementActions = [
+  'Click',
+  'Fill',
+  'Select',
+  'Press',
+  'Check text',
+  'Check visible',
+  'Check value',
+] as const
+/** Read-only checks. Each one reports its expected and actual values. */
+export const checks = [
+  'Check text',
+  'Check visible',
+  'Check value',
+  'Check count',
+  'Check URL',
+  'Check request',
+] as const satisfies readonly Action[]
+export const isCheck = (a: Action) => (checks as readonly Action[]).includes(a)
+/** HTTP methods a Check request step can expect. Absent means any method. */
+export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 export const isPageAction = (a: Action) => (pageActions as readonly Action[]).includes(a)
 
 /**
@@ -69,7 +93,7 @@ export type Target = z.infer<typeof target>
 
 const value = z.string().max(4000)
 const pageStep = {
-  action: z.enum(pageActions),
+  action: z.enum(['Open', 'Check URL']),
   /** Path or URL, resolved against the environment. */
   target: z.string().trim().min(1, 'Enter a target for every step').max(2000),
   /** Unused. Empty. */
@@ -78,16 +102,40 @@ const pageStep = {
 const elementStep = {
   action: z.enum(elementActions),
   target,
-  /** Fill text, Select option(s), Press key or expected text for Check text. Empty otherwise.
-   * May contain variable references, see `resolve`. */
+  /** Fill text, Select option(s), Press key, expected text for Check text or expected value for
+   * Check value. Empty otherwise. May contain variable references, see `resolve`. */
   value,
+}
+/** Checks how many elements the target matches. Exempt from the exactly-one-match rule. */
+const countStep = {
+  action: z.literal('Check count'),
+  target,
+  /** Expected number of matching elements. */
+  value: z.string().regex(/^\d{1,4}$/, 'Enter the expected number of elements, e.g. 1'),
+}
+/** Checks that a request made so far in the test completed with the expected status. */
+const requestStep = {
+  action: z.literal('Check request'),
+  /** URL pattern: a path or URL resolved against the environment. `*` matches any characters. */
+  target: z.string().trim().min(1, 'Enter a URL pattern, e.g. /basket/*').max(2000),
+  /** Expected status, e.g. 200, or a class such as 2xx. */
+  value: z.string().regex(/^[1-5](\d\d|xx)$/, 'Enter a status such as 200 or 2xx'),
+  /** Expected HTTP method. Absent matches any method. */
+  method: z.enum(methods).optional(),
 }
 export const step = z.discriminatedUnion('action', [
   z.object({ id: stepId, ...pageStep }),
   z.object({ id: stepId, ...elementStep }),
+  z.object({ id: stepId, ...countStep }),
+  z.object({ id: stepId, ...requestStep }),
 ])
 /** A step before it has an ID, as sent by the recorder. */
-export const stepDraft = z.discriminatedUnion('action', [z.object(pageStep), z.object(elementStep)])
+export const stepDraft = z.discriminatedUnion('action', [
+  z.object(pageStep),
+  z.object(elementStep),
+  z.object(countStep),
+  z.object(requestStep),
+])
 
 export const definition = z.object({
   schema: z.literal(SCHEMA_VERSION),

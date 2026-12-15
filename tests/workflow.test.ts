@@ -26,6 +26,8 @@ test('Mellow workspace', async (t) => {
   const errors: string[] = []
   p.on('pageerror', (e) => errors.push(e.message))
   const btn = (name: string) => p.getByRole('button', { name, exact: true })
+  // The selected step's check outcome in the report viewer.
+  const shown = (text: RegExp) => p.locator('.viewer .check').getByText(text).waitFor()
   const api = async (path: string, body?: unknown) => {
     const r = await fetch(origin + '/api/' + path, {
       method: body ? 'POST' : 'GET',
@@ -123,7 +125,7 @@ test('Mellow workspace', async (t) => {
       .getByText('Run', { exact: true })
       .click()
     await p.getByText('Failed', { exact: true }).waitFor({ timeout: 14000 })
-    await p.getByText(/Expected “1”/).waitFor()
+    await shown(/Expected 1 · Saw 0/)
     // The slow basket POST started in the click step and finished while the check waited.
     const post = p.locator('.network').filter({ hasText: '500 POST' })
     await post.filter({ hasText: /Completed · Started in Step 2/ }).waitFor()
@@ -138,7 +140,7 @@ test('Mellow workspace', async (t) => {
     const calls = evidence(basket)
     const neighbour = p.waitForResponse((r) => r.url().endsWith(basket + '/steps/1'))
     await p.locator('.tr').filter({ hasText: 'Add a notebook' }).click()
-    await p.getByText(/Expected “1”/).waitFor()
+    await shown(/Expected 1 · Saw 0/)
     await neighbour
     await p.waitForTimeout(300)
     assert.deepEqual(calls, ['/index', '/steps/2', '/steps/1'])
@@ -146,7 +148,7 @@ test('Mellow workspace', async (t) => {
     await p.getByText('500 POST').waitFor()
     await p.waitForFunction(() => document.querySelector('img')?.naturalWidth === 1100)
     await p.getByTitle('Play recording').click()
-    await p.getByText(/Expected “1”/).waitFor()
+    await shown(/Expected 1 · Saw 0/)
     await p.getByLabel('Environment', { exact: true }).selectOption('fixed')
     await btn('Run on Demo · Fixed').click()
     await p.getByText('Passed', { exact: true }).waitFor()
@@ -200,7 +202,7 @@ test('Mellow workspace', async (t) => {
     await p.waitForTimeout(200)
     assert.equal(await p.locator('.reportTitle').count(), 0)
     release()
-    await p.getByText(/Expected “5”/).waitFor()
+    await shown(/Expected “5” · Saw “0”/)
     await p.unroute('**/steps/7')
     await neighbour
     await p.waitForTimeout(300)
@@ -539,7 +541,7 @@ test('Mellow workspace', async (t) => {
     await summary.getByText('None so far').waitFor()
     await btn('Step').click()
     await p.locator('.reportTitle').getByText('Failed', { exact: true }).waitFor({ timeout: 14000 })
-    await summary.getByRole('button', { name: 'Step 3 · Check text #count' }).waitFor()
+    await summary.getByRole('button', { name: 'Step 3 · Check count #basket li' }).waitFor()
     await summary.getByRole('button', { name: 'Step 2 · Click Add to basket' }).click()
     await p.locator('.line.current').filter({ hasText: 'Last success' }).waitFor()
     await p.locator('.line').filter({ hasText: 'First failure' }).waitFor()
