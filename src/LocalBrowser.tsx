@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Download, MonitorX } from 'lucide-react'
-import { runnerBrowser, versionMismatch, type BrowserInfo } from './browser'
+import { runnerBrowser, versionMismatch, type BrowserInfo, type BrowserPreference } from './browser'
 
-// The local browser (server/browser.ts): a download offer when none is found, and a highlighted
-// line when a cloud attempt ran another browser version than local runs use.
+// The local browser (server/browser.ts): a download offer when none is found, the browser and
+// profile choice in Settings, and a highlighted line when a cloud attempt ran another browser
+// version than local runs use.
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 
@@ -25,8 +26,8 @@ function useLocalBrowser(api: Api) {
   return [info, publish] as const
 }
 
-export const browserName = (b: { name?: string; version?: string }) =>
-  [b.name, b.version].filter(Boolean).join(' ')
+export const browserName = (b: { name?: string; version?: string; profile?: string }) =>
+  [b.name, b.version].filter(Boolean).join(' ') + (b.profile ? ' · ' + b.profile : '')
 
 /** Shown when no compatible browser was found: offers Playwright's managed Chromium. */
 export function BrowserNotice({ api }: { api: Api }) {
@@ -76,5 +77,103 @@ export function BrowserMismatch({ api, runner }: { api: Api; runner: string | nu
     <label className={'mismatch ' + kind} role="note">
       Browser versions differ: cloud Chromium {cloud} · local {browserName(info)}
     </label>
+  )
+}
+
+/**
+ * Settings: the browser that local runs, the recorder and the picker open (automatic, or one that
+ * is installed), and which of its profiles they start from.
+ */
+export function BrowserSettings({ api }: { api: Api }) {
+  const [info, set] = useLocalBrowser(api)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  if (!info) return null
+  const choose = (p: BrowserPreference) => {
+    setSaving(true)
+    setError('')
+    api<BrowserInfo>('browser', p, 'PUT')
+      .then(set, (e) => setError((e as Error).message))
+      .finally(() => setSaving(false))
+  }
+  const { preference: chosen, options } = info
+  const env = info.source === 'env'
+  const browser = options.find((o) => o.id === chosen.browser)
+  const profile = browser?.profiles.find((p) => p.id === chosen.profile)
+  return (
+    <>
+      <div className="settings-row">
+        <div>
+          <strong>Test browser</strong>
+          <span>
+            {env
+              ? 'Set by MELLOW_BROWSER'
+              : chosen.browser && !browser
+                ? 'The chosen browser is no longer installed, so Mellow chooses automatically'
+                : chosen.browser
+                  ? 'Runs, recording and the picker open this browser'
+                  : 'Chrome or Chromium when installed, else Mellow Chromium, else Microsoft Edge'}
+          </span>
+        </div>
+        <select
+          aria-label="Test browser"
+          disabled={saving || env}
+          value={chosen.browser ?? ''}
+          onChange={(e) =>
+            choose({ browser: (e.target.value || undefined) as BrowserPreference['browser'] })
+          }
+        >
+          <option value="">Automatic</option>
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name}
+            </option>
+          ))}
+          {chosen.browser && !browser && (
+            <option value={chosen.browser} disabled>
+              Not installed
+            </option>
+          )}
+        </select>
+      </div>
+      <div className="settings-row">
+        <div>
+          <strong>Browser profile</strong>
+          <span>
+            {!browser || env
+              ? 'Choose Google Chrome or Microsoft Edge to use one of its profiles'
+              : !browser.profiles.length
+                ? browser.id === 'managed'
+                  ? 'Mellow Chromium has no profiles of its own'
+                  : browser.name + ' has no profiles yet'
+                : !profile
+                  ? 'Each run starts signed out, with a fresh profile'
+                  : browser.signInsProtected
+                    ? 'Each run starts from a copy of this profile with its settings and site data, but signed out: ' +
+                      browser.name +
+                      ' only unlocks its sign-ins in its own window. The profile itself never changes.'
+                    : 'Each run starts from a copy of this profile, with its sign-ins and settings. Close ' +
+                      browser.name +
+                      ' before running; the profile itself never changes.'}
+          </span>
+          {error && <label className="stop">{error}</label>}
+        </div>
+        <select
+          aria-label="Browser profile"
+          disabled={saving || env || !browser?.profiles.length}
+          value={profile?.id ?? ''}
+          onChange={(e) =>
+            choose({ browser: chosen.browser, profile: e.target.value || undefined })
+          }
+        >
+          <option value="">Fresh profile</option>
+          {browser?.profiles.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name + (p.email ? ' (' + p.email + ')' : '')}
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
   )
 }

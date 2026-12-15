@@ -68,9 +68,35 @@ test('usual install locations per platform', () => {
     ),
   )
   assert.ok(installedCandidates('linux').some((c) => c.path === '/usr/bin/google-chrome'))
-  assert.deepEqual(installedCandidates('win32', { PROGRAMFILES: 'C:\\PF' }), [
-    { name: 'Google Chrome', path: 'C:\\PF\\Google\\Chrome\\Application\\chrome.exe' },
-  ])
+  assert.deepEqual(
+    installedCandidates('win32', { PROGRAMFILES: 'C:\\PF', LOCALAPPDATA: 'C:\\L' }).map((c) => [
+      c.id,
+      c.path,
+      c.userData,
+    ]),
+    [
+      [
+        'chrome',
+        'C:\\PF\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\L\\Google\\Chrome\\User Data',
+      ],
+      [
+        'chrome',
+        'C:\\L\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\L\\Google\\Chrome\\User Data',
+      ],
+      [
+        'msedge',
+        'C:\\PF\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\L\\Microsoft\\Edge\\User Data',
+      ],
+      [
+        'msedge',
+        'C:\\L\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\L\\Microsoft\\Edge\\User Data',
+      ],
+    ],
+  )
   assert.deepEqual(
     installedCandidates('win32', {
       PROGRAMFILES: 'C:\\Program Files',
@@ -81,6 +107,9 @@ test('usual install locations per platform', () => {
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Users\\a\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Users\\a\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe',
     ],
   )
 })
@@ -166,6 +195,8 @@ test('the app offers a managed download when no browser is found', async (t) => 
       'No compatible Chrome or Chromium was found. Download Chromium in the app or run `npm run browser`.',
     managed: false,
     installing: false,
+    options: [],
+    preference: {},
   })
   const p = await browser.newPage()
   p.setDefaultTimeout(7500)

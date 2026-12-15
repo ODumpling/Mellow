@@ -2434,6 +2434,12 @@ kbd {
   color: var(--ink-muted);
 }
 
+/* A long description wraps instead of squeezing the control beside it. */
+.settings-row > select {
+  flex: none;
+  max-width: 50%;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1100px) {
   .shell {
