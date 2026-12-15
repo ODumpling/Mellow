@@ -45,7 +45,7 @@ Use exact visible text, a field label, a button name, `#id`, or `css=...` for ta
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
 - Use synthetic data and trusted destinations. Test values are stored as plain text. Screenshot masks cover common form inputs, and request URLs omit queries and fragments. Other text, URL paths, errors and images can contain sensitive information. There is no secret vault or comprehensive redaction.
 - This version binds to IPv4 loopback. It has no user authentication or tenant isolation. Keep it private. For a private remote runner, run the web service on a trusted machine with Chromium installed, then forward the same port with `ssh -N -L 4173:127.0.0.1:4173 user@host`. Headed recording requires a visible desktop on the runner host. No hosted service or infrastructure is provisioned.
-- See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Those targets have not been benchmarked.
+- See [the roadmap](PLAN.md) for future cloud services, retention controls and performance targets. Capture costs are measured by `npm run bench`; the other targets have not been benchmarked.
 
 ## Verify
 
@@ -55,3 +55,12 @@ npm run smoke
 ```
 
 The first command type-checks, builds and exercises the UI and runner with Chromium in a temporary workspace. The smoke test opens Electron, verifies the library and executes the fixed demo through its utility process. It requires a graphical session.
+
+## Benchmark capture cost
+
+```sh
+npm run bench               # 30 paired trials, about 6 minutes
+npm run bench -- --trials 3 # quick check
+```
+
+The benchmark runs the 30-step reference journey at `/reference/staging/` (about 200 requests, fails at step 29) and its passing variant at `/reference/fixed/`, with capture on and off in alternating order. It prints median overhead, evidence size, upload volume, Chromium memory and temporary disk against the budgets in [the roadmap](PLAN.md#proposed-acceptance-budgets), and writes `bench/results/latest.json`. See [bench/RESULTS.md](bench/RESULTS.md) for a recorded run.
