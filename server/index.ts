@@ -9,8 +9,10 @@ import { environment, active, address, type Env, type Run } from '../src/model.t
 import {
   SCHEMA_VERSION,
   loadTest,
+  organise,
   parseDefinition,
   upgrade,
+  type Library,
   type Step,
   type Test,
 } from '../src/definition.ts'
@@ -18,6 +20,7 @@ import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
 import { execute, record, type Control } from './engine.ts'
 import { examples, demo } from './demo.ts'
 import { reference } from './reference.ts'
+import { library, runnable } from './library.ts'
 
 export async function start(port = 4173, root = resolve('.mellow')) {
   const app = Fastify()
@@ -90,6 +93,10 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       .map((row) => JSON.parse(String(row.data)))
   }
   const jobs = new Map<string, Control>()
+  const remove = (kind: string, key: string) => {
+    db.prepare('delete from items where kind=? and id=?').run(kind, key)
+  }
+  const store = { put, get, all, remove, jobs }
   let tail = Promise.resolve()
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
@@ -129,8 +136,13 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       old = body.id ? get<Test>('test', body.id) : null
     if (old && old.version !== body.version)
       throw Error('This test changed. Reopen it before saving.')
+    // Folder, tags and archive state change through the library routes, never the editor.
+    const { folder, tags, archived }: Library = old ?? organise(body)
     return put<Test>('test', {
       ...parseDefinition(body),
+      folder,
+      tags,
+      archived,
       id: old?.id || id(),
       version: (old?.version || 0) + 1,
       updated: Date.now(),
@@ -144,7 +156,8 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   })
   app.delete<{ Params: { kind: string; id: string } }>('/api/:kind/:id', async (req) => {
     const { kind, id: key } = req.params
-    if (!['env', 'test', 'run'].includes(kind) || ['demo', 'fixed'].includes(key))
+    // Tests are deleted permanently through the confirmed library route.
+    if (!['env', 'run'].includes(kind) || ['demo', 'fixed'].includes(key))
       throw Error('Invalid item')
     const imagesToRemove = new Set<string>()
     if (kind === 'run') {
@@ -169,7 +182,8 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       })
       .parse(req.body)
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
-    const test = parent?.test ?? loadTest(get('test', body.test || ''))
+    const current = runnable(store, parent?.test.id ?? body.test ?? '')
+    const test = parent?.test ?? loadTest(current)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
@@ -222,6 +236,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     } else throw Error('Unknown command')
     return { ok: true }
   })
+  library(app, store)
   app.post('/api/record', async (req) => {
     if (recording || starting) throw Error('Recorder is busy')
     const { env, path } = z.object({ env: z.string(), path: z.string() }).parse(req.body)

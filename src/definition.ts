@@ -57,23 +57,49 @@ export const definition = z.object({
       }
     }),
 })
-/** A stored test: the definition plus its library identity and edit revision. */
+/** Library organisation. Kept beside the definition: changing it never bumps the edit revision. */
+export const library = z.object({
+  folder: z.string().trim().max(80).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  /** When the test was archived. Archived tests are hidden by default and do not run. */
+  archived: z.number().optional(),
+})
+/** A stored test: the definition plus its library identity, organisation and edit revision. */
 export const storedTest = definition.extend({
   id: z.string(),
   version: z.number().int().min(0),
   updated: z.number(),
+  ...library.shape,
 })
 
 export type Step = z.infer<typeof step>
 export type StepDraft = z.infer<typeof stepDraft>
 export type Definition = z.infer<typeof definition>
 export type Test = z.infer<typeof storedTest>
+export type Library = z.infer<typeof library>
 
 /** A fresh random step ID for new or recorded steps. */
 export const newStepId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
 
 /** A new step with a fresh ID. */
 export const createStep = (fields: StepDraft): Step => ({ id: newStepId(), ...fields })
+
+/** The same steps with fresh IDs, for an independent copy of a test. */
+export const copySteps = (steps: Step[]): Step[] =>
+  steps.map(({ id: _, ...fields }) => ({ ...fields, id: newStepId() }))
+
+/** Validate folder and tags. Blank folders and tags are dropped and duplicate tags merged. */
+export function organise(raw: unknown): Pick<Library, 'folder' | 'tags'> {
+  const r = raw && typeof raw === 'object' ? (raw as Raw) : {}
+  const { folder, tags } = library.pick({ folder: true, tags: true }).parse({
+    folder: r.folder || undefined,
+    tags: Array.isArray(r.tags)
+      ? r.tags.filter((t) => typeof t !== 'string' || t.trim())
+      : r.tags || undefined,
+  })
+  const unique = [...new Set(tags)]
+  return { ...(folder ? { folder } : {}), ...(unique.length ? { tags: unique } : {}) }
+}
 
 type Raw = Record<string, unknown>
 

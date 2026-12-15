@@ -83,13 +83,15 @@ test('Mellow workspace', async (t) => {
         [before[0], 'Open'],
       ],
     )
-    p.once('dialog', (d) => d.accept())
-    await p
-      .locator('.tr')
-      .filter({ hasText: 'Edited' })
-      .getByTitle('Delete', { exact: true })
-      .click()
+    // Archive first, then delete permanently with the test name as confirmation.
+    await p.locator('.tr').filter({ hasText: 'Edited' }).getByTitle('Archive').click()
     await p.getByText('Edited').waitFor({ state: 'detached' })
+    await p.getByRole('button', { name: /^Archived/ }).click()
+    await p.locator('.tr').filter({ hasText: 'Edited' }).getByTitle('Delete permanently').click()
+    await p.getByLabel('Confirm test name').fill('Edited')
+    await p.getByRole('dialog').getByRole('button', { name: 'Delete permanently' }).click()
+    await p.getByText('No archived tests found').waitFor()
+    await p.getByRole('button', { name: /^Archived/ }).click()
   })
   await t.test('inspect failed request and rerun on fixed environment', async () => {
     await p.goto(origin)

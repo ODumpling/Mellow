@@ -10,7 +10,6 @@ import {
   ChevronDown,
   ArrowLeft,
   Trash2,
-  Copy,
   ArrowUp,
   ArrowDown,
   Save,
@@ -23,11 +22,9 @@ import {
   Check,
   X,
   Activity,
-  Layers,
   ChevronRight,
   Monitor,
   Camera,
-  LoaderCircle,
   PanelLeft,
   Pencil,
   MousePointer2,
@@ -48,6 +45,8 @@ import {
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
+import { Library } from './Library'
+import { Status, date } from './ui'
 import './style.css'
 type State = { tests: Test[]; envs: Env[]; runs: Summary[]; recording: boolean; steps: Step[] }
 async function api<T = any>(
@@ -120,21 +119,6 @@ const blank = (action: Step['action'] = 'Click'): StepDraft => ({
   target: action === 'Open' ? '.' : '',
   value: '',
 })
-const date = (n: number) =>
-  new Date(n).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-function Status({ run }: { run?: Summary }) {
-  return (
-    <span className={'status ' + run?.status}>
-      {run && active(run) ? <LoaderCircle className="spin" /> : <i />}
-      {run?.status || 'Not run'}
-    </span>
-  )
-}
 function App() {
   const [state, set] = useState<State>({
     tests: [],
@@ -231,7 +215,7 @@ function App() {
     filter('')
     await refresh()
   }
-  const remove = (type: string, item: Test | Env) =>
+  const remove = (type: string, item: Env) =>
     guard(async () => {
       if (confirm('Delete “' + item.name + '”? Existing reports will be kept.')) {
         await api(type + '/' + item.id, undefined, 'DELETE')
@@ -240,7 +224,7 @@ function App() {
       }
     })
   const query = search.toLowerCase()
-  const tests = state.tests.filter((t) => t.name.toLowerCase().includes(query))
+  const library = new Set(state.tests.filter((t) => !t.archived).map((t) => t.id))
   const runs = state.runs.filter((r) =>
     (r.test.name + ' ' + r.env.name + ' ' + r.status).toLowerCase().includes(query),
   )
@@ -249,7 +233,10 @@ function App() {
     const key = JSON.stringify([item.test.id, item.env.id])
     if (!latest.has(key)) latest.set(key, item)
   }
-  const failed = [...latest.values()].filter((item) => item.status === 'Failed')
+  // Deleted and archived tests no longer run, so their failures are not retried.
+  const failed = [...latest.values()].filter(
+    (item) => item.status === 'Failed' && library.has(item.test.id),
+  )
   const head = draft ? 'Test editor' : run ? 'Run report' : page
   const lock = rec || busy
   return (
@@ -284,7 +271,7 @@ function App() {
             >
               <Icon />
               {name}
-              {i === 0 && <span>{state.tests.length}</span>}
+              {i === 0 && <span>{library.size}</span>}
             </button>
           )
         })}
@@ -529,178 +516,121 @@ function App() {
                   </button>
                 ) : null}
               </div>
-              {page !== 'Environments' && (
+              {page === 'Runs' && (
                 <div className="row toolbar">
                   <div className="search">
                     <Search />
                     <input
-                      placeholder={page === 'Tests' ? 'Search tests…' : 'Search runs…'}
+                      placeholder="Search runs…"
                       value={search}
                       onChange={(e) => filter(e.target.value)}
                     />
                   </div>
                   <div className="grow" />
-                  {page === 'Runs' && (
-                    <button
-                      disabled={!failed.length}
-                      title="Retry the latest failed run for each filtered test and environment"
-                      onClick={() =>
-                        guard(async () => {
-                          for (const r of failed) await api('runs', { parent: r.id })
-                          filter('')
-                          await refresh()
-                        })
-                      }
-                    >
-                      <RotateCcw />
-                      Retry failures ({failed.length})
-                    </button>
-                  )}
-                  {page === 'Tests' && (
-                    <button
-                      disabled={!tests.length}
-                      onClick={() =>
-                        guard(async () => {
-                          for (const t of tests) await api('runs', { test: t.id, env: selected.id })
-                          navigate('Runs')
-                          await refresh()
-                        })
-                      }
-                    >
-                      <Play /> Run {search ? 'filtered' : 'all'} ({tests.length})
-                    </button>
+                  <button
+                    disabled={!failed.length}
+                    title="Retry the latest failed run for each filtered test and environment"
+                    onClick={() =>
+                      guard(async () => {
+                        for (const r of failed) await api('runs', { parent: r.id })
+                        filter('')
+                        await refresh()
+                      })
+                    }
+                  >
+                    <RotateCcw />
+                    Retry failures ({failed.length})
+                  </button>
+                </div>
+              )}
+              {page === 'Tests' ? (
+                <Library
+                  api={api}
+                  tests={state.tests}
+                  runs={state.runs}
+                  env={selected?.id}
+                  guard={guard}
+                  refresh={refresh}
+                  open={openTest}
+                  run={(id) => launch(id)}
+                  report={async (id) => {
+                    view(await openReport(id))
+                    go('Runs')
+                  }}
+                  runAll={async (ids) => {
+                    for (const id of ids) await api('runs', { test: id, env: selected.id })
+                    navigate('Runs')
+                    await refresh()
+                  }}
+                />
+              ) : (
+                <div className="table">
+                  {page === 'Runs' ? (
+                    <>
+                      <div className="tr th">
+                        <span>Test name</span>
+                        <span>Result</span>
+                        <span>Started</span>
+                        <span>Duration</span>
+                      </div>
+                      {runs.map((r) => (
+                        <button
+                          key={r.id}
+                          className="tr"
+                          onClick={() => guard(async () => view(await openReport(r.id)))}
+                        >
+                          <div>
+                            {r.test.name}
+                            <label>
+                              {r.env.name} · v{r.test.version}
+                            </label>
+                          </div>
+                          <Status run={r} />
+                          <span>{date(r.created)}</span>
+                          <span>
+                            {ms(r.duration)} <ChevronRight />
+                          </span>
+                        </button>
+                      ))}
+                      {!runs.length && (
+                        <p className="empty">
+                          No runs found. Run a test from the library to see its report.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    state.envs.map((e) => (
+                      <div className="row env" key={e.id}>
+                        <Globe2 />
+                        <div className="grow">
+                          {e.name}
+                          <label>{e.url}</label>
+                        </div>
+                        {!['demo', 'fixed'].includes(e.id) && (
+                          <>
+                            <button title="Edit environment" onClick={() => configure(e)}>
+                              <Pencil />
+                            </button>
+                            <button title="Delete environment" onClick={() => remove('env', e)}>
+                              <Trash2 />
+                            </button>
+                          </>
+                        )}
+                        <button onClick={() => choose(e.id)}>
+                          {selected?.id === e.id ? (
+                            <>
+                              <Check />
+                              Selected
+                            </>
+                          ) : (
+                            'Use environment'
+                          )}
+                        </button>
+                      </div>
+                    ))
                   )}
                 </div>
               )}
-              <div className="table">
-                {page === 'Tests' ? (
-                  <>
-                    <div className="tr th">
-                      <span>Test name</span>
-                      <span>Last result</span>
-                      <span>Updated</span>
-                      <span />
-                    </div>
-                    {tests.map((t) => {
-                      const last = state.runs.find(
-                        (r) =>
-                          r.test.id === t.id &&
-                          r.test.version === t.version &&
-                          r.env.id === selected?.id,
-                      )
-                      return (
-                        <div className="tr" key={t.id}>
-                          <button className="name" onClick={() => openTest(t)}>
-                            <span className="tile">
-                              <Layers />
-                            </span>
-                            <div>
-                              {t.name}
-                              <label>
-                                {t.steps.length} steps · v{t.version}
-                              </label>
-                            </div>
-                          </button>
-                          <button
-                            className="flat"
-                            disabled={!last}
-                            onClick={() =>
-                              guard(async () => {
-                                view(await openReport(last!.id))
-                                go('Runs')
-                              })
-                            }
-                          >
-                            <Status run={last} />
-                          </button>
-                          <span>{date(t.updated)}</span>
-                          <div className="row tools">
-                            <button
-                              title="Duplicate"
-                              onClick={() =>
-                                openTest({ ...t, id: '', version: 0, name: t.name + ' copy' })
-                              }
-                            >
-                              <Copy />
-                            </button>
-                            <button title="Delete" onClick={() => remove('test', t)}>
-                              <Trash2 />
-                            </button>
-                            <button className="run" onClick={() => guard(() => launch(t.id))}>
-                              <Play />
-                              Run
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                    {!tests.length && <p className="empty">No tests found</p>}
-                  </>
-                ) : page === 'Runs' ? (
-                  <>
-                    <div className="tr th">
-                      <span>Test name</span>
-                      <span>Result</span>
-                      <span>Started</span>
-                      <span>Duration</span>
-                    </div>
-                    {runs.map((r) => (
-                      <button
-                        key={r.id}
-                        className="tr"
-                        onClick={() => guard(async () => view(await openReport(r.id)))}
-                      >
-                        <div>
-                          {r.test.name}
-                          <label>
-                            {r.env.name} · v{r.test.version}
-                          </label>
-                        </div>
-                        <Status run={r} />
-                        <span>{date(r.created)}</span>
-                        <span>
-                          {ms(r.duration)} <ChevronRight />
-                        </span>
-                      </button>
-                    ))}
-                    {!runs.length && (
-                      <p className="empty">
-                        No runs found. Run a test from the library to see its report.
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  state.envs.map((e) => (
-                    <div className="row env" key={e.id}>
-                      <Globe2 />
-                      <div className="grow">
-                        {e.name}
-                        <label>{e.url}</label>
-                      </div>
-                      {!['demo', 'fixed'].includes(e.id) && (
-                        <>
-                          <button title="Edit environment" onClick={() => configure(e)}>
-                            <Pencil />
-                          </button>
-                          <button title="Delete environment" onClick={() => remove('env', e)}>
-                            <Trash2 />
-                          </button>
-                        </>
-                      )}
-                      <button onClick={() => choose(e.id)}>
-                        {selected?.id === e.id ? (
-                          <>
-                            <Check />
-                            Selected
-                          </>
-                        ) : (
-                          'Use environment'
-                        )}
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
               {page === 'Tests' &&
                 state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
                   <div className="tip">
