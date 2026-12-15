@@ -155,6 +155,9 @@ export function CloudReport({
     const i = index?.test.steps.findIndex((s) => s.id === step) ?? -1
     if (i >= 0 && index?.frames[i]) seek(i)
   }, [m?.attemptId])
+  // Without detailed evidence, the summary marks the linked step instead.
+  const linked = useRef<HTMLDivElement>(null)
+  useEffect(() => linked.current?.scrollIntoView({ block: 'center' }), [m?.attemptId])
   const stepId = m?.detailed ? index?.test.steps[at]?.id : undefined
   useEffect(() => setShareLink(''), [stepId])
   /** Link to this step for other members of the project; the cloud checks their access. */
@@ -235,7 +238,12 @@ export function CloudReport({
               : 'No detailed evidence was recorded for this attempt.'}
         </p>
         {steps.map((s, i) => (
-          <div className="line" key={s.id}>
+          <div
+            className={'line' + (s.id === step ? ' current' : '')}
+            key={s.id}
+            aria-current={s.id === step ? 'step' : undefined}
+            ref={s.id === step ? linked : undefined}
+          >
             <div className="grow">
               {i + 1}. {s.action}
               <label>{s.target}</label>

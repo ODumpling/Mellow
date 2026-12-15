@@ -10,7 +10,7 @@ import { bootCloud } from '../cloud/testing.ts'
 import { memoryStore } from '../server/cloud.ts'
 import { start as startLocal } from '../server/index.ts'
 import { SCHEMA_VERSION, createStep } from '../src/definition.ts'
-import type { CloudRun } from '../src/cloud.ts'
+import { stepLinkHash, type CloudRun } from '../src/cloud.ts'
 
 // Retention and purge (#28): per-project settings, the scheduled job (driven here with its clock,
 // `now`, instead of waiting days), purging selected runs and deleted tests' reports.
@@ -407,5 +407,38 @@ test('admins set retention and purge runs in the desktop app; testers delete tes
     (await ok(cloud.call('/v1/tests'))).map((x: { id: string }) => x.id),
     ['search'],
   )
+  assert.deepEqual(errors, [])
+})
+
+test('a shared step link marks its step in a report whose evidence expired', async (t) => {
+  const { cloud, project, evidence, retain } = await setup(t)
+  const r = await (await project(cloud.token)).run()
+  assert.deepEqual(await retain(15), { expired: 1, runs: 0, tests: 0 })
+  assert.equal((await evidence(cloud.token, r)).body.detailed, false)
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-retention-'))
+  const local = await startLocal(0, dir, { credentials: memoryStore() })
+  const browser = await chromium.launch()
+  t.after(async () => {
+    await browser.close()
+    await local.app.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const connected = await fetch(local.origin + '/api/cloud', {
+    method: 'POST',
+    headers: { 'x-mellow': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({ url: cloud.url, token: cloud.token }),
+  })
+  assert.equal(connected.status, 200)
+  const p = await browser.newPage()
+  p.setDefaultTimeout(7500)
+  const errors: string[] = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  const link = stepLinkHash({ runId: r.id, attemptId: r.attempts[0].id, stepId: steps[0].id })
+  await p.goto(local.origin + '/' + link)
+  const report = p.getByLabel('Attempt report')
+  await report.getByText(/Detailed evidence expired/).waitFor()
+  const current = report.locator('[aria-current="step"]')
+  await current.getByText(/1\. Open/).waitFor()
+  assert.equal(await current.count(), 1)
   assert.deepEqual(errors, [])
 })
