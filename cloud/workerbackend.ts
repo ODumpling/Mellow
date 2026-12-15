@@ -8,8 +8,9 @@ import type { Job, RunTarget, WorkerPool } from './queue.ts'
 // Everything a worker (cloud/worker.ts) needs from the cloud, behind one interface. The worker
 // loop runs a job in a browser; the backend claims it, keeps its lease and records what happened.
 // dbBackend (cloud/dbbackend.ts) talks to PostgreSQL and the object store directly, for in-process
-// workers and `npm run cloud:worker`. A remote backend (PLAN.md §7) will do the same over HTTPS
-// with a worker token, so a customer-hosted worker never holds database or storage credentials.
+// workers and `npm run cloud:worker`. remoteBackend (cloud/remotebackend.ts) does the same over
+// HTTPS with a worker token (cloud/routes/worker.ts), so a customer-hosted worker never holds
+// database or storage credentials.
 // Secret values never cross this interface: the backend returns references (loadRevision) and
 // the worker resolves them with its own SecretProvider, reporting only fingerprints.
 
@@ -48,6 +49,9 @@ export type RunListener = {
 export interface WorkerBackend {
   /** How long a claim lasts without a heartbeat. */
   readonly leaseMs: number
+  /** Preferred heartbeat interval, e.g. shorter for a backend that learns of cancels only from
+   * heartbeats. Default a third of the lease. */
+  readonly heartbeatMs?: number
   /** Claim the next job this worker may run, or undefined when none is free. */
   claim(request: ClaimRequest): Promise<Job | undefined>
   /** Extend the worker's lease on the job. */
