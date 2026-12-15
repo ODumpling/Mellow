@@ -31,6 +31,8 @@ export type RequestInfo = {
   bytes?: number
   /** Still unfinished when capture ended. */
   interrupted?: boolean
+  /** Background polling: a GET or HEAD to a URL the attempt requested repeatedly. Set by stepRequests(). */
+  polling?: boolean
 }
 export type Frame = {
   /** Stable ID of the executed step. Absent in runs recorded before schema versions. */
