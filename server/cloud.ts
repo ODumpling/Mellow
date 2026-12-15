@@ -96,18 +96,21 @@ export type Port = {
   postMessage(message: unknown): void
   on(event: 'message', listener: (e: { data: any }) => void): void
 }
+/** Message IDs, unique across every store on the port so replies reach the store that asked. */
+let next = 0
 /**
  * A value kept by the Electron main process, which encrypts it with safeStorage (the macOS
  * Keychain, Windows DPAPI or the Linux secret service). Used by the utility process that runs this
  * service, which cannot reach safeStorage itself. `channel` names the value in messages to the
- * main process (desktop/main.cjs): `credentials` or `secrets`.
+ * main process (desktop/main.cjs): `credentials` or `secrets`. `project` names the project whose
+ * value it is (server/projects.ts); the main process keeps each project's in its own directory.
  */
 export function electronStore<T = Credentials>(
   port: Port,
   label: string,
   channel = 'credentials',
+  project?: string,
 ): Keeper<T> {
-  let next = 0
   const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
   port.on('message', ({ data }) => {
     const reply = data?.[channel]
@@ -121,7 +124,7 @@ export function electronStore<T = Credentials>(
     new Promise<any>((resolve, reject) => {
       const id = ++next
       waiting.set(id, { resolve, reject })
-      port.postMessage({ [channel]: { id, op, value } })
+      port.postMessage({ [channel]: { id, op, value, ...(project ? { project } : {}) } })
     })
   return {
     label,

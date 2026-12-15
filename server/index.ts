@@ -50,6 +50,7 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
+import { DEFAULT_PROJECT, projects } from './projects.ts'
 import { redactCaseInfo, needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks, warning } from '../src/debugger.ts'
@@ -70,7 +71,22 @@ import type { BrowserPreference } from '../src/browser.ts'
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
 
+/** A store for one project: a function is called with each project's ID; a plain store is used by
+ * the default project only, and other projects keep a labelled file in their own directory. */
+type PerProject<T> = T | ((project: string) => T)
+type Options = {
+  headless?: boolean
+  credentials?: PerProject<CredentialStore>
+  secrets?: PerProject<SecretStore>
+  browser?: BrowserSetup
+}
+const forProject = <T extends object>(store: PerProject<T> | undefined, project: string) =>
+  typeof store === 'function' ? store(project) : project === DEFAULT_PROJECT ? store : undefined
+
 /**
+ * Serves the dashboard on `port` from the workspace directory `root`. Each project is its own
+ * workspace (server/projects.ts): the dashboard names it in the `x-mellow-project` header, and
+ * images with the `project` query parameter. Requests without one use the default project.
  * `headless` runs the recorder, the repair picker and the Show in browser inspector without a
  * window (tests).
  * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
@@ -78,17 +94,120 @@ const builtIn = ['demo', 'fixed', 'changed']
  * variables the same way (server/secrets.ts). `browser` replaces where the browser is looked for
  * (tests); by default an installed Chrome or Chromium, else Playwright's Chromium.
  */
-export async function start(
-  port = 4173,
-  root = resolve('.mellow'),
+export async function start(port = 4173, root = resolve('.mellow'), options: Options = {}) {
+  if (options.browser) configureBrowsers(options.browser)
+  mkdirSync(root, { recursive: true })
+  const app = Fastify()
+  const registry = projects(root)
+  let origin = ''
+  const open = new Map<string, ReturnType<typeof workspace>>()
+  /** A project's workspace, opened on first use and kept open so its runs continue. */
+  function opened(id: string) {
+    let ws = open.get(id)
+    if (!ws) {
+      ws = workspace(registry.dir(id), origin, {
+        headless: options.headless,
+        credentials: forProject(options.credentials, id),
+        secrets: forProject(options.secrets, id),
+        shared: id === DEFAULT_PROJECT,
+      })
+      open.set(id, ws)
+      ws.catch(() => open.delete(id))
+    }
+    return ws
+  }
+  app.addHook('onRequest', async (req, res) => {
+    if (
+      'http://' + req.headers.host !== origin ||
+      (req.url.startsWith('/api') &&
+        (req.headers['x-mellow'] !== '1' || (req.headers.origin && req.headers.origin !== origin)))
+    )
+      return res.code(403).send()
+    res.header('X-Frame-Options', 'DENY').header('Cache-Control', 'no-store')
+    const path = req.url.split('?')[0]
+    if (
+      !/^\/(api|images)\//.test(path) ||
+      path === '/api/projects' ||
+      path.startsWith('/api/projects/')
+    )
+      return
+    // The browser and its profile are chosen for the whole app, so they live in the default project.
+    const id = path.startsWith('/api/browser')
+      ? DEFAULT_PROJECT
+      : String(
+          req.headers['x-mellow-project'] ??
+            new URLSearchParams(req.url.split('?')[1] ?? '').get('project') ??
+            DEFAULT_PROJECT,
+        )
+    if (!registry.has(id))
+      return res.code(404).send({ message: 'This project no longer exists. Choose another.' })
+    const ws = await opened(id)
+    // The project's workspace answers the request itself, body and all.
+    res.hijack()
+    ws.app.routing(req.raw, res.raw)
+    return res
+  })
+  app.setErrorHandler((err: Error, _, reply) =>
+    reply
+      .code(400)
+      .send({ message: err instanceof z.ZodError ? err.issues[0].message : err.message }),
+  )
+  app.get('/api/projects', async () => registry.list())
+  app.post('/api/projects', async (req) =>
+    registry.add(z.object({ name: z.unknown() }).parse(req.body ?? {}).name),
+  )
+  app.post<{ Params: { id: string } }>('/api/projects/:id', async (req) =>
+    registry.rename(req.params.id, z.object({ name: z.unknown() }).parse(req.body ?? {}).name),
+  )
+  app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
+  app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
+  app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
+  // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
+  app.post('/basket/demo/', async (_, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    return res.code(500).send({ ok: false })
+  })
+  app.post('/basket/fixed/', async () => ({ ok: true }))
+  app.post('/basket/changed/', async () => ({ ok: true }))
+  await app.register(files, { root: resolve('dist') })
+  await app.register(reference)
+  app.addHook('onClose', async () => {
+    const all = await Promise.allSettled(open.values())
+    for (const ws of all) if (ws.status === 'fulfilled') await ws.value.app.close()
+  })
+  origin = await app.listen({ port, host: '127.0.0.1' })
+  let main
+  try {
+    main = await opened(DEFAULT_PROJECT)
+  } catch (e) {
+    await app.close()
+    throw e
+  }
+  // Test hooks: the default project's open repair picker, Show in browser and recorder pages.
+  return {
+    origin,
+    app,
+    picker: main.picker,
+    inspector: main.inspector,
+    recorder: main.recorder,
+  }
+}
+
+/**
+ * One project's workspace in `root`: its database, images, run queue, recorder and browsers.
+ * `shared` marks the default project, which also keeps the app-wide browser choice and the
+ * built-in demo tests and environments.
+ */
+async function workspace(
+  root: string,
+  origin: string,
   options: {
     headless?: boolean
     credentials?: CredentialStore
     secrets?: SecretStore
-    browser?: BrowserSetup
-  } = {},
+    shared: boolean
+  },
 ) {
-  if (options.browser) configureBrowsers(options.browser)
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
@@ -166,10 +285,11 @@ export async function start(
     db.prepare('delete from items where kind=? and id=?').run(kind, key)
   }
   const store = { put, get, all, remove, jobs }
-  // The browser and profile chosen in Settings, kept in the workspace.
-  preferBrowser(
-    all<BrowserPreference & { id: string }>('pref').find((p) => p.id === 'browser') ?? {},
-  )
+  // The browser and profile chosen in Settings, kept in the default project's workspace.
+  if (options.shared)
+    preferBrowser(
+      all<BrowserPreference & { id: string }>('pref').find((p) => p.id === 'browser') ?? {},
+    )
   function loadSettings(): WorkspaceSettings {
     const saved = all<{ id: string }>('pref').find((p) => p.id === 'settings')
     const parsed = workspaceSettings.safeParse(saved ?? {})
@@ -240,14 +360,8 @@ export async function start(
     pickerState: PickerState | undefined
   let inspector: Awaited<ReturnType<typeof openInspector>> | undefined,
     inspectorState: InspectorState | undefined
-  let origin = ''
-  app.addHook('onRequest', async (req, res) => {
-    if (
-      'http://' + req.headers.host !== origin ||
-      (req.url.startsWith('/api') &&
-        (req.headers['x-mellow'] !== '1' || (req.headers.origin && req.headers.origin !== origin)))
-    )
-      return res.code(403).send()
+  // Requests reach the workspace only through start(), which checks their origin first.
+  app.addHook('onRequest', async (_, res) => {
     res.header('X-Frame-Options', 'DENY').header('Cache-Control', 'no-store')
   })
   app.setErrorHandler((err: Error, _, reply) =>
@@ -264,16 +378,6 @@ export async function start(
     versions,
     (test) => all<Test>('test').some((t) => t.id === test),
   )
-  app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
-  app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
-  app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
-  // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
-  app.post('/basket/demo/', async (_, res) => {
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    return res.code(500).send({ ok: false })
-  })
-  app.post('/basket/fixed/', async () => ({ ok: true }))
-  app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
     tests: tests().map(versions.describe),
     envs: await environments(),
@@ -828,7 +932,6 @@ export async function start(
     inspectorState = inspector = undefined
     return { ok: true }
   })
-  await app.register(files, { root: resolve('dist') })
   // Images are content-addressed, so a prefetched image is reused when its step is shown.
   await app.register(files, {
     root: images,
@@ -837,7 +940,6 @@ export async function start(
     maxAge: '365d',
     immutable: true,
   })
-  await app.register(reference)
   app.addHook('onClose', async () => {
     runQueue.length = 0
     for (const c of jobs.values()) {
@@ -850,8 +952,8 @@ export async function start(
     await Promise.allSettled(activeRuns)
     db.close()
   })
-  origin = await app.listen({ port, host: '127.0.0.1' })
-  if (!all('init').length) {
+  await app.ready()
+  if (options.shared && !all('init').length) {
     put('init', { id: 'init' })
     for (const [name, extra] of examples.slice().reverse())
       put<Test>('test', {
@@ -862,11 +964,14 @@ export async function start(
       })
   }
   versions.migrate()
-  for (const [key, name] of [
-    ['changed', 'Demo · Changed'],
-    ['fixed', 'Demo · Fixed'],
-    ['demo', 'Demo · Staging'],
-  ]) {
+  // New projects start empty: the demo shop and its environments belong to the default project.
+  for (const [key, name] of options.shared
+    ? [
+        ['changed', 'Demo · Changed'],
+        ['fixed', 'Demo · Fixed'],
+        ['demo', 'Demo · Staging'],
+      ]
+    : []) {
     const existing = all<Env>('env').find((e) => e.id === key)
     if (!existing || existing.url !== origin + '/' + key + '/')
       put('env', { id: key, name, url: origin + '/' + key + '/' })
@@ -874,9 +979,7 @@ export async function start(
   for (const run of summaries())
     if (active(run))
       put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
-  // Test hooks: the open repair picker, Show in browser and recorder pages.
   return {
-    origin,
     app,
     picker: () => picker?.page,
     inspector: () => inspector?.page,

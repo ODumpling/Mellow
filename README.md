@@ -23,6 +23,12 @@ The standalone desktop and web workspaces are separate by default. Set `PORT` to
 
 Commands in this README set environment variables the POSIX shell way, `NAME=value command`. In PowerShell on Windows, set them for the session first, for example `$env:MELLOW_PORT = 4173; npm run desktop` (remove with `Remove-Item Env:MELLOW_PORT`); in Command Prompt, `set MELLOW_PORT=4173` and then `npm run desktop`. The npm scripts themselves need no POSIX shell.
 
+## Projects
+
+Each project is a separate workspace with its own tests, environments, runs, reports, settings, secret variables and cloud connection, so testing one application never mixes with another. Choose the project at the top of the sidebar; **+** creates an empty one and the pencil renames it. Switching reloads the window. Each browser tab or window keeps its own project, so two tabs can show two projects, and runs of every project continue while another is shown. The browser chosen in **Settings** applies to all projects.
+
+The **Default** project is the existing workspace, with the demo shop. Other projects live in `projects/<id>/` inside the workspace directory and are listed in `projects.json` there. The local service answers for the project named in the `x-mellow-project` header (images: the `project` query parameter), and for the default project when none is named.
+
 ## Desktop releases
 
 Installed builds of the desktop app update themselves from this repository's GitHub releases ([desktop/updates.cjs](desktop/updates.cjs)): they check on start and every four hours, download a newer version in the background and offer **Restart now**; declined, it installs when Mellow next quits. **Mellow > Check for Updates…** checks on demand. `npm run desktop` never updates, nor does a build started with `MELLOW_NO_UPDATES=1`.

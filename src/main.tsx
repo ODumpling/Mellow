@@ -110,6 +110,8 @@ import {
   type ReplayFailure,
 } from './editor'
 import { useUndo } from './useUndo'
+import { DEFAULT_PROJECT, currentProject, imageUrl, localHeaders } from './project'
+import { ProjectPicker } from './Projects'
 import './style.css'
 type State = {
   tests: Listed[]
@@ -138,7 +140,7 @@ async function api<T = any>(
   const res = await fetch('/api/' + url, {
     method,
     headers: {
-      'x-mellow': '1',
+      ...localHeaders,
       ...(data !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     body: JSON.stringify(data),
@@ -186,7 +188,7 @@ function picture(image?: string) {
     done = new Promise((resolve) => {
       img.onload = img.onerror = () => resolve()
     })
-    img.src = '/images/' + image
+    img.src = imageUrl(image)
     pictures.set(image, done)
   }
   return done
@@ -219,7 +221,9 @@ function applyTheme(theme: Theme) {
   } catch {}
 }
 // Local debugger breakpoints per test: run state for this viewer, never saved in the definition.
-const BREAKPOINTS = 'mellow.breakpoints'
+// Kept per project; the default project keeps the key from before projects.
+const BREAKPOINTS =
+  'mellow.breakpoints' + (currentProject === DEFAULT_PROJECT ? '' : '.' + currentProject)
 function storedBreakpoints(): Record<string, string[]> {
   try {
     return JSON.parse(localStorage.getItem(BREAKPOINTS) || '{}')
@@ -227,7 +231,13 @@ function storedBreakpoints(): Record<string, string[]> {
     return {}
   }
 }
-type RunOptions = { breakpoints?: string[]; through?: string; confirmed?: boolean;caseIds?:string[];refreshDates?:boolean }
+type RunOptions = {
+  breakpoints?: string[]
+  through?: string
+  confirmed?: boolean
+  caseIds?: string[]
+  refreshDates?: boolean
+}
 const blank = (action: Action = 'Click', element: Target = { by: 'text', value: '' }): StepDraft =>
   action === 'Check request'
     ? { action, target: '', value: '200', method: 'POST' }
@@ -321,7 +331,8 @@ function App() {
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false),
-    [sidebar, showSidebar] = useState(true)
+    [sidebar, showSidebar] = useState(true),
+    [projectName, nameProject] = useState('')
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState(''),
     [secretEdits, editSecrets] = useState<SecretEdits>({})
@@ -360,9 +371,13 @@ function App() {
   }
   const [findings, setFindings] = useState<Findings>()
   const [caseId, chooseCase] = useState('')
-  const scope=draft?.cases?includedIds(draft.cases):[]
-  const activeId=draft?.cases?.dataset.rows.some(r=>r.id===caseId)?caseId:scope[0]??''
-  const activeSteps=(t:Test)=>expandCases(t,{ids:t.cases?[activeId]:undefined,timeZone:selected?.timeZone})[0].test.steps
+  const scope = draft?.cases ? includedIds(draft.cases) : []
+  const activeId = draft?.cases?.dataset.rows.some((r) => r.id === caseId)
+    ? caseId
+    : (scope[0] ?? '')
+  const activeSteps = (t: Test) =>
+    expandCases(t, { ids: t.cases ? [activeId] : undefined, timeZone: selected?.timeZone })[0].test
+      .steps
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
   const running = state.runs.some(active)
@@ -370,7 +385,10 @@ function App() {
   // Target problems from the latest finished run of the open test. Step IDs are stable, so they
   // still apply after reorders; a step whose target has changed since is no longer flagged.
   const lastRun = draft?.id
-    ? state.runs.find((r) => r.test.id === draft.id && !active(r) && (!draft.cases || r.caseInfo?.id===activeId))
+    ? state.runs.find(
+        (r) =>
+          r.test.id === draft.id && !active(r) && (!draft.cases || r.caseInfo?.id === activeId),
+      )
     : undefined
   useEffect(() => {
     if (!lastRun) return
@@ -380,7 +398,7 @@ function App() {
         const steps: Findings['steps'] = {}
         for (const f of r.frames) {
           const s = r.test.steps.find((x) => x.id === f.step)
-          if (s && s.action!=='Check count' && f.matches !== undefined && f.matches !== 1)
+          if (s && s.action !== 'Check count' && f.matches !== undefined && f.matches !== 1)
             steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
         }
         if (current) setFindings({ run: r.id, env: r.env.id, steps })
@@ -530,7 +548,7 @@ function App() {
       ...options,
     })
     edit(undefined)
-    view((result.groupSize??1)>1?undefined:reportIndex(result))
+    view((result.groupSize ?? 1) > 1 ? undefined : reportIndex(result))
     go('Runs')
     filter('')
     await refresh()
@@ -544,7 +562,7 @@ function App() {
     draft = false,
   ) {
     const original = !!parent
-    const caseIds=!original && draft && activeId ? [activeId] : undefined
+    const caseIds = !original && draft && activeId ? [activeId] : undefined
     if (!original && !selected) throw Error('Create an environment first')
     const target = {
       caseIds,
@@ -558,7 +576,7 @@ function App() {
       through: steps[through].id,
     })
     const start = (confirmed: boolean) =>
-      launch(test, parent, original, { through: steps[through].id, confirmed, draft,caseIds })
+      launch(test, parent, original, { through: steps[through].id, confirmed, draft, caseIds })
     if (!risks.length) return start(false)
     confirmRun({
       steps,
@@ -582,11 +600,14 @@ function App() {
   const query = search.toLowerCase()
   const library = new Set(state.tests.filter((t) => !t.archived).map((t) => t.id))
   const runs = state.runs.filter((r) =>
-    [r.test.name,r.env.name,r.status,r.caseInfo?.label,...(r.caseInfo?.paths??[])].join(' ').toLowerCase().includes(query),
+    [r.test.name, r.env.name, r.status, r.caseInfo?.label, ...(r.caseInfo?.paths ?? [])]
+      .join(' ')
+      .toLowerCase()
+      .includes(query),
   )
   const latest = new Map<string, Summary>()
   for (const item of state.runs) {
-    const key = JSON.stringify([item.test.id, item.env.id,item.caseInfo?.id])
+    const key = JSON.stringify([item.test.id, item.env.id, item.caseInfo?.id])
     if (!latest.has(key)) latest.set(key, item)
   }
   // Deleted and archived tests no longer run, so their failures are not retried.
@@ -694,7 +715,10 @@ function App() {
       if (!draft) return
       wait(true)
       try {
-        await api('picker', { env: selected?.id, steps: parseDefinition({...draft,steps:activeSteps(draft)}).steps })
+        await api('picker', {
+          env: selected?.id,
+          steps: parseDefinition({ ...draft, steps: activeSteps(draft) }).steps,
+        })
         await refresh()
       } finally {
         wait(false)
@@ -766,6 +790,13 @@ function App() {
           </div>
         </div>
         <div className="sidebar-body">
+          <small>Project</small>
+          <ProjectPicker
+            api={api}
+            lock={lock}
+            onName={nameProject}
+            leave={async () => !draft || autosave.leave()}
+          />
           <small>Workspace</small>
           <div className="nav-group">
             {(['Tests', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
@@ -813,7 +844,7 @@ function App() {
             >
               <PanelLeft />
             </button>
-            Workspace <ChevronRight />
+            {projectName || 'Workspace'} <ChevronRight />
             <span className="crumb-current">{head}</span>
             <div className="grow" />
             <div className="select">
@@ -906,20 +937,33 @@ function App() {
                   onChange={(e) => changes.change({ name: e.target.value }, 'name')}
                 />
                 <fieldset disabled={lock}>
-                <CaseEditor draft={draft} env={selected} api={api} active={activeId} onActive={chooseCase}
-                  onEdit={id=>{select(id);handles.current.get(id)?.focus()}}
-                  onChange={(cases,steps)=>changes.change({cases,...(steps&&{steps})})}
-                  onRun={(caseIds,debug)=>guard(async()=>{
-                    const t=await save()
-                    if(!t)return
-                    const options:RunOptions={caseIds}
-                    if(debug){
-                      const route=activeSteps(t).filter(s=>!s.disabled)
-                      const marks=route.filter(s=>breakpoints(draft.id).includes(s.id)).map(s=>s.id)
-                      options.breakpoints=marks.length?marks:[route[0].id]
+                  <CaseEditor
+                    draft={draft}
+                    env={selected}
+                    api={api}
+                    active={activeId}
+                    onActive={chooseCase}
+                    onEdit={(id) => {
+                      select(id)
+                      handles.current.get(id)?.focus()
+                    }}
+                    onChange={(cases, steps) => changes.change({ cases, ...(steps && { steps }) })}
+                    onRun={(caseIds, debug) =>
+                      guard(async () => {
+                        const t = await save()
+                        if (!t) return
+                        const options: RunOptions = { caseIds }
+                        if (debug) {
+                          const route = activeSteps(t).filter((s) => !s.disabled)
+                          const marks = route
+                            .filter((s) => breakpoints(draft.id).includes(s.id))
+                            .map((s) => s.id)
+                          options.breakpoints = marks.length ? marks : [route[0].id]
+                        }
+                        await launch(t.id, undefined, false, { draft: true, ...options })
+                      })
                     }
-                    await launch(t.id,undefined,false,{draft:true,...options})
-                  })}/>
+                  />
                 </fieldset>
                 <div className="row">
                   <h3>Test steps</h3>
@@ -1411,10 +1455,11 @@ function App() {
                               guard(async () => {
                                 const t = await save()
                                 if (t) {
-                                  const route=activeSteps(t)
-                                  const through=route.findIndex(step=>step.id===s.id)
-                                  if(through<0)throw Error('Choose a case that executes this step')
-                                  await runToHere(route,through,t.id,undefined,true)
+                                  const route = activeSteps(t)
+                                  const through = route.findIndex((step) => step.id === s.id)
+                                  if (through < 0)
+                                    throw Error('Choose a case that executes this step')
+                                  await runToHere(route, through, t.id, undefined, true)
                                 }
                               })
                             }
@@ -1438,12 +1483,14 @@ function App() {
                           <button
                             title="Delete step"
                             onClick={() => {
-                              const steps=draft.steps.filter((_, j) => i !== j)
-                              if(!draft.cases)return change(steps)
-                              const cases=structuredClone(draft.cases)
+                              const steps = draft.steps.filter((_, j) => i !== j)
+                              if (!draft.cases) return change(steps)
+                              const cases = structuredClone(draft.cases)
                               delete cases.bindings[s.id]
-                              for(const split of cases.splits) for(const p of split.paths)p.stepIds=p.stepIds.filter(id=>id!==s.id)
-                              changes.change({steps,cases})
+                              for (const split of cases.splits)
+                                for (const p of split.paths)
+                                  p.stepIds = p.stepIds.filter((id) => id !== s.id)
+                              changes.change({ steps, cases })
                             }}
                           >
                             <Trash2 />
@@ -1484,7 +1531,9 @@ function App() {
                   </div>
                 </fieldset>
                 {(() => {
-                  const names = variablesIn(...draft.steps.filter(s=>!draft.cases?.bindings[s.id]).map((s) => s.value))
+                  const names = variablesIn(
+                    ...draft.steps.filter((s) => !draft.cases?.bindings[s.id]).map((s) => s.value),
+                  )
                   const missing = names.filter(
                     (n) =>
                       !Object.hasOwn(selected?.variables ?? {}, n) &&
@@ -1526,9 +1575,11 @@ function App() {
                     }
                   })
                 }
-                rerun={(original,refreshDates) => guard(() => launch(undefined, run.id, original,{refreshDates}))}
-                siblings={run.groupId?state.runs.filter(r=>r.groupId===run.groupId):[]}
-                switchRun={id=>guard(async()=>view(await openReport(id)))}
+                rerun={(original, refreshDates) =>
+                  guard(() => launch(undefined, run.id, original, { refreshDates }))
+                }
+                siblings={run.groupId ? state.runs.filter((r) => r.groupId === run.groupId) : []}
+                switchRun={(id) => guard(async () => view(await openReport(id)))}
                 runToHere={(n) => guard(() => runToHere(run.test.steps, n, undefined, run.id))}
                 control={(action) =>
                   guard(async () => {
@@ -1583,7 +1634,7 @@ function App() {
                     let passing = 0,
                       failing = 0
                     for (const t of activeTests) {
-                      const st = latestRun(t,state.runs,selected?.id)?.status
+                      const st = latestRun(t, state.runs, selected?.id)?.status
                       if (st === 'Passed') passing++
                       else if (st === 'Failed') failing++
                     }
@@ -1734,6 +1785,7 @@ function App() {
                       go('Runs')
                     }}
                     runAll={async (ids) => {
+                      if (!selected) throw Error('Create an environment first')
                       for (const id of ids) await api('runs', { test: id, env: selected.id })
                       navigate('Runs')
                       await refresh()
@@ -1886,46 +1938,75 @@ function App() {
                           <span>Started</span>
                           <span>Duration</span>
                         </div>
-                        {Array.from(groupRuns(runs),([id,items])=>{
-                          const first=items[0]
-                          const rows=items.map((r) => (
-                          <button
-                            key={r.id}
-                            className="tr"
-                            onClick={() => guard(async () => view(await openReport(r.id)))}
-                          >
-                            <div>
-                              {r.caseInfo?.label??r.test.name}
-                              {r.caseInfo?.paths.length ? ' · '+r.caseInfo.paths.join(' → ') : ''}
-                              <label>
-                                {r.env.name} · {ranLabel(r)}
-                              </label>
-                            </div>
-                            <Status run={r} />
-                            <span>{date(r.created)}</span>
-                            <span>
-                              {ms(r.duration)} <ChevronRight />
-                            </span>
-                          </button>
-                        ))
-                        if(!first.caseInfo)return rows
-                        const pending=items.filter(active)
-                        const retry=items.filter(r=>failed.includes(r))
-                        return <details key={id} className="case-group" open>
-                          <summary>{first.test.name} · {items.length} of {first.caseInfo.total??first.groupSize} cases · {items.filter(r=>r.status==='Passed').length} passed · {items.filter(r=>r.status==='Failed').length} failed
-                          {pending.length>0 && ' · '+pending.length+' pending'}
-                          {items.some(r=>r.status==='Cancelled') && ' · '+items.filter(r=>r.status==='Cancelled').length+' cancelled'}
-                          </summary>
-                          {rows}
-                          {pending.length>0 && <button onClick={()=>guard(async()=>{
-                            await Promise.all(pending.map(r=>api('runs/'+r.id+'/stop',{})))
-                            await refresh()
-                          })}>Cancel remaining ({pending.length})</button>}
-                          {retry.length>0 && <button onClick={()=>guard(async()=>{
-                            for(const r of retry)await api('runs',{parent:r.id})
-                            await refresh()
-                          })}>Retry failed cases ({retry.length})</button>}
-                        </details>
+                        {Array.from(groupRuns(runs), ([id, items]) => {
+                          const first = items[0]
+                          const rows = items.map((r) => (
+                            <button
+                              key={r.id}
+                              className="tr"
+                              onClick={() => guard(async () => view(await openReport(r.id)))}
+                            >
+                              <div>
+                                {r.caseInfo?.label ?? r.test.name}
+                                {r.caseInfo?.paths.length
+                                  ? ' · ' + r.caseInfo.paths.join(' → ')
+                                  : ''}
+                                <label>
+                                  {r.env.name} · {ranLabel(r)}
+                                </label>
+                              </div>
+                              <Status run={r} />
+                              <span>{date(r.created)}</span>
+                              <span>
+                                {ms(r.duration)} <ChevronRight />
+                              </span>
+                            </button>
+                          ))
+                          if (!first.caseInfo) return rows
+                          const pending = items.filter(active)
+                          const retry = items.filter((r) => failed.includes(r))
+                          return (
+                            <details key={id} className="case-group" open>
+                              <summary>
+                                {first.test.name} · {items.length} of{' '}
+                                {first.caseInfo.total ?? first.groupSize} cases ·{' '}
+                                {items.filter((r) => r.status === 'Passed').length} passed ·{' '}
+                                {items.filter((r) => r.status === 'Failed').length} failed
+                                {pending.length > 0 && ' · ' + pending.length + ' pending'}
+                                {items.some((r) => r.status === 'Cancelled') &&
+                                  ' · ' +
+                                    items.filter((r) => r.status === 'Cancelled').length +
+                                    ' cancelled'}
+                              </summary>
+                              {rows}
+                              {pending.length > 0 && (
+                                <button
+                                  onClick={() =>
+                                    guard(async () => {
+                                      await Promise.all(
+                                        pending.map((r) => api('runs/' + r.id + '/stop', {})),
+                                      )
+                                      await refresh()
+                                    })
+                                  }
+                                >
+                                  Cancel remaining ({pending.length})
+                                </button>
+                              )}
+                              {retry.length > 0 && (
+                                <button
+                                  onClick={() =>
+                                    guard(async () => {
+                                      for (const r of retry) await api('runs', { parent: r.id })
+                                      await refresh()
+                                    })
+                                  }
+                                >
+                                  Retry failed cases ({retry.length})
+                                </button>
+                              )}
+                            </details>
+                          )
                         })}
                         {!runs.length && (
                           <p className="empty">
@@ -2029,9 +2110,18 @@ function App() {
               onChange={(e) => configure({ ...environment, url: e.target.value })}
             />
             <p>Time zone</p>
-            <input aria-label="Time zone" list="zones" placeholder="UTC" value={environment.timeZone??''}
-              onChange={e=>configure({...environment,timeZone:e.target.value||undefined})}/>
-            <datalist id="zones">{['UTC',...Intl.supportedValuesOf('timeZone')].map(zone=><option key={zone} value={zone}/>)}</datalist>
+            <input
+              aria-label="Time zone"
+              list="zones"
+              placeholder="UTC"
+              value={environment.timeZone ?? ''}
+              onChange={(e) => configure({ ...environment, timeZone: e.target.value || undefined })}
+            />
+            <datalist id="zones">
+              {['UTC', ...Intl.supportedValuesOf('timeZone')].map((zone) => (
+                <option key={zone} value={zone} />
+              ))}
+            </datalist>
             <p>Variables</p>
             <textarea
               aria-label="Variables"
@@ -2092,7 +2182,8 @@ function plainNames(vars: string) {
   })
 }
 function Report({
-  siblings,switchRun,
+  siblings,
+  switchRun,
   run: r,
   env,
   back,
@@ -2104,9 +2195,9 @@ function Report({
   run: ReportIndex
   env: Env
   back: () => void
-  siblings:Summary[]
-  switchRun:(id:string)=>void
-  rerun: (original: boolean,refreshDates?:boolean) => void
+  siblings: Summary[]
+  switchRun: (id: string) => void
+  rerun: (original: boolean, refreshDates?: boolean) => void
   runToHere: (step: number) => void
   control: (action: string) => void
   discard: () => void
@@ -2201,7 +2292,9 @@ function Report({
                 Run on {env?.name}
               </button>
             )}
-            {r.caseInfo?.relative && <button onClick={()=>rerun(true,true)}>Run again with today's dates</button>}
+            {r.caseInfo?.relative && (
+              <button onClick={() => rerun(true, true)}>Run again with today's dates</button>
+            )}
             <button className="primary" onClick={() => rerun(true)}>
               <RotateCcw />
               Rerun original
@@ -2210,7 +2303,10 @@ function Report({
         )}
       </div>
       <div className="row reportTitle">
-        <h2>{r.test.name}{r.caseInfo && ' · '+r.caseInfo.label}</h2>
+        <h2>
+          {r.test.name}
+          {r.caseInfo && ' · ' + r.caseInfo.label}
+        </h2>
         <Status run={r} />
       </div>
       <p>
@@ -2220,14 +2316,30 @@ function Report({
         {r.parent ? ' · Rerun' : ''}
         {r.debug ? ' · Debug session' : ''}
       </p>
-      {r.caseInfo && <div className="row case-report">
-        {siblings.length>1 && <select aria-label="Case report" value={r.id} onChange={e=>switchRun(e.target.value)}>
-          {siblings.map(item=><option key={item.id} value={item.id}>{item.caseInfo?.label} · {item.status}</option>)}
-        </select>}
-        <strong>{r.caseInfo.paths.join(' → ')}</strong>
-        {Object.entries(r.caseInfo.inputs).map(([k,v])=><span key={k}>{k} · {v}</span>)}
-        <span>{r.caseInfo.timeZone}</span>
-      </div>}
+      {r.caseInfo && (
+        <div className="row case-report">
+          {siblings.length > 1 && (
+            <select
+              aria-label="Case report"
+              value={r.id}
+              onChange={(e) => switchRun(e.target.value)}
+            >
+              {siblings.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.caseInfo?.label} · {item.status}
+                </option>
+              ))}
+            </select>
+          )}
+          <strong>{r.caseInfo.paths.join(' → ')}</strong>
+          {Object.entries(r.caseInfo.inputs).map(([k, v]) => (
+            <span key={k}>
+              {k} · {v}
+            </span>
+          ))}
+          <span>{r.caseInfo.timeZone}</span>
+        </div>
+      )}
       <Milestones r={r} jump={seek} />
       {r.error && <div className="error">{r.error}</div>}
       <ReportPanes
@@ -2273,7 +2385,7 @@ function Report({
         frames={r.frames}
         index={index}
         seek={seek}
-        image={frame?.image && '/images/' + frame.image}
+        image={frame?.image && imageUrl(frame.image)}
         placeholder={
           frame?.skipped
             ? 'Step ' + (index + 1) + ' is disabled and was skipped'

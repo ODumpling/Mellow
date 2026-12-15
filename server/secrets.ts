@@ -18,8 +18,8 @@ export const secretFileStore = (path: string): SecretStore =>
   fileStore<SecretValues>(path, 'secret variables')
 
 /** Secrets kept by the Electron main process with safeStorage (desktop/main.cjs). */
-export const electronSecretStore = (port: Port, label: string): SecretStore =>
-  electronStore<SecretValues>(port, label, 'secrets')
+export const electronSecretStore = (port: Port, label: string, project?: string): SecretStore =>
+  electronStore<SecretValues>(port, label, 'secrets', project)
 
 /** In-memory secrets, forgotten on restart. For tests. */
 export const memorySecretStore = (): SecretStore => memoryStore<SecretValues>()

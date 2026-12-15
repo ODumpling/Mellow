@@ -353,6 +353,59 @@ aside {
   gap: 2px;
 }
 
+.project {
+  margin-bottom: 16px;
+}
+
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.project-row .select {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-row select {
+  width: 100%;
+  max-width: none;
+}
+
+.project-row .flat {
+  flex: none;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--ink-muted);
+}
+
+.project-row .flat svg {
+  width: 15px;
+  height: 15px;
+}
+
+.project-row .flat:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.project-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.project-form label {
+  padding: 0 2px;
+}
+
+.project-error {
+  font-size: 12.5px;
+  color: var(--badge-rose-ink);
+}
+
 .brand,
 .nav,
 .local,

@@ -41,6 +41,7 @@ import { CloudReport } from './CloudReport'
 import { ChangedInputs, CloudCompare, RerunPanel } from './CloudCompare'
 import { MAX_CONCURRENCY } from './model'
 import { date } from './ui'
+import { localHeaders } from './project'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 
@@ -207,7 +208,7 @@ function useLiveRun(
       try {
         const target = reqRef.current
           ? reqRef.current(id)
-          : { url: '/api/cloud/runs/' + id + '/events', headers: { 'x-mellow': '1' } }
+          : { url: '/api/cloud/runs/' + id + '/events', headers: localHeaders }
         const res = await fetch(target.url, {
           headers: target.headers,
           signal: abort.signal,
