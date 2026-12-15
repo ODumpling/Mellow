@@ -6,9 +6,11 @@ import { HttpError } from './errors.ts'
 import { projectRoutes } from './routes/projects.ts'
 import { testRoutes } from './routes/tests.ts'
 import { suiteRoutes } from './routes/suites.ts'
+import { runRoutes } from './routes/runs.ts'
+import type { Queue } from './queue.ts'
 
 /** What every route plugin receives. Later services (queue, object storage) are added here. */
-export type CloudDeps = { db: Db }
+export type CloudDeps = { db: Db; queue: Queue }
 
 /**
  * The cloud API. Every route under /v1 is authenticated with a project-scoped bearer token and
@@ -36,6 +38,7 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(projectRoutes, deps)
       await api.register(testRoutes, deps)
       await api.register(suiteRoutes, deps)
+      await api.register(runRoutes, deps)
     },
     { prefix: '/v1' },
   )

@@ -1,0 +1,270 @@
+import { chromium, type Browser, type BrowserContext } from 'playwright'
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { Run } from '../src/model.ts'
+import { execute, type Control } from '../server/engine.ts'
+import type { Db } from './db.ts'
+import { createQueue, type Job, type Queue, type RunTarget } from './queue.ts'
+import { findVersion } from './routes/tests.ts'
+
+// A browser worker: polls the queue, claims one job at a time, heartbeats while executing it and
+// reports the outcome. One Chromium per worker; every attempt gets a fresh BrowserContext (cookies,
+// storage, cache) that is closed afterwards, and its own temp directory
+// `<root>/<projectId>/<attemptId>/`, deleted when the attempt ends. Nothing is shared between
+// attempts, so nothing is shared between projects.
+
+/** Integration points. Every hook is optional; the defaults run the stored target snapshot. */
+export type WorkerDeps = {
+  /** Where and with which values a job runs. Default: the target snapshot stored with the run.
+   * Resolve environment revisions and secrets here; values are never written back to the queue. */
+  resolveTarget(job: Job): RunTarget | Promise<RunTarget>
+  /** Prepares each fresh context before its first page opens, e.g. fixtures or extra routing. */
+  prepareContext?(context: BrowserContext, job: Job, target: RunTarget): Promise<void>
+  /** Called on every progress change of the attempt (status, step started or finished). */
+  progress?(job: Job, run: Run): void
+  /** Called after execution with the attempt's temp directory (screenshots, report.json) before
+   * it is deleted, e.g. to upload evidence. Errors are logged and do not change the outcome. */
+  collect?(job: Job, run: Run, dir: string): Promise<void>
+}
+
+export type WorkerOptions = {
+  db: Db
+  queue: Queue
+  /** Unique worker name, recorded on claimed attempts. */
+  name?: string
+  /** Temp root shared by this host's workers. Default MELLOW_WORKER_TMP or <tmp>/mellow-worker. */
+  root?: string
+  /** Idle poll interval. Default 1 s. */
+  pollMs?: number
+  /** Heartbeat interval. Default a third of the queue lease. */
+  heartbeatMs?: number
+  deps?: Partial<WorkerDeps>
+}
+
+const version = JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8'))
+  .version as string
+export const defaultRoot = () =>
+  resolve(process.env.MELLOW_WORKER_TMP || join(tmpdir(), 'mellow-worker'))
+
+/** Fails every request to a host outside the list. Entries are host names or `*.example.com`. */
+export async function restrictHosts(context: BrowserContext, hosts: string[]) {
+  const allowed = (host: string) =>
+    hosts.some((h) => (h.startsWith('*.') ? host.endsWith(h.slice(1)) : host === h))
+  await context.route('**/*', (route) => {
+    const u = new URL(route.request().url())
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol) || allowed(u.hostname))
+      return route.continue()
+    return route.abort('blockedbyclient')
+  })
+}
+
+/** Compact per-step outcome stored on the attempt. */
+export function summary(run: Run) {
+  return {
+    duration: run.duration,
+    requests: run.requests.length,
+    ...(run.truncated ? { truncated: true } : {}),
+    steps: run.frames.map((f) => ({
+      step: f.step,
+      status: f.skipped ? 'skipped' : f.error ? 'failed' : f.interrupted ? 'interrupted' : 'passed',
+      duration: f.end - f.start,
+      ...(f.error ? { error: f.error } : {}),
+      ...(f.expected !== undefined ? { expected: f.expected, actual: f.actual } : {}),
+      ...(f.matches !== undefined ? { matches: f.matches } : {}),
+    })),
+  }
+}
+
+/**
+ * Recovery sweep: delete attempt temp directories under `root` whose attempt is no longer running
+ * (finished, interrupted by the reaper, or unknown). Directories of running attempts belong to
+ * live workers and stay.
+ */
+export async function sweep(queue: Queue, root: string) {
+  const dirs: { attempt: string; path: string }[] = []
+  for (const project of readdirSync(root, { withFileTypes: true }))
+    if (project.isDirectory())
+      for (const attempt of readdirSync(join(root, project.name)))
+        dirs.push({ attempt, path: join(root, project.name, attempt) })
+  const live = await queue.running(dirs.map((d) => d.attempt))
+  for (const d of dirs) if (!live.has(d.attempt)) rmSync(d.path, { recursive: true, force: true })
+  for (const project of readdirSync(root))
+    if (!readdirSync(join(root, project)).length) rmSync(join(root, project), { recursive: true })
+}
+
+export function startWorker(options: WorkerOptions) {
+  const { db, queue } = options
+  const name =
+    options.name ?? hostname() + '-' + process.pid + '-' + Math.random().toString(36).slice(2, 6)
+  const root = options.root ?? defaultRoot()
+  const pollMs = options.pollMs ?? 1000
+  const heartbeatMs = options.heartbeatMs ?? Math.max(50, Math.floor(queue.leaseMs / 3))
+  const deps: WorkerDeps = { resolveTarget: (job) => job.target, ...options.deps }
+  let browser: Browser | undefined
+  let stopping = false
+  let current: { job: Job; ctrl: Control } | undefined
+  let wake = () => {}
+  const nap = (ms: number) =>
+    new Promise<void>((done) => {
+      const t = setTimeout(done, ms)
+      wake = () => (clearTimeout(t), done())
+    })
+
+  async function attempt(job: Job, b: Browser) {
+    const dir = join(root, job.projectId, job.attemptId)
+    mkdirSync(dir, { recursive: true })
+    const ctrl: Control = { shared: b }
+    current = { job, ctrl }
+    let started = false
+    let lost = false
+    const beat = setInterval(() => {
+      queue.heartbeat(job.id, name).then(
+        (held) => {
+          if (held || lost) return
+          // The reaper interrupted this attempt: stop executing it.
+          lost = ctrl.cancel = true
+          void ctrl.context?.close().catch(() => {})
+        },
+        () => {},
+      )
+    }, heartbeatMs)
+    try {
+      const definition = await findVersion(db, job.projectId, job.testId, job.version)
+      if (!definition) throw Error('Version ' + job.version + ' of this test no longer exists')
+      const target = await deps.resolveTarget(job)
+      const run: Run = {
+        id: job.attemptId,
+        test: { ...definition, id: job.testId, version: definition.revision, updated: Date.now() },
+        published: job.version,
+        env: { id: job.environmentKey, name: job.environmentKey, url: target.baseUrl },
+        status: 'Queued',
+        created: Date.now(),
+        duration: 0,
+        frames: [],
+        requests: [],
+      }
+      Object.assign(ctrl, {
+        variables: target.variables,
+        async prepare(context: BrowserContext) {
+          if (target.allowedHosts) await restrictHosts(context, target.allowedHosts)
+          await deps.prepareContext?.(context, job, target)
+        },
+        async beforeStep() {
+          if (started) return
+          await queue.stepStarted(job.attemptId)
+          started = true
+        },
+      } satisfies Control)
+      await execute(run, ctrl, dir, () => deps.progress?.(job, run))
+      writeFileSync(join(dir, 'report.json'), JSON.stringify(run))
+      if (lost) return
+      await deps.collect?.(job, run, dir).catch((e) => console.error('Evidence upload failed', e))
+      // Not started and not passed means the browser could not run it: a dispatch failure, which
+      // the queue retries. A crashed browser mid-run is an infrastructure error too.
+      const state =
+        run.status === 'Passed'
+          ? 'passed'
+          : run.status === 'Cancelled'
+            ? stopping
+              ? undefined
+              : 'cancelled'
+            : !started || !b.isConnected()
+              ? 'infrastructure_error'
+              : 'failed'
+      if (!state) await queue.interrupt(job, name)
+      else await queue.finish(job, name, state, { error: run.error ?? null, result: summary(run) })
+    } catch (e) {
+      if (!lost)
+        await queue.finish(job, name, 'infrastructure_error', { error: (e as Error).message })
+    } finally {
+      clearInterval(beat)
+      current = undefined
+      rmSync(dir, { recursive: true, force: true })
+      try {
+        rmdirSync(join(root, job.projectId)) // only when no other attempt of the project is here
+      } catch {}
+    }
+  }
+
+  async function loop() {
+    let recovered = false
+    while (!stopping) {
+      try {
+        // Startup recovery: temp dirs left by a crashed worker on this host expire here.
+        if (!recovered) {
+          mkdirSync(root, { recursive: true })
+          await sweep(queue, root)
+          recovered = true
+        }
+        if (await queue.reap()) await sweep(queue, root)
+        if (!browser?.isConnected()) browser = await chromium.launch()
+        const job = await queue.claim(name, 'mellow/' + version + ' chromium/' + browser.version())
+        if (job) await attempt(job, browser)
+        else await nap(pollMs)
+      } catch (e) {
+        console.error('Worker ' + name, e)
+        await nap(pollMs)
+      }
+    }
+    await browser?.close().catch(() => {})
+  }
+
+  const done = loop()
+  return {
+    name,
+    root,
+    /** The job being executed, if any. */
+    current: () => current?.job,
+    /** Stop claiming, interrupt the current attempt (retried if no step started) and close. */
+    async stop() {
+      stopping = true
+      if (current) {
+        current.ctrl.cancel = true
+        await current.ctrl.context?.close().catch(() => {})
+      }
+      wake()
+      await done
+    },
+  }
+}
+
+export type Worker = ReturnType<typeof startWorker>
+
+/** Start `count` workers sharing one queue. */
+export function startWorkers(count: number, options: WorkerOptions) {
+  return Array.from({ length: count }, (_, i) =>
+    startWorker({ ...options, name: options.name && options.name + '-' + (i + 1) }),
+  )
+}
+
+// Standalone: `npm run cloud:worker` runs CLOUD_WORKERS (default 1) workers against DATABASE_URL.
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  const { openDb } = await import('./db.ts')
+  const { migrate } = await import('./migrate.ts')
+  const databaseUrl = process.env.DATABASE_URL || undefined
+  const db = await openDb({
+    url: databaseUrl,
+    dataDir: databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud'),
+  })
+  await migrate(db)
+  const workers = startWorkers(Number(process.env.CLOUD_WORKERS || 1), {
+    db,
+    queue: createQueue(db, queueOptions()),
+  })
+  console.log('Mellow cloud workers: ' + workers.map((w) => w.name).join(', '))
+  for (const signal of ['SIGINT', 'SIGTERM'] as const)
+    process.once(signal, async () => {
+      await Promise.all(workers.map((w) => w.stop()))
+      await db.close()
+      process.exit(0)
+    })
+}
+
+/** Queue settings from the environment: CLOUD_LEASE_MS and CLOUD_ENV_CONCURRENCY. */
+export function queueOptions() {
+  return {
+    leaseMs: Number(process.env.CLOUD_LEASE_MS) || undefined,
+    concurrency: Number(process.env.CLOUD_ENV_CONCURRENCY) || undefined,
+  }
+}

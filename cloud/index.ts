@@ -3,12 +3,14 @@ import { createProject } from './auth.ts'
 import { openDb } from './db.ts'
 import { migrate } from './migrate.ts'
 import { startCloud } from './server.ts'
+import { queueOptions } from './worker.ts'
 
 // `npm run cloud`                    serve the API (CLOUD_PORT, default 4180)
 // `npm run cloud -- token "Name"`    create a project and print its API token
 //
 // DATABASE_URL selects PostgreSQL. Without it, PGlite stores data in MELLOW_CLOUD_DATA
-// (default .mellow-cloud/).
+// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 1, 0 disables) run
+// queued tests; `npm run cloud:worker` runs workers as a separate process.
 
 const databaseUrl = process.env.DATABASE_URL || undefined
 const dataDir = databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud')
@@ -30,6 +32,8 @@ async function main() {
     dataDir,
     port: Number(process.env.CLOUD_PORT || 4180),
     host: process.env.CLOUD_HOST || '127.0.0.1',
+    queue: queueOptions(),
+    workers: Number(process.env.CLOUD_WORKERS ?? 1),
   })
   // First start: create a project so a token is available straight away. Shown only once.
   const [{ n }] = await cloud.db.query<{ n: number }>('SELECT count(*)::int AS n FROM projects')
@@ -37,7 +41,15 @@ async function main() {
     const { project, token } = await createProject(cloud.db, 'Default project')
     console.log('Created project ' + project.name + '. API token (shown once): ' + token)
   }
-  console.log('Mellow cloud API ready at ' + cloud.url + ' (' + where + ')')
+  console.log(
+    'Mellow cloud API ready at ' +
+      cloud.url +
+      ' (' +
+      where +
+      ', ' +
+      cloud.workers.length +
+      ' workers)',
+  )
   for (const signal of ['SIGINT', 'SIGTERM'] as const)
     process.once(signal, () => cloud.close().then(() => process.exit(0)))
 }
