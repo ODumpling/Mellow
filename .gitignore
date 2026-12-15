@@ -7,3 +7,4 @@ dist/
 bench/results/
 .mellow-cloud/
 .mellow-evidence/
+release/

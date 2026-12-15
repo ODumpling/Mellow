@@ -1,0 +1,38 @@
+# Packages the desktop app: `npm run dist:mac` (local build) and `npm run release:mac` (publish).
+# Installed apps update themselves from the GitHub release this publishes (desktop/updates.cjs).
+appId: dev.mellow.app
+productName: Mellow
+copyright: Copyright © Otis Daley
+directories:
+  output: release
+  buildResources: build
+# The local service runs TypeScript through tsx with the app folder as working directory
+# (desktop/worker.cjs, server/engine.ts), which an asar archive cannot be.
+asar: false
+files:
+  - package.json
+  - tsconfig.json
+  - dist/**
+  - desktop/**
+  - server/**
+  - src/**/*.ts
+  - '!**/*.test.ts'
+  # Bundled into dist by Vite; the service never loads them.
+  - '!node_modules/{react,react-dom,lucide-react}/**'
+mac:
+  target:
+    # The zip is what installed apps download to update; the dmg is for first installs.
+    - target: dmg
+      arch: arm64
+    - target: zip
+      arch: arm64
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+publish:
+  provider: github
+  owner: ODumpling
+  repo: Mellow
+  # Draft until every file is up; scripts/release.mjs then publishes it.
+  releaseType: draft

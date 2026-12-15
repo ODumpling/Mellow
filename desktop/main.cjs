@@ -10,6 +10,7 @@ const {
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const { setupUpdates } = require('./updates.cjs')
 const smoke = process.env.MELLOW_SMOKE === '1'
 let worker, temp
 // The page header doubles as the title bar. Match --topbar-base-height in src/style.css.
@@ -161,7 +162,9 @@ app
           return worker.postMessage({ [channel]: keep(dir, channel, message[channel]) })
       if (error) return fail(error)
       started = true
-      openWorkspace(origin).catch(fail)
+      openWorkspace(origin)
+        .then(() => setupUpdates({ stop: stopService, smoke }))
+        .catch(fail)
     })
     worker.on('exit', (code) => {
       worker = undefined
@@ -172,6 +175,15 @@ app
   .catch(fail)
 app.on('window-all-closed', () => app.quit())
 let quitting = false
+// Ends the local service before the updater quits to install, so will-quit has none to wait for.
+function stopService() {
+  quitting = true
+  return new Promise((done) => {
+    if (!worker) return done()
+    worker.once('exit', done)
+    worker.kill()
+  })
+}
 app.on('will-quit', (event) => {
   quitting = true
   // Wait for the service to exit before removing its workspace: Windows refuses to delete files
