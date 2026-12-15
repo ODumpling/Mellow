@@ -97,6 +97,51 @@ export function summary(run: Run) {
   }
 }
 
+/** Live step progress stored on a running attempt (see AttemptProgress in src/cloud.ts). */
+export const progressOf = (run: Run) => ({
+  steps: run.frames.map((f) => ({
+    step: f.step,
+    status: f.skipped
+      ? 'skipped'
+      : !f.end
+        ? 'running'
+        : f.error
+          ? 'failed'
+          : f.interrupted
+            ? 'interrupted'
+            : 'passed',
+  })),
+})
+
+/**
+ * Writes progress to the attempt at most every `ms`, always ending with the latest. Each write
+ * notifies run event listeners (see the attempts_notify trigger).
+ */
+function progressWriter(queue: Queue, attemptId: string, ms = 150) {
+  let latest: string | undefined
+  let written: string | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let chain = Promise.resolve()
+  const write = () => {
+    timer = undefined
+    const next = latest
+    if (next === undefined || next === written) return
+    written = next
+    chain = chain.then(() => queue.progress(attemptId, JSON.parse(next)).catch(() => {}))
+  }
+  return {
+    push(run: Run) {
+      latest = JSON.stringify(progressOf(run))
+      timer ??= setTimeout(write, ms)
+    },
+    async flush() {
+      clearTimeout(timer)
+      write()
+      await chain
+    },
+  }
+}
+
 /**
  * Recovery sweep: delete attempt temp directories under `root` whose attempt is no longer running
  * (finished, interrupted by the reaper, or unknown). Directories of running attempts belong to
@@ -177,7 +222,12 @@ export function startWorker(options: WorkerOptions) {
           started = true
         },
       } satisfies Control)
-      await execute(run, ctrl, dir, () => deps.progress?.(job, run))
+      const live = progressWriter(queue, job.attemptId)
+      await execute(run, ctrl, dir, () => {
+        live.push(run)
+        deps.progress?.(job, run)
+      })
+      await live.flush()
       writeFileSync(join(dir, 'report.json'), JSON.stringify(run))
       // Not started and not passed means the browser could not run it: a dispatch failure, which
       // the queue retries. A crashed browser mid-run is an infrastructure error too.

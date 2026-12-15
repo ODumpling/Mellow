@@ -1,0 +1,565 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Ban,
+  CircleCheck,
+  CircleX,
+  Clock,
+  LoaderCircle,
+  Play,
+  RotateCcw,
+  ServerCrash,
+  Unplug,
+} from 'lucide-react'
+import {
+  failedStates,
+  readEvents,
+  type CloudEnvironment,
+  type CloudListing,
+  type CloudRun,
+  type CloudRunItem,
+  type CloudRunSummary,
+  type RunPreview,
+  type RunRequest,
+  type RunScope,
+  type RunState,
+  type Suite,
+} from './cloud'
+import { Destination } from './CloudEnvironments'
+import { date } from './ui'
+
+type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
+
+const labels: Record<RunState, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  passed: 'Passed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  infrastructure_error: 'Infrastructure error',
+  interrupted: 'Interrupted',
+}
+const icons: Record<RunState, typeof Clock> = {
+  queued: Clock,
+  running: LoaderCircle,
+  passed: CircleCheck,
+  failed: CircleX,
+  cancelled: Ban,
+  infrastructure_error: ServerCrash,
+  interrupted: Unplug,
+}
+
+/** A run, item or attempt state: its own icon, colour and words, so it never relies on colour. */
+export function StateBadge({ state }: { state: RunState }) {
+  const Icon = icons[state]
+  return (
+    <span className={'status state-' + state}>
+      <Icon className={state === 'running' ? 'spin' : undefined} aria-hidden />
+      {labels[state]}
+    </span>
+  )
+}
+
+const scopeLabel = (s: RunScope, tests: string[]) =>
+  s.kind === 'suite'
+    ? 'Suite “' + s.name + '”'
+    : s.kind === 'failures'
+      ? 'Failures again: ' + tests.join(', ')
+      : tests.join(', ')
+
+const countLine = (counts: Partial<Record<RunState, number>>) =>
+  (Object.entries(counts) as [RunState, number][])
+    .map(([s, n]) => n + ' ' + labels[s].toLowerCase())
+    .join(' · ')
+
+type Form = {
+  kind: 'test' | 'suite' | 'failures'
+  test: string
+  version: string
+  suite: string
+  run: string
+  items: string[]
+  environment: string
+  url: string
+}
+
+function request(f: Form): RunRequest | undefined {
+  const where: Pick<RunRequest, 'environment' | 'target'> =
+    f.environment === 'url'
+      ? { target: { baseUrl: f.url } }
+      : f.environment === 'same'
+        ? {}
+        : { environment: { id: f.environment } }
+  if (f.environment === 'url' && !/^https?:\/\/./.test(f.url)) return undefined
+  if (f.kind === 'test')
+    return f.test
+      ? { testId: f.test, ...(f.version ? { version: Number(f.version) } : {}), ...where }
+      : undefined
+  if (f.kind === 'suite') return f.suite ? { suiteId: f.suite, ...where } : undefined
+  return f.run && f.items.length
+    ? { failures: { runId: f.run, itemIds: f.items }, ...where }
+    : undefined
+}
+
+/** Follow a run's server-sent events through the desktop service until it ends. */
+function useLiveRun(id: string | undefined, onEnd: () => void) {
+  const [run, setRun] = useState<CloudRun>()
+  const [live, setLive] = useState(false)
+  const ended = useRef(onEnd)
+  ended.current = onEnd
+  useEffect(() => {
+    setRun(undefined)
+    if (!id) return
+    const abort = new AbortController()
+    let retry: ReturnType<typeof setTimeout>
+    const follow = async () => {
+      let final = false
+      try {
+        const res = await fetch('/api/cloud/runs/' + id + '/events', {
+          headers: { 'x-mellow': '1' },
+          signal: abort.signal,
+        })
+        if (!res.ok || !res.body) throw Error('Live updates unavailable')
+        setLive(true)
+        await readEvents(res.body, (e) => {
+          if (e.event === 'run') setRun(e.data)
+          if (e.event === 'end') final = true
+        })
+      } catch {}
+      setLive(false)
+      if (final) ended.current()
+      else if (!abort.signal.aborted) retry = setTimeout(follow, 2000)
+    }
+    follow()
+    return () => {
+      abort.abort()
+      clearTimeout(retry)
+    }
+  }, [id])
+  return { run, live }
+}
+
+/** Steps of one item: done, current and still to come, each with its state in words. */
+function StepProgress({ item }: { item: CloudRunItem }) {
+  const attempt = item.attempts.at(-1)
+  const reached = attempt?.result?.steps ?? attempt?.progress?.steps ?? []
+  const total = item.steps.length
+  const current = reached.findIndex((s) => s.status === 'running')
+  const done = reached.filter((s) => s.status !== 'running').length
+  const at = current >= 0 ? current : reached.length - 1
+  const step = item.steps[at]
+  return (
+    <div className="progress">
+      <div
+        className="bar"
+        role="progressbar"
+        aria-label={'Steps of ' + item.name}
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={done}
+      >
+        {item.steps.map((s, i) => {
+          const st = reached[i]?.status ?? 'pending'
+          return <i key={s.id} className={'seg ' + st} title={s.action + ' · ' + st} />
+        })}
+      </div>
+      <label>
+        {item.status === 'queued'
+          ? item.queueAhead
+            ? item.queueAhead + ' ahead in the queue'
+            : 'Next in the queue'
+          : step
+            ? (current >= 0
+                ? 'Step ' + (at + 1) + ' of ' + total + ': '
+                : done + ' of ' + total + ' steps · last: ') +
+              step.action +
+              (step.target ? ' ' + step.target : '')
+            : total + ' steps'}
+      </label>
+    </div>
+  )
+}
+
+/** Cloud runs: choose a scope and environment, preview, start, and watch runs live. */
+export function CloudRuns({
+  api,
+  guard,
+}: {
+  api: Api
+  guard: (fn: () => Promise<void>) => Promise<void>
+}) {
+  const [tests, setTests] = useState<CloudListing[]>([])
+  const [suites, setSuites] = useState<Suite[]>([])
+  const [envs, setEnvs] = useState<CloudEnvironment[]>([])
+  const [runs, setRuns] = useState<CloudRunSummary[]>()
+  const [source, setSource] = useState<CloudRun>()
+  const [form, setForm] = useState<Form>({
+    kind: 'test',
+    test: '',
+    version: '',
+    suite: '',
+    run: '',
+    items: [],
+    environment: '',
+    url: '',
+  })
+  const [preview, setPreview] = useState<RunPreview>()
+  const [problem, setProblem] = useState('')
+  const [open, setOpen] = useState<string>()
+  const loadRuns = () => api<CloudRunSummary[]>('cloud/runs?limit=20').then(setRuns)
+  const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}))
+  // Keep the recent list in step with the live run's status.
+  useEffect(() => {
+    if (run) loadRuns().catch(() => {})
+  }, [run?.id, run?.status])
+
+  useEffect(() => {
+    Promise.all([
+      api<CloudListing[]>('cloud/tests').then(setTests),
+      api<Suite[]>('cloud/suites').then(setSuites),
+      api<CloudEnvironment[]>('cloud/environments').then((e) => {
+        setEnvs(e)
+        setForm((f) => ({ ...f, environment: f.environment || (e[0]?.id ?? 'url') }))
+      }),
+      loadRuns(),
+    ]).catch((e) => setProblem((e as Error).message))
+  }, [])
+
+  // Failed items of the chosen earlier run, all selected by default.
+  useEffect(() => {
+    setSource(undefined)
+    if (form.kind !== 'failures' || !form.run) return
+    api<CloudRun>('cloud/runs/' + form.run).then((r) => {
+      setSource(r)
+      setForm((f) => ({
+        ...f,
+        items: r.items.filter((i) => failedStates.includes(i.status)).map((i) => i.id),
+      }))
+    })
+  }, [form.kind, form.run])
+
+  // Preview whatever is chosen; starting uses the same request.
+  const body = request(form)
+  const key = JSON.stringify(body)
+  useEffect(() => {
+    setPreview(undefined)
+    setProblem('')
+    if (!body) return
+    let stale = false
+    const t = setTimeout(() => {
+      api<RunPreview>('cloud/runs/preview', body).then(
+        (p) => !stale && setPreview(p),
+        (e) => !stale && setProblem((e as Error).message),
+      )
+    }, 250)
+    return () => {
+      stale = true
+      clearTimeout(t)
+    }
+  }, [key])
+
+  const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }))
+  const failedRuns = runs?.filter((r) => failedStates.some((s) => r.counts[s])) ?? []
+  const test = tests.find((t) => t.id === form.test)
+
+  return (
+    <>
+      <div className="table cloud runs">
+        <div className="tr th">
+          <span>Start a cloud run</span>
+        </div>
+        <form
+          className="env start"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!body) return
+            guard(async () => {
+              const r = await api<CloudRun>('cloud/runs', body)
+              setOpen(r.id)
+              await loadRuns()
+            })
+          }}
+        >
+          <fieldset className="row scope">
+            <legend className="sr-only">Scope</legend>
+            {(
+              [
+                ['test', 'One test'],
+                ['suite', 'Suite'],
+                ['failures', 'Failures of a run'],
+              ] as const
+            ).map(([kind, label]) => (
+              <label key={kind} className={'choice' + (form.kind === kind ? ' selected' : '')}>
+                <input
+                  type="radio"
+                  name="scope"
+                  checked={form.kind === kind}
+                  onChange={() =>
+                    set({
+                      kind,
+                      environment:
+                        kind === 'failures'
+                          ? 'same'
+                          : form.environment === 'same'
+                            ? (envs[0]?.id ?? 'url')
+                            : form.environment,
+                    })
+                  }
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          <div className="row fields">
+            {form.kind === 'test' && (
+              <>
+                <label className="grow">
+                  Test
+                  <select
+                    value={form.test}
+                    onChange={(e) => set({ test: e.target.value, version: '' })}
+                  >
+                    <option value="">Choose a published test…</option>
+                    {tests.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Version
+                  <select value={form.version} onChange={(e) => set({ version: e.target.value })}>
+                    <option value="">Latest{test ? ' (v' + test.latest + ')' : ''}</option>
+                    {test?.versions.map((v) => (
+                      <option key={v.number} value={v.number}>
+                        v{v.number}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            {form.kind === 'suite' && (
+              <label className="grow">
+                Suite
+                <select value={form.suite} onChange={(e) => set({ suite: e.target.value })}>
+                  <option value="">{suites.length ? 'Choose a suite…' : 'No suites yet'}</option>
+                  {suites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.tests.length} tests)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {form.kind === 'failures' && (
+              <label className="grow">
+                Run
+                <select value={form.run} onChange={(e) => set({ run: e.target.value, items: [] })}>
+                  <option value="">
+                    {failedRuns.length ? 'Choose a run with failures…' : 'No runs with failures'}
+                  </option>
+                  {failedRuns.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {date(r.created)} · {scopeLabel(r.scope, r.tests)} · {countLine(r.counts)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label>
+              Environment
+              <select
+                value={form.environment}
+                onChange={(e) => set({ environment: e.target.value })}
+              >
+                {form.kind === 'failures' && <option value="same">Same as that run</option>}
+                {envs.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name} (revision {e.revision})
+                  </option>
+                ))}
+                <option value="url">Ad-hoc URL…</option>
+              </select>
+            </label>
+            {form.environment === 'url' && (
+              <label className="grow">
+                Base URL
+                <input
+                  type="url"
+                  placeholder="https://staging.example.com"
+                  value={form.url}
+                  onChange={(e) => set({ url: e.target.value })}
+                />
+              </label>
+            )}
+          </div>
+          {source && (
+            <fieldset className="failures">
+              <legend>Failed tests to run again</legend>
+              {source.items
+                .filter((i) => failedStates.includes(i.status))
+                .map((i) => (
+                  <label key={i.id} className="row">
+                    <input
+                      type="checkbox"
+                      checked={form.items.includes(i.id)}
+                      onChange={(e) =>
+                        set({
+                          items: e.target.checked
+                            ? [...form.items, i.id]
+                            : form.items.filter((x) => x !== i.id),
+                        })
+                      }
+                    />
+                    {i.name} v{i.version} <StateBadge state={i.status} />
+                  </label>
+                ))}
+            </fieldset>
+          )}
+          {preview && (
+            <div className="preview" aria-label="Run preview">
+              <div className="row facts">
+                <div>
+                  <small>Tests</small>
+                  {preview.items.map((i) => (
+                    <p key={i.testId + i.version}>
+                      {i.name} <b>v{i.version}</b>
+                      <label>
+                        {i.pinned
+                          ? i.version === i.latest
+                            ? 'pinned, latest'
+                            : 'pinned, latest is v' + i.latest
+                          : 'latest'}
+                      </label>
+                    </p>
+                  ))}
+                </div>
+                <div>
+                  <small>Browser</small>
+                  <p>
+                    Chromium {preview.browser.version ?? '(version reported by the first run)'}
+                    {preview.browser.runner && <label>{preview.browser.runner}</label>}
+                  </p>
+                </div>
+                <div>
+                  <small>Queue</small>
+                  <p>
+                    {preview.queue.ahead
+                      ? 'Position ' +
+                        preview.queue.position +
+                        ' · ' +
+                        preview.queue.ahead +
+                        ' ahead'
+                      : preview.queue.running < preview.queue.concurrency
+                        ? 'Starts when a worker is free'
+                        : 'Next, after a running test'}
+                    <label>
+                      {preview.queue.running} of {preview.queue.concurrency} running in this
+                      environment
+                    </label>
+                  </p>
+                </div>
+              </div>
+              {preview.environment ? (
+                <Destination d={preview.environment} />
+              ) : (
+                <div className="row env">
+                  <div className="grow">
+                    Runs go to {preview.target.baseUrl}
+                    <label>
+                      Ad-hoc target · allowed hosts: {preview.target.allowedHosts.join(', ')}
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {problem && <p className="stop">{problem}</p>}
+          <div className="row">
+            <div className="grow" />
+            <button className="primary" disabled={!preview}>
+              <Play /> Start run
+              {preview && preview.items.length > 1 ? ' (' + preview.items.length + ' tests)' : ''}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {open && (
+        <div className="table cloud runs" aria-live="polite">
+          <div className="tr th">
+            <span>Run {live ? '· live' : ''}</span>
+          </div>
+          {!run ? (
+            <p className="empty">Loading run…</p>
+          ) : (
+            <>
+              <div className="row env">
+                <StateBadge state={run.status} />
+                <div className="grow">
+                  {scopeLabel(
+                    run.scope,
+                    run.items.map((i) => i.name),
+                  )}
+                  <label>
+                    {run.environmentName
+                      ? run.environmentName + ' revision ' + run.environmentRevision
+                      : 'Ad-hoc target'}{' '}
+                    · {run.target.baseUrl} · {date(run.created)} · {countLine(run.counts)}
+                  </label>
+                </div>
+                {!['queued', 'running'].includes(run.status) &&
+                  run.items.some((i) => failedStates.includes(i.status)) && (
+                    <button
+                      onClick={() => set({ kind: 'failures', run: run.id, environment: 'same' })}
+                    >
+                      <RotateCcw /> Run failures again
+                    </button>
+                  )}
+              </div>
+              {run.items.map((i) => (
+                <div className="row env item" key={i.id}>
+                  <StateBadge state={i.status} />
+                  <div className="grow">
+                    {i.name} <b>v{i.version}</b>
+                    {i.attempts.length > 1 && (
+                      <span className="chip">attempt {i.attempts.length}</span>
+                    )}
+                    <StepProgress item={i} />
+                    {i.attempts.at(-1)?.error && (
+                      <label className="stop">{i.attempts.at(-1)!.error}</label>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="table cloud runs">
+        <div className="tr th">
+          <span>Recent cloud runs</span>
+        </div>
+        {runs?.map((r) => (
+          <button
+            key={r.id}
+            className={'row env flat recent' + (open === r.id ? ' selected' : '')}
+            aria-current={open === r.id}
+            onClick={() => setOpen(r.id)}
+          >
+            <StateBadge state={r.status} />
+            <div className="grow">
+              {scopeLabel(r.scope, r.tests)}
+              <label>
+                {date(r.created)} · {r.environmentName ?? r.baseUrl} · {countLine(r.counts)}
+              </label>
+            </div>
+          </button>
+        ))}
+        {runs && !runs.length && <p className="empty">No cloud runs yet.</p>}
+      </div>
+    </>
+  )
+}

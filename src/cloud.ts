@@ -120,3 +120,189 @@ export type ResolvedDestination = {
   secrets: { name: string; ref: string; resolved: 'at execution' }[]
   testData: string | null
 }
+
+// Cloud runs (#21). A run groups one or more items, one per test execution; each item has one or
+// more attempts (dispatch retries, later reruns of the item link through `sourceItemId`).
+
+/** Attempt states. A run's and an item's status use the same states. */
+export const runStates = [
+  'queued',
+  'running',
+  'passed',
+  'failed',
+  'cancelled',
+  'infrastructure_error',
+  'interrupted',
+] as const
+export type RunState = (typeof runStates)[number]
+
+/** Item states selected-failure runs re-run. */
+export const failedStates: readonly RunState[] = ['failed', 'infrastructure_error', 'interrupted']
+
+/** What a run covers: one test, a suite, or failures selected from an earlier run. */
+export type RunScope =
+  | { kind: 'test' }
+  | { kind: 'suite'; suiteId: string; name: string }
+  | { kind: 'failures'; runId: string }
+
+/** Start (or preview) a run: exactly one of `testId`, `suiteId` and `failures`. */
+export type RunRequest = {
+  testId?: string
+  version?: number
+  suiteId?: string
+  /** Re-run the failed, infrastructure-error and interrupted items of a run (or the listed ones)
+   * at their versions. Without an environment or target, the earlier run's destination is used. */
+  failures?: { runId: string; itemIds?: string[] }
+  environment?: { id: string; revision?: number }
+  target?: { baseUrl: string; variables?: Record<string, string>; allowedHosts?: string[] }
+}
+
+/** Live step progress of a running attempt: one entry per step reached so far. */
+export type AttemptProgress = {
+  steps: { step?: string; status: 'running' | 'passed' | 'failed' | 'skipped' | 'interrupted' }[]
+}
+
+export type CloudAttempt = {
+  id: string
+  itemId: string
+  number: number
+  dispatch: number
+  state: RunState
+  testVersion: number
+  runnerVersion: string | null
+  worker: string | null
+  error: string | null
+  result: {
+    duration: number
+    requests: number
+    steps: { step?: string; status: string; duration: number; error?: string }[]
+  } | null
+  progress: AttemptProgress | null
+  created: number
+  stepStarted: number | null
+  finished: number | null
+}
+
+export type CloudRunItem = {
+  id: string
+  position: number
+  testId: string
+  name: string
+  version: number
+  /** The item of an earlier run this one re-runs. */
+  sourceItemId: string | null
+  /** State of the latest attempt. */
+  status: RunState
+  /** Queued jobs ahead of this item's queued attempt in its environment. */
+  queueAhead?: number
+  steps: { id: string; action: string; target: string }[]
+  attempts: CloudAttempt[]
+}
+
+export type CloudRunSummary = {
+  id: string
+  scope: RunScope
+  sourceRunId: string | null
+  environmentId: string | null
+  environmentRevision: number | null
+  environmentName: string | null
+  baseUrl: string
+  /** Detailed evidence is uploaded even when the run passes. */
+  diagnostic: boolean
+  created: number
+  status: RunState
+  /** Items per status. */
+  counts: Partial<Record<RunState, number>>
+  total: number
+  /** Test names, in run order. */
+  tests: string[]
+}
+
+export type CloudRun = Omit<CloudRunSummary, 'baseUrl' | 'tests'> & {
+  /** Variable names only; values never leave the service. */
+  target: { baseUrl: string; allowedHosts?: string[]; variables: string[] }
+  items: CloudRunItem[]
+  /** Every attempt of every item, in item order. */
+  attempts: (CloudAttempt & { testId: string })[]
+}
+
+/** What starting a run would do. Nothing is queued. */
+export type RunPreview = {
+  scope: RunScope
+  items: { testId: string; name: string; version: number; latest: number; pinned: boolean }[]
+  /** The browser workers run, as last reported by a worker of this project. */
+  browser: { name: 'chromium'; version: string | null; runner: string | null }
+  /** The resolved environment revision, or null for an ad-hoc target. */
+  environment: ResolvedDestination | null
+  target: { baseUrl: string; allowedHosts: string[]; variables: string[] }
+  queue: {
+    /** Queued attempts of this project and environment that would start first. */
+    ahead: number
+    /** Attempts running now in this environment, and how many may run at once. */
+    running: number
+    concurrency: number
+    /** Estimated queue position of the first item (1 = next). */
+    position: number
+  }
+}
+
+/** Server-sent events of `GET /v1/runs/:id/events`. Each `run` event is a full snapshot. */
+export type RunEvent =
+  | { event: 'run'; data: CloudRun }
+  | {
+      event: 'state'
+      data: {
+        itemId: string
+        testId: string
+        attemptId: string
+        number: number
+        state: RunState
+        previous: RunState | null
+      }
+    }
+  | { event: 'progress'; data: { itemId: string; attemptId: string; progress: AttemptProgress } }
+  | { event: 'end'; data: { status: RunState } }
+
+/**
+ * Read a text/event-stream response, calling `on` for each event. Used where EventSource cannot
+ * send the needed headers. Resolves when the stream ends.
+ */
+export async function readEvents(
+  body: ReadableStream<Uint8Array>,
+  on: (e: RunEvent) => void,
+): Promise<void> {
+  const reader = body
+    .pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
+    .getReader()
+  let buffer = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return
+    buffer += value.replace(/\r\n?/g, '\n')
+    let end
+    while ((end = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, end)
+      buffer = buffer.slice(end + 2)
+      let event = 'message'
+      const data: string[] = []
+      for (const line of block.split('\n'))
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+      if (data.length) on({ event, data: JSON.parse(data.join('\n')) } as RunEvent)
+    }
+  }
+}
+
+/**
+ * A run's status from its items' statuses. While any item is queued or running the run is
+ * `running` (or `queued` when nothing has started). Once all are final: `cancelled` if any was
+ * cancelled, else the first of failed, infrastructure_error and interrupted present, else passed.
+ */
+export function runStatus(items: readonly RunState[]): RunState {
+  if (!items.length) return 'queued'
+  if (items.some((s) => s === 'queued' || s === 'running'))
+    return items.every((s) => s === 'queued') ? 'queued' : 'running'
+  for (const s of ['cancelled', 'failed', 'infrastructure_error', 'interrupted'] as const)
+    if (items.includes(s)) return s
+  return 'passed'
+}

@@ -3,6 +3,7 @@ import { Cloud, Download, KeyRound, Unplug } from 'lucide-react'
 import type { CloudListing, CloudStatus } from './cloud'
 import { date } from './ui'
 import { CloudEnvironments } from './CloudEnvironments'
+import { CloudRuns } from './CloudRuns'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 
@@ -125,6 +126,7 @@ export function CloudPage({
       </div>
       {note && <p role="status">{note}</p>}
       {problem && <p className="stop">{problem}</p>}
+      {status?.url && <CloudRuns key={'runs ' + status.url} api={api} guard={guard} />}
       {tests && (
         <div className="table cloud">
           <div className="tr th">
