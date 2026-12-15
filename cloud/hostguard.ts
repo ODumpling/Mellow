@@ -80,9 +80,11 @@ export async function egressProxy(allowedHosts: string[]) {
   const hopHeaders = /^(proxy-connection|proxy-authorization|connection|keep-alive)$/i
   const portOf = (u: URL) => Number(u.port) || (/^(https|wss):$/.test(u.protocol) ? 443 : 80)
 
+  // A refused or failed plain-HTTP request drops the connection instead of answering: Chromium
+  // would render a proxy-made 403 or 502 as a completed page, and the step would pass.
   const server = createServer((req, res) => {
     const u = absolute(req.url)
-    if (!u) return void res.writeHead(403, { connection: 'close' }).end()
+    if (!u) return void req.socket.destroy()
     const headers = Object.fromEntries(
       Object.entries(req.headers).filter(([name]) => !hopHeaders.test(name)),
     )
@@ -100,7 +102,7 @@ export async function egressProxy(allowedHosts: string[]) {
         up.pipe(res)
       },
     )
-    upstream.on('error', () => (res.headersSent ? res.destroy() : res.writeHead(502).end()))
+    upstream.on('error', () => req.socket.destroy())
     res.on('close', () => upstream.destroy())
     req.pipe(upstream)
   })

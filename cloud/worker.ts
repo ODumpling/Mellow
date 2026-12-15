@@ -337,16 +337,17 @@ export function startWorker(options: WorkerOptions) {
     while (!stopping) {
       try {
         // Recovery: temp dirs left by a crashed worker on this host expire here, at startup,
-        // after reaping and periodically while idle (other workers' reaps leave dirs too).
-        if (!swept) await sweepNow()
+        // after reaping and periodically (other workers' reaps leave dirs too).
+        if (!swept || Date.now() - swept >= sweepEveryMs) await sweepNow()
         if (await queue.reap()) await sweepNow()
-        if (!browser?.isConnected()) browser = await chromium.launch()
+        if (!browser?.isConnected())
+          // WebRTC UDP would bypass the per-attempt egress proxy.
+          browser = await chromium.launch({
+            args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+          })
         const job = await queue.claim(name, 'mellow/' + version + ' chromium/' + browser.version())
         if (job) await attempt(job, browser)
-        else {
-          if (Date.now() - swept >= sweepEveryMs) await sweepNow()
-          await nap(pollMs)
-        }
+        else await nap(pollMs)
       } catch (e) {
         console.error('Worker ' + name, e)
         await nap(pollMs)

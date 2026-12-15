@@ -341,7 +341,8 @@ test('the egress proxy refuses redirect hops to hosts outside the list', async (
   await page.goto(`http://127.0.0.1:${onPort}/`)
   assert.equal(await page.textContent('p'), 'inside')
   const hop = await page.goto(`http://127.0.0.1:${onPort}/go`).catch((e: Error) => e)
-  assert.ok(hop instanceof Error || hop?.status() === 403, String(hop))
+  // The refused hop fails the navigation, so an Open step on it fails too.
+  assert.ok(hop instanceof Error, String(hop))
   assert.ok(hits.includes(`127.0.0.1:${onPort}/go`), hits.join())
   assert.deepEqual(
     hits.filter((h) => h.startsWith('localhost')),
