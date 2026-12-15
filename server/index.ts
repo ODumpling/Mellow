@@ -5,16 +5,15 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
+import { environment, active, address, type Env, type Run } from '../src/model.ts'
 import {
-  definition,
-  environment,
-  active,
-  address,
-  type Test,
-  type Env,
-  type Run,
+  SCHEMA_VERSION,
+  loadTest,
+  parseDefinition,
+  upgrade,
   type Step,
-} from '../src/model.ts'
+  type Test,
+} from '../src/definition.ts'
 import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
 import { execute, record, type Control } from './engine.ts'
 import { examples, demo } from './demo.ts'
@@ -44,6 +43,41 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     const row = db.prepare('select data from items where kind=? and id=?').get(kind, key)
     if (!row) throw Error('Item no longer exists')
     return JSON.parse(String(row.data))
+  }
+  // Upgrade stored tests and run snapshots to the current definition format, in place and atomically.
+  function migrate() {
+    const rows = db
+      .prepare(
+        `SELECT kind,id,data FROM items WHERE (kind='test' AND IFNULL(json_extract(data,'$.schema'),0)<?)
+ OR (kind='run' AND IFNULL(json_extract(data,'$.test.schema'),0)<?)`,
+      )
+      .all(SCHEMA_VERSION, SCHEMA_VERSION)
+    if (!rows.length) return
+    const update = db.prepare('UPDATE items SET data=? WHERE kind=? AND id=?')
+    db.exec('BEGIN')
+    try {
+      for (const row of rows) {
+        const item = JSON.parse(String(row.data))
+        const next = row.kind === 'test' ? upgrade(item) : { ...item, test: upgrade(item.test) }
+        update.run(JSON.stringify(next), String(row.kind), String(row.id))
+      }
+      db.exec('COMMIT')
+    } catch (e) {
+      db.exec('ROLLBACK')
+      throw e
+    }
+  }
+  migrate()
+  // Validate stored tests on load. An invalid test stays listed so it can be repaired and saved.
+  function tests() {
+    return all<Test>('test').map((t) => {
+      try {
+        return loadTest(t)
+      } catch (e) {
+        console.warn('Test ' + t.id + ' is invalid: ' + (e as Error).message)
+        return t
+      }
+    })
   }
   // Keep evidence and full test snapshots out of the dashboard polling response.
   function summaries() {
@@ -84,19 +118,19 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   })
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
-    tests: all<Test>('test'),
+    tests: tests(),
     envs: all<Env>('env'),
     runs: summaries(),
     recording: !!recording || starting,
     steps,
   }))
   app.post('/api/tests', async (req) => {
-    const body = req.body as Test,
+    const body = (req.body ?? {}) as Partial<Test>,
       old = body.id ? get<Test>('test', body.id) : null
     if (old && old.version !== body.version)
       throw Error('This test changed. Reopen it before saving.')
-    return put('test', {
-      ...definition.parse(body),
+    return put<Test>('test', {
+      ...parseDefinition(body),
       id: old?.id || id(),
       version: (old?.version || 0) + 1,
       updated: Date.now(),
@@ -135,7 +169,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
       })
       .parse(req.body)
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
-    const test = parent?.test ?? get<Test>('test', body.test || '')
+    const test = parent?.test ?? loadTest(get('test', body.test || ''))
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
@@ -230,12 +264,11 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   if (!all('init').length) {
     put('init', { id: 'init' })
     for (const [name, extra] of examples.slice().reverse())
-      put('test', {
+      put<Test>('test', {
+        ...parseDefinition({ name, steps: [{ action: 'Open', target: '.', value: '' }, ...extra] }),
         id: id(),
-        name,
         version: 1,
         updated: Date.now(),
-        steps: [{ action: 'Open', target: '.', value: '' }, ...extra],
       })
   }
   for (const [key, name] of [

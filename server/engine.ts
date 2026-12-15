@@ -2,7 +2,8 @@ import { chromium, type Browser, type Page, type Request } from 'playwright'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { address, step as stepSchema, type Step, type Run, type RequestInfo } from '../src/model.ts'
+import { address, type Run, type RequestInfo } from '../src/model.ts'
+import { createStep, parseDefinition, stepDraft, type Step } from '../src/definition.ts'
 export function locate(p: Page, t: string) {
   if (/^(css=|#|\.|\[|\/\/)/.test(t)) return p.locator(t)
   return p
@@ -63,6 +64,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
   try {
     r.status = 'Running'
     save()
+    // The runner consumes the same validated definition the editor saves.
+    const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
     const browser = (ctrl.browser = await chromium.launch())
     if (ctrl.cancel) return
     const p = await browser.newPage({ viewport: { width: 1100, height: 680 } })
@@ -111,7 +114,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     if (ctrl.capture === false)
       for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
         p.removeAllListeners(e)
-    for (const s of r.test.steps) {
+    for (const s of steps) {
       if (ctrl.paused) {
         r.status = 'Paused'
         save()
@@ -120,7 +123,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       if (ctrl.cancel) break
       i = r.frames.length
-      const frame: Run['frames'][number] = { start: now(), end: 0 }
+      const frame: Run['frames'][number] = { step: s.id, start: now(), end: 0 }
       r.frames.push(frame)
       save()
       try {
@@ -182,8 +185,8 @@ export async function record(url: string, steps: Step[], done: () => void, headl
     const p = await browser.newPage()
     await p.exposeBinding('mellowStep', ({ frame }, data: unknown) => {
       if (frame !== p.mainFrame() || steps.length >= 200) return
-      const parsed = stepSchema.safeParse(data)
-      if (parsed.success) steps.push(parsed.data)
+      const parsed = stepDraft.safeParse(data)
+      if (parsed.success) steps.push(createStep(parsed.data))
     })
     await p.addInitScript({ path: join(process.cwd(), 'server', 'capture.js') })
     p.on('close', () => void browser.close())

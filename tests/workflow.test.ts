@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright'
 import { start } from '../server/index.ts'
 import { record } from '../server/engine.ts'
-import { type Step } from '../src/model.ts'
+import { createStep, type Step, type StepDraft } from '../src/definition.ts'
 
 test('Mellow workspace', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-test-'))
@@ -58,9 +58,31 @@ test('Mellow workspace', async (t) => {
     await p.getByLabel('Target').last().fill('Linen notebook')
     await btn('Save').click()
     await p.getByText('Scratch').click()
+    const stored = async (name: string) =>
+      (await api('state')).tests.find((t: { name: string }) => t.name === name)
+    const before = (await stored('Scratch')).steps.map((s: Step) => s.id)
+    assert.equal(new Set(before).size, 2)
+    // Step IDs survive renames, reorders and action changes.
     await p.getByLabel('Test name').fill('Edited')
+    await p.getByTitle('Move down').first().click()
+    await p.getByLabel('Action').first().selectOption('Check text')
+    await p.getByLabel('Value').fill('Linen')
+    // Validation runs in the editor before saving.
+    await p.getByLabel('Target').first().fill('')
+    await btn('Save').click()
+    await p.getByText('Step 1: Enter a target for every step').waitFor()
+    await p.getByLabel('Target').first().fill('main')
     await btn('Save').click()
     await p.getByText('Edited').waitFor()
+    const after = await stored('Edited')
+    assert.equal(after.schema, 1)
+    assert.deepEqual(
+      after.steps.map((s: Step) => [s.id, s.action]),
+      [
+        [before[1], 'Check text'],
+        [before[0], 'Open'],
+      ],
+    )
     p.once('dialog', (d) => d.accept())
     await p
       .locator('.tr')
@@ -115,7 +137,8 @@ test('Mellow workspace', async (t) => {
     assert.equal((await api('state')).runs.length, 1)
   })
   await t.test('report loads failed step first and prefetches neighbours', async () => {
-    const steps: Step[] = [
+    // Unversioned (legacy) payload: the service upgrades it and assigns step IDs.
+    const steps: StepDraft[] = [
       { action: 'Open', target: '.', value: '' },
       ...Array.from({ length: 6 }, () => ({
         action: 'Check text' as const,
@@ -226,7 +249,7 @@ test('Mellow workspace', async (t) => {
     assert.equal(removed.status, 200)
   })
   await t.test('record and replay', async () => {
-    const steps: Step[] = [{ action: 'Open', target: '.', value: '' }]
+    const steps: Step[] = [createStep({ action: 'Open', target: '.', value: '' })]
     const recorder = await record(origin + '/demo/', steps, () => {}, true)
     try {
       const page = recorder.contexts()[0].pages()[0]
@@ -237,12 +260,20 @@ test('Mellow workspace', async (t) => {
         steps.map((s) => s.action),
         ['Open', 'Fill', 'Click'],
       )
-      const saved = await api('tests', { name: 'Recorded test', steps })
+      const ids = steps.map((s) => s.id)
+      assert.equal(new Set(ids).size, 3)
+      const saved = await api('tests', { schema: 1, name: 'Recorded test', steps })
+      assert.deepEqual(
+        saved.steps.map((s: Step) => s.id),
+        ids,
+      )
       const run = await api('runs', { env: 'demo', test: saved.id })
-      await p.waitForFunction(async (id) => {
-        const r = await fetch('/api/runs/' + id, { headers: { 'x-mellow': '1' } })
-        return (await r.json()).status === 'Passed'
-      }, run.id)
+      assert.equal(await finished(run.id), 'Passed')
+      // Each report frame names the step it executed.
+      assert.deepEqual(
+        (await api('runs/' + run.id)).frames.map((f: { step: string }) => f.step),
+        ids,
+      )
     } finally {
       await recorder.close()
     }

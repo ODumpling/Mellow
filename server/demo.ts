@@ -1,5 +1,6 @@
-import type { Step } from '../src/model.ts'
-export const examples: [string, Step[]][] = [
+import type { StepDraft } from '../src/definition.ts'
+// Unversioned seeds: they go through the same migration as stored legacy tests.
+export const examples: [string, StepDraft[]][] = [
   [
     'Add a notebook to the basket',
     [

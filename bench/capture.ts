@@ -92,7 +92,14 @@ async function attempt(
   const dir = mkdtempSync(join(root, 'attempt-'))
   const run: Run = {
     id: variant + '-' + capture,
-    test: { id: 'reference', name: 'Reference journey', version: 1, updated: 0, steps: journey },
+    test: {
+      id: 'reference',
+      schema: 1,
+      name: 'Reference journey',
+      version: 1,
+      updated: 0,
+      steps: journey,
+    },
     env: {
       id: variant,
       name: variant,

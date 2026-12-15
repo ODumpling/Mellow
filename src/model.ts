@@ -1,24 +1,5 @@
 import { z } from 'zod'
-export const actions = [
-  'Open',
-  'Click',
-  'Fill',
-  'Press',
-  'Check text',
-  'Check visible',
-  'Check URL',
-] as const
-export const step = z
-  .object({
-    action: z.enum(actions),
-    target: z.string().trim().max(2000),
-    value: z.string().max(4000),
-  })
-  .refine((s) => !!s.target, 'Enter a target for every step')
-export const definition = z.object({
-  name: z.string().trim().min(1).max(150),
-  steps: z.array(step).min(1).max(200),
-})
+import type { Test } from './definition.ts'
 export const environment = z.object({
   name: z.string().trim().min(1).max(80),
   url: z.url({ protocol: /^https?$/ }).refine((v) => {
@@ -26,8 +7,6 @@ export const environment = z.object({
     return !u.username && !u.password && !u.search && !u.hash
   }, 'Use a base URL without credentials, query or fragment'),
 })
-export type Step = z.infer<typeof step>
-export type Test = z.infer<typeof definition> & { id: string; version: number; updated: number }
 export type Env = z.infer<typeof environment> & { id: string }
 export type RequestInfo = {
   method: string
@@ -47,7 +26,14 @@ export type RequestInfo = {
   /** Still unfinished when capture ended. */
   interrupted?: boolean
 }
-export type Frame = { start: number; end: number; image?: string; error?: string }
+export type Frame = {
+  /** Stable ID of the executed step. Absent in runs recorded before schema versions. */
+  step?: string
+  start: number
+  end: number
+  image?: string
+  error?: string
+}
 export type Run = {
   id: string
   test: Test

@@ -35,7 +35,16 @@ import {
   CircleCheck,
   ExternalLink,
 } from 'lucide-react'
-import { active, actions, type Step, type Run, type Test, type Env, type Summary } from './model'
+import { active, type Run, type Env, type Summary } from './model'
+import {
+  SCHEMA_VERSION,
+  actions,
+  createStep,
+  parseDefinition,
+  type Step,
+  type StepDraft,
+  type Test,
+} from './definition'
 import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
@@ -106,7 +115,7 @@ async function openReport(id: string) {
   if (n >= 0) await Promise.all([load(id, n, active(r)), picture(r.frames[n].image)])
   return r
 }
-const blank = (action: Step['action'] = 'Click'): Step => ({
+const blank = (action: Step['action'] = 'Click'): StepDraft => ({
   action,
   target: action === 'Open' ? '.' : '',
   value: '',
@@ -194,11 +203,21 @@ function App() {
     warn('')
   }
   function openTest(t?: Test) {
-    edit(t || { id: '', name: '', version: 0, updated: 0, steps: [blank('Open')] })
+    edit(
+      t || {
+        id: '',
+        schema: SCHEMA_VERSION,
+        name: '',
+        version: 0,
+        updated: 0,
+        steps: [createStep(blank('Open'))],
+      },
+    )
     warn('')
   }
   async function save() {
     if (!draft) return
+    parseDefinition(draft)
     const t = await api<Test>('tests', draft)
     edit(undefined)
     await refresh()
@@ -387,7 +406,7 @@ function App() {
               <fieldset disabled={lock}>
                 {draft.steps.map((s, i) => {
                   const change = (steps: Step[]) => edit({ ...draft, steps })
-                  const patch = (update: Partial<Step>) =>
+                  const patch = (update: Partial<StepDraft>) =>
                     change(draft.steps.map((v, j) => (j === i ? { ...v, ...update } : v)))
                   const move = (by: number) => {
                     const a = [...draft.steps]
@@ -396,7 +415,7 @@ function App() {
                     change(a)
                   }
                   return (
-                    <div className="step row" key={i}>
+                    <div className="step row" key={s.id}>
                       <b>{i + 1}</b>
                       <select
                         aria-label="Action"
@@ -443,7 +462,9 @@ function App() {
                     </div>
                   )
                 })}
-                <button onClick={() => edit({ ...draft, steps: [...draft.steps, blank()] })}>
+                <button
+                  onClick={() => edit({ ...draft, steps: [...draft.steps, createStep(blank())] })}
+                >
                   <Plus />
                   Add step
                 </button>
@@ -877,7 +898,7 @@ function Report({
                       : Keyboard
             return (
               <button
-                key={i}
+                key={s.id ?? i}
                 disabled={!f}
                 className={'line ' + (i === index ? 'current' : '')}
                 onClick={() => jump(i)}
