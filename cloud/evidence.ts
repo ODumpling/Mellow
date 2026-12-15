@@ -1,6 +1,7 @@
 import type { AttemptState } from './attempts.ts'
 import type { BundleIndex, EvidenceReason, EvidenceUpload, Omitted } from './bundle.ts'
 import type { Db } from './db.ts'
+import { HttpError } from './errors.ts'
 import type { Job } from './queue.ts'
 import { contentMeta, evidencePrefix, type ObjectStore } from './storage.ts'
 
@@ -11,7 +12,9 @@ export * from './bundle.ts'
 /**
  * Store an attempt's bundle, built by its worker (buildBundle): the objects in the ObjectStore,
  * then the manifest in the database. Objects are written before the manifest, so a manifest never
- * names a missing object; objects of a failed upload are deleted again.
+ * names a missing object; objects of a failed upload are deleted again. An attempt keeps one
+ * bundle: a second upload (e.g. a remote worker retrying one whose reply was lost) is refused with
+ * 409 before it writes anything, so it never overwrites or deletes the stored bundle's objects.
  */
 export async function storeBundle(
   { db, store }: { db: Db; store: ObjectStore },
@@ -19,6 +22,10 @@ export async function storeBundle(
   bundle: EvidenceUpload,
 ) {
   const prefix = evidencePrefix(job.projectId, job.runId, job.attemptId)
+  const [stored] = await db.query('SELECT 1 FROM evidence_bundles WHERE attempt_id = $1', [
+    job.attemptId,
+  ])
+  if (stored) throw new HttpError(409, 'This attempt already has evidence')
   const written: string[] = []
   try {
     for (let i = 0; i < bundle.objects.length; i += 4) {

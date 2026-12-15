@@ -50,7 +50,7 @@ export type WorkerOptions = {
   root?: string
   /** Idle poll interval. Default 1 s. */
   pollMs?: number
-  /** Heartbeat interval. Default a third of the backend's lease. */
+  /** Heartbeat interval. Default the backend's preference, else a third of its lease. */
   heartbeatMs?: number
   /** Hard cap of one evidence bundle in bytes. Default 10 MB. */
   evidenceMaxBytes?: number
@@ -198,7 +198,8 @@ export function startWorker(options: WorkerOptions) {
     options.name ?? hostname() + '-' + process.pid + '-' + Math.random().toString(36).slice(2, 6)
   const root = options.root ?? defaultRoot()
   const pollMs = options.pollMs ?? 1000
-  const heartbeatMs = options.heartbeatMs ?? Math.max(50, Math.floor(backend.leaseMs / 3))
+  const heartbeatMs =
+    options.heartbeatMs ?? backend.heartbeatMs ?? Math.max(50, Math.floor(backend.leaseMs / 3))
   const deps: WorkerDeps = {
     resolveTarget: (job) => resolveJobTarget(backend, job),
     ...options.deps,
