@@ -11,6 +11,7 @@ import { runRoutes } from './routes/runs.ts'
 import { compareRoutes } from './routes/compare.ts'
 import { evidenceDownload, evidenceRoutes } from './routes/evidence.ts'
 import { workerTokenRoutes } from './routes/workertokens.ts'
+import { workerRoutes } from './routes/worker.ts'
 import type { Queue } from './queue.ts'
 import type { ObjectStore } from './storage.ts'
 
@@ -22,12 +23,15 @@ export type CloudDeps = {
   store: ObjectStore
   /** Public origin of this API for signed download links. Default: the request's host. */
   publicUrl?: string
+  /** Hard cap of one evidence bundle uploaded by a remote worker. Default 10 MB. */
+  evidenceMaxBytes?: number
 }
 
 /**
  * The cloud API. Every route under /v1 is authenticated with a project-scoped bearer token and
  * sees only that project (`req.project`). Add a resource as a plugin in routes/ and register it
- * below.
+ * below. The worker API under /v1/worker is the exception: it takes worker tokens only
+ * (routes/worker.ts), and project tokens are refused there.
  */
 export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } = {}) {
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024 })
@@ -60,5 +64,6 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
     },
     { prefix: '/v1' },
   )
+  await app.register(workerRoutes, { ...deps, prefix: '/v1/worker' })
   return app
 }
