@@ -182,6 +182,18 @@ Secrets are stored as references, never values: `password=env:STAGING_PASSWORD` 
 
 Workers use `loadRevision` ([cloud/environments.ts](cloud/environments.ts)), `resolveSecrets` with a pluggable `SecretProvider` ([cloud/secrets.ts](cloud/secrets.ts)) and `guardHosts` ([cloud/hostguard.ts](cloud/hostguard.ts)). The API never imports the secret resolver.
 
+### Worker pools and worker tokens
+
+Environments on a private network run on a **customer worker pool** instead of the hosted workers. An environment's **Worker pool** field (`workerPool` in the API: lowercase letters, digits and dashes; empty or `null` for hosted workers) is part of its revision, so changing it writes a new revision. Runs, attempts and jobs record the pool when they are queued: a rerun pinned to the original revision keeps that revision's pool, and a rerun against another revision lists a changed pool among its changed inputs (`Workers: Pool onprem → Hosted workers`). The run preview and every run show `workerPool`; the app shows **Hosted workers** or **Pool onprem**. Hosted workers claim only jobs without a pool, and a pool's workers claim only that project's jobs for that pool (`queue.claim(worker, runner, { project, pool })`, or `startWorker({ pool })`); per-environment concurrency limits apply to both. Jobs of a pool wait until one of its workers claims them.
+
+A pool's workers authenticate with **worker tokens**, kept apart from project API tokens: each is scoped to one project and one pool, stored only as a SHA-256 hash and shown once when created. A worker token is refused by the project API, and a project token is not a worker token. `authenticateWorker` ([cloud/workertokens.ts](cloud/workertokens.ts)) returns a token's `{ project, pool }`, or nothing once it is revoked. Manage them with the project token:
+
+| Endpoint                       | Purpose                                                                            |
+| ------------------------------ | ---------------------------------------------------------------------------------- |
+| `POST /v1/worker-tokens`       | `{ "pool": "onprem", "name": "Office" }`. Returns the token with its value, once.  |
+| `GET /v1/worker-tokens`        | The project's worker tokens with pool, prefix, last use and revocation; no values. |
+| `DELETE /v1/worker-tokens/:id` | Revoke. Workers using it can no longer authenticate.                               |
+
 ### Cloud runs
 
 ```sh
@@ -219,7 +231,7 @@ The queue lives in PostgreSQL ([cloud/queue.ts](cloud/queue.ts)); there is no se
 
 `POST /v1/runs` with `rerun: { runId, itemIds?, version? }` runs tests of a finished run again (default: all of them), pinned to their original inputs: each test at the version it ran, the original environment revision (or ad-hoc target) and, as the requested runner, the runner the original attempt used. `version: "latest"` and an explicit `environment` or `target` are the opt-outs. Each new item links to the item and attempt it re-runs (`sourceItemId`, `sourceAttemptId`); the original run, its attempts and their evidence are never changed, and the rerun gets its own attempts and bundles. Workers run their own runner, so a different runner shows up as a changed input rather than being faked; the preview lists it first when this project's workers last reported a runner other than the original's.
 
-Each rerun item lists its **changed inputs** against the attempt it re-runs: test version, runner, environment and revision, base URL, allowed hosts, and variables, secret references and secrets by name only (`added`, `removed`, `changed`). Workers keep each resolved secret's HMAC fingerprint on the attempt (never a value; never returned), so a rotated secret shows as `Secret password changed`. The preview lists the same changes before anything is queued; secrets are compared once the rerun executes.
+Each rerun item lists its **changed inputs** against the attempt it re-runs: test version, runner, environment and revision, worker pool, base URL, allowed hosts, and variables, secret references and secrets by name only (`added`, `removed`, `changed`). Workers keep each resolved secret's HMAC fingerprint on the attempt (never a value; never returned), so a rotated secret shows as `Secret password changed`. The preview lists the same changes before anything is queued; secrets are compared once the rerun executes.
 
 | Endpoint                                  | Purpose                                                                                                                             |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
