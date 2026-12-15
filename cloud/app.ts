@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
+import files from '@fastify/static'
 import { z } from 'zod'
 import { authenticate } from './auth.ts'
 import { pgCode, type Db } from './db.ts'
@@ -13,6 +16,8 @@ import { evidenceDownload, evidenceRoutes } from './routes/evidence.ts'
 import { workerTokenRoutes } from './routes/workertokens.ts'
 import { workerRoutes } from './routes/worker.ts'
 import { retentionRoutes } from './routes/retention.ts'
+import { integrationRoutes, webhookRoutes } from './routes/integrations.ts'
+import type { FetchLike } from './integrations.ts'
 import type { Queue } from './queue.ts'
 import type { ObjectStore } from './storage.ts'
 import type { RetentionDays } from '../src/cloud.ts'
@@ -29,6 +34,10 @@ export type CloudDeps = {
   evidenceMaxBytes?: number
   /** Deployment retention defaults for projects without their own. Default 14 and 90 days. */
   retention?: RetentionDays
+  /** Secret key for encrypting stored integration tokens and webhook secrets. */
+  integrationKey?: string
+  /** Injectable fetch implementation for outbound GitHub / Azure DevOps API calls (tests). */
+  fetcher?: FetchLike
 }
 
 /**
@@ -37,10 +46,13 @@ export type CloudDeps = {
  * that user (`req.user`) with their current role (`req.role`). Reading needs any role; routes that
  * change something declare the least role with `{ preHandler: allow('tester') }` (cloud/auth.ts).
  * Add a resource as a plugin in routes/ and register it below. Exceptions: `POST /v1/sign-in`
- * takes an email and password, and the worker API under /v1/worker takes worker tokens only
- * (routes/worker.ts); API tokens are refused there.
+ * and `POST /v1/sign-up`, inbound `/webhooks/*` (verified by per-integration secret), and the
+ * worker API under /v1/worker which takes worker tokens only (routes/worker.ts).
  */
-export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } = {}) {
+export async function buildCloud(
+  deps: CloudDeps,
+  options: { logger?: boolean; webDir?: string } = {},
+) {
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024 })
   const routes: string[] = []
   routeLists.set(app, routes)
@@ -76,10 +88,41 @@ export async function buildCloud(deps: CloudDeps, options: { logger?: boolean } 
       await api.register(evidenceRoutes, deps)
       await api.register(workerTokenRoutes, deps)
       await api.register(retentionRoutes, deps)
+      await api.register(integrationRoutes, deps)
     },
     { prefix: '/v1' },
   )
   await app.register(workerRoutes, { ...deps, prefix: '/v1/worker' })
+  await app.register(webhookRoutes, { ...deps, prefix: '/webhooks' })
+
+  // Serve the standalone Mellow Cloud Web App when a built webDir with cloud.html is provided.
+  const cloudHtmlPath = options.webDir ? join(options.webDir, 'cloud.html') : undefined
+  if (options.webDir && cloudHtmlPath && existsSync(cloudHtmlPath)) {
+    const cloudHtml = readFileSync(cloudHtmlPath, 'utf8')
+    const assetsDir = join(options.webDir, 'assets')
+    if (existsSync(assetsDir)) {
+      await app.register(files, {
+        root: assetsDir,
+        prefix: '/assets/',
+        decorateReply: false,
+        maxAge: '365d',
+        immutable: true,
+      })
+    }
+    app.setNotFoundHandler((req, reply) => {
+      if (
+        req.method === 'GET' &&
+        !req.url.startsWith('/v1/') &&
+        !req.url.startsWith('/webhooks/') &&
+        !req.url.startsWith('/evidence/') &&
+        !req.url.startsWith('/assets/') &&
+        req.url !== '/health'
+      ) {
+        return reply.type('text/html; charset=utf-8').send(cloudHtml)
+      }
+      return reply.code(404).send({ message: 'Route not found' })
+    })
+  }
   return app
 }
 

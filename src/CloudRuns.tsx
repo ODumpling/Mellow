@@ -116,11 +116,17 @@ function request(f: Form): RunRequest | undefined {
 }
 
 /** Follow a run's server-sent events through the desktop service until it ends. */
-function useLiveRun(id: string | undefined, onEnd: () => void) {
+function useLiveRun(
+  id: string | undefined,
+  onEnd: () => void,
+  eventsRequest?: (id: string) => { url: string; headers?: Record<string, string> },
+) {
   const [run, setRun] = useState<CloudRun>()
   const [live, setLive] = useState(false)
   const ended = useRef(onEnd)
   ended.current = onEnd
+  const reqRef = useRef(eventsRequest)
+  reqRef.current = eventsRequest
   useEffect(() => {
     setRun(undefined)
     if (!id) return
@@ -129,8 +135,11 @@ function useLiveRun(id: string | undefined, onEnd: () => void) {
     const follow = async () => {
       let final = false
       try {
-        const res = await fetch('/api/cloud/runs/' + id + '/events', {
-          headers: { 'x-mellow': '1' },
+        const target = reqRef.current
+          ? reqRef.current(id)
+          : { url: '/api/cloud/runs/' + id + '/events', headers: { 'x-mellow': '1' } }
+        const res = await fetch(target.url, {
+          headers: target.headers,
           signal: abort.signal,
         })
         if (!res.ok || !res.body) throw Error('Live updates unavailable')
@@ -199,11 +208,17 @@ export function CloudRuns({
   api,
   guard,
   link,
+  initialRunId,
+  eventsRequest,
 }: {
   api: Api
   guard: (fn: () => Promise<void>) => Promise<void>
   /** A shared step link: open its run and attempt report at that step. */
   link?: StepLink
+  /** Open a specific run ID on mount or change. */
+  initialRunId?: string
+  /** Override the SSE events endpoint (used by the standalone Cloud Web App). */
+  eventsRequest?: (id: string) => { url: string; headers?: Record<string, string> }
 }) {
   const [tests, setTests] = useState<CloudListing[]>([])
   const [suites, setSuites] = useState<Suite[]>([])
@@ -222,7 +237,10 @@ export function CloudRuns({
   })
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
-  const [open, setOpen] = useState<string>()
+  const [open, setOpen] = useState<string | undefined>(initialRunId)
+  useEffect(() => {
+    if (initialRunId) setOpen(initialRunId)
+  }, [initialRunId])
   // The attempt whose report is shown, within the open run.
   const [report, setReport] = useState<string>()
   useEffect(() => setReport(undefined), [open])
@@ -233,7 +251,7 @@ export function CloudRuns({
   const [rerun, setRerun] = useState<{ itemIds?: string[] }>()
   const [compare, setCompare] = useState<{ testId: string; a?: string; b: string }>()
   const loadRuns = () => api<CloudRunSummary[]>('cloud/runs?limit=20').then(setRuns)
-  const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}))
+  const { run, live } = useLiveRun(open, () => void loadRuns().catch(() => {}), eventsRequest)
   // Keep the recent list in step with the live run's status.
   useEffect(() => {
     if (run) loadRuns().catch(() => {})
