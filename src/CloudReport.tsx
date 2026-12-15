@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Ban, Check, CircleSlash, Link2, SkipForward, Unplug, X } from 'lucide-react'
 import { stepLinkHash, type CloudAttempt, type RunState } from './cloud'
+import { localHeaders } from './project'
 import type { CaseInfo } from './caseTypes'
 import { CaseDetails, itemLabel } from './CloudCases'
 import { outcome } from './checks'
@@ -114,7 +115,9 @@ export function CloudReport({
   async function object(name: string) {
     const url = (await fresh()).objects?.find((o) => o.name === name)?.url
     if (!url) throw Error('Missing evidence object')
-    const res = await fetch(url, { headers: { 'x-mellow': '1' } })
+    const res = await fetch(url, {
+      headers: url.startsWith('/') ? localHeaders : { 'x-mellow': '1' },
+    })
     if (!res.ok) throw Error('Evidence unavailable')
     return res
   }

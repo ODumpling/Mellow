@@ -55,7 +55,10 @@ async function openWorkspace(origin) {
     },
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  // The window stays on the dashboard. Reloading it is allowed: switching projects reloads.
+  win.webContents.on('will-navigate', (event) => {
+    if (event.url !== win.webContents.getURL()) event.preventDefault()
+  })
   await win.loadURL(origin)
   if (smoke) {
     const request = async (route, body) => {
@@ -98,10 +101,18 @@ const kept = {
   credentials: { file: 'cloud-credentials.bin', what: 'cloud credentials' },
   secrets: { file: 'variable-secrets.bin', what: 'secret variables' },
 }
-function keep(dir, channel, { id, op, value }) {
+// The default project's values stay in the workspace directory; other projects' values live in
+// their own directory, like their data (server/projects.ts).
+function projectDir(dir, project) {
+  if (project === undefined || project === 'default') return dir
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(project))
+    throw Error('Invalid project')
+  return path.join(dir, 'projects', project)
+}
+function keep(dir, channel, { id, op, value, project }) {
   const { file: name, what } = kept[channel]
-  const file = path.join(dir, name)
   try {
+    const file = path.join(projectDir(dir, project), name)
     if (op === 'clear') {
       fs.rmSync(file, { force: true })
       return { id }
