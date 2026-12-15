@@ -85,27 +85,33 @@ async function openWorkspace(origin) {
     throw Error('Electron run timed out')
   }
 }
-// Cloud API credentials, encrypted with safeStorage: the key lives in the macOS Keychain (Windows
-// DPAPI, Linux secret service). The local service asks for them over the utility process port.
+// Cloud API credentials and secret variable values, encrypted with safeStorage: the key lives in
+// the macOS Keychain (Windows DPAPI, Linux secret service). The local service asks for them over
+// the utility process port, each on its own channel and in its own file.
 function credentialStoreLabel() {
   if (process.platform === 'darwin') return 'macOS Keychain (Electron safeStorage)'
   if (process.platform === 'win32') return 'Windows DPAPI (Electron safeStorage)'
   return 'Linux secret service (Electron safeStorage)'
 }
-function credentials(dir, { id, op, value }) {
-  const file = path.join(dir, 'cloud-credentials.bin')
+const kept = {
+  credentials: { file: 'cloud-credentials.bin', what: 'cloud credentials' },
+  secrets: { file: 'variable-secrets.bin', what: 'secret variables' },
+}
+function keep(dir, channel, { id, op, value }) {
+  const { file: name, what } = kept[channel]
+  const file = path.join(dir, name)
   try {
     if (op === 'clear') {
       fs.rmSync(file, { force: true })
       return { id }
     }
     if (!safeStorage.isEncryptionAvailable())
-      throw Error('The OS credential store is unavailable, so cloud credentials cannot be kept')
+      throw Error('The OS credential store is unavailable, so ' + what + ' cannot be kept')
     if (
       process.platform === 'linux' &&
       ['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend())
     )
-      throw Error('No Linux secret service is available to keep cloud credentials')
+      throw Error('No Linux secret service is available to keep ' + what)
     if (op === 'save') {
       fs.writeFileSync(file, safeStorage.encryptString(JSON.stringify(value)), { mode: 0o600 })
       return { id }
@@ -148,8 +154,11 @@ app
       { cwd: app.getAppPath() },
     )
     let started = false
-    worker.on('message', ({ origin, error, credentials: request }) => {
-      if (request) return worker.postMessage({ credentials: credentials(dir, request) })
+    worker.on('message', (message) => {
+      const { origin, error } = message
+      for (const channel of Object.keys(kept))
+        if (message[channel])
+          return worker.postMessage({ [channel]: keep(dir, channel, message[channel]) })
       if (error) return fail(error)
       started = true
       openWorkspace(origin).catch(fail)

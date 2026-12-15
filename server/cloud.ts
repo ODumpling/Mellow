@@ -22,19 +22,21 @@ import {
 /** `session`: the token came from signing in, so disconnecting signs out (revokes it). */
 export type Credentials = { url: string; token: string; session?: boolean }
 
-export interface CredentialStore {
+/** A value kept outside the workspace: the cloud credentials, or secret variable values. */
+export interface Keeper<T> {
   /** Shown in the UI, e.g. "macOS Keychain (Electron safeStorage)". */
   readonly label: string
   /** True only when backed by the operating system's credential store. */
   readonly secure: boolean
-  load(): Promise<Credentials | undefined>
-  save(c: Credentials): Promise<void>
+  load(): Promise<T | undefined>
+  save(value: T): Promise<void>
   clear(): Promise<void>
 }
+export type CredentialStore = Keeper<Credentials>
 
-/** In-memory credentials, forgotten on restart. For tests. */
-export function memoryStore(): CredentialStore {
-  let c: Credentials | undefined
+/** An in-memory value, forgotten on restart. For tests. */
+export function memoryStore<T = Credentials>(): Keeper<T> {
+  let c: T | undefined
   return {
     label: 'Memory (not the OS credential store)',
     secure: false,
@@ -47,9 +49,9 @@ export function memoryStore(): CredentialStore {
 /**
  * Plain-text JSON file readable only by the current user. Fallback outside Electron. File modes
  * do nothing on Windows, so there the file's ACL is replaced by one granting only the current
- * user, before the credentials are written to it.
+ * user, before the value is written to it. `what` names the file in errors.
  */
-export function fileStore(path: string): CredentialStore {
+export function fileStore<T = Credentials>(path: string, what = 'credentials'): Keeper<T> {
   return {
     label: 'Plain file in the workspace (not the OS credential store)',
     secure: false,
@@ -61,7 +63,7 @@ export function fileStore(path: string): CredentialStore {
           restrictToCurrentUser(path)
         } catch (e) {
           rmSync(path, { force: true })
-          throw Error('Could not make the credentials file private: ' + (e as Error).message)
+          throw Error('Could not make the ' + what + ' file private: ' + (e as Error).message)
         }
       }
       writeFileSync(path, JSON.stringify(c), { mode: 0o600 })
@@ -90,31 +92,36 @@ export function restrictToCurrentUser(path: string) {
   )
 }
 
-type Port = {
+export type Port = {
   postMessage(message: unknown): void
   on(event: 'message', listener: (e: { data: any }) => void): void
 }
 /**
- * Credentials kept by the Electron main process, which encrypts them with safeStorage (the macOS
+ * A value kept by the Electron main process, which encrypts it with safeStorage (the macOS
  * Keychain, Windows DPAPI or the Linux secret service). Used by the utility process that runs this
- * service, which cannot reach safeStorage itself.
+ * service, which cannot reach safeStorage itself. `channel` names the value in messages to the
+ * main process (desktop/main.cjs): `credentials` or `secrets`.
  */
-export function electronStore(port: Port, label: string): CredentialStore {
+export function electronStore<T = Credentials>(
+  port: Port,
+  label: string,
+  channel = 'credentials',
+): Keeper<T> {
   let next = 0
   const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
   port.on('message', ({ data }) => {
-    const reply = data?.credentials
+    const reply = data?.[channel]
     const w = reply && waiting.get(reply.id)
     if (!w) return
     waiting.delete(reply.id)
     if (reply.error) w.reject(Error(reply.error))
     else w.resolve(reply.value ?? undefined)
   })
-  const ask = (op: 'load' | 'save' | 'clear', value?: Credentials) =>
+  const ask = (op: 'load' | 'save' | 'clear', value?: T) =>
     new Promise<any>((resolve, reject) => {
       const id = ++next
       waiting.set(id, { resolve, reject })
-      port.postMessage({ credentials: { id, op, value } })
+      port.postMessage({ [channel]: { id, op, value } })
     })
   return {
     label,

@@ -24,6 +24,7 @@ import {
   organise,
   parseDefinition,
   upgrade,
+  variableName,
   variablesIn,
   step,
   type Library,
@@ -53,6 +54,8 @@ import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
+import { secretFileStore, secretsFile, secretVault, type SecretStore } from './secrets.ts'
+import { migrationCandidates, recordedSecrets } from '../src/secrets.ts'
 import {
   browserInfo,
   browserOptions,
@@ -69,19 +72,28 @@ const builtIn = ['demo', 'fixed', 'changed']
 /**
  * `headless` runs the repair picker and the Show in browser inspector without a window (tests).
  * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
- * plain file in the workspace is used and labelled as such. `browser` replaces where the browser
- * is looked for (tests); by default an installed Chrome or Chromium, else Playwright's Chromium.
+ * plain file in the workspace is used and labelled as such. `secrets` keeps the values of secret
+ * variables the same way (server/secrets.ts). `browser` replaces where the browser is looked for
+ * (tests); by default an installed Chrome or Chromium, else Playwright's Chromium.
  */
 export async function start(
   port = 4173,
   root = resolve('.mellow'),
-  options: { headless?: boolean; credentials?: CredentialStore; browser?: BrowserSetup } = {},
+  options: {
+    headless?: boolean
+    credentials?: CredentialStore
+    secrets?: SecretStore
+    browser?: BrowserSetup
+  } = {},
 ) {
   if (options.browser) configureBrowsers(options.browser)
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
   const db = new DatabaseSync(join(root, 'workspace.sqlite'))
+  // Overwrite deleted content with zeros, so a plain value moved to the secret store does not
+  // linger in free space of the database file.
+  db.exec('PRAGMA secure_delete=ON')
   db.exec('CREATE TABLE IF NOT EXISTS items(kind TEXT,id TEXT PRIMARY KEY,data TEXT)')
   function put<T extends { id: string }>(kind: string, item: T) {
     db.prepare('INSERT OR REPLACE INTO items VALUES(?,?,?)').run(
@@ -162,6 +174,27 @@ export async function start(
     return parsed.success ? parsed.data : { concurrency: DEFAULT_CONCURRENCY }
   }
   let settings: WorkspaceSettings = loadSettings()
+  const vault = secretVault(options.secrets ?? secretFileStore(join(root, secretsFile)))
+  /** Every value a run, picker or inspector can use: plain variables, then set secrets. */
+  async function variablesOf(env: Env) {
+    const secrets = env.secrets?.length ? await vault.values(env.id) : {}
+    return { variables: { ...env.variables, ...secrets }, secrets: Object.values(secrets) }
+  }
+  /** Environments as the editor sees them: secret names and which are set, never their values.
+   * An unavailable secret store shows every secret as not set; saving one reports the error. */
+  function environments() {
+    return Promise.all(
+      all<Env>('env').map(async (e) =>
+        e.secrets?.length
+          ? { ...e, secretsSet: await vault.names(e.id).catch(() => [] as string[]) }
+          : e,
+      ),
+    )
+  }
+  /** Plain variables kept plain after the migration offer, as `env:name`. */
+  const kept = () =>
+    all<{ id: string; kept?: string[] }>('pref').find((p) => p.id === 'secret-migration')?.kept ??
+    []
   type PendingRun = { run: Run; ctrl: Control; envId: string }
   const runQueue: PendingRun[] = []
   const activeRuns = new Set<Promise<void>>()
@@ -177,7 +210,12 @@ export async function start(
       const task = (async () => {
         if (next.ctrl.cancel) return
         try {
-          next.ctrl.variables = get<Env>('env', next.envId).variables
+          const env = get<Env>('env', next.envId)
+          next.ctrl.variables = env.variables
+          // Secret values are known secrets from the start: redacted wherever they show up.
+          const { variables, secrets } = await variablesOf(env)
+          next.ctrl.variables = variables
+          next.ctrl.secrets = [...(next.ctrl.secrets ?? []), ...secrets]
         } catch {}
         await execute(next.run, next.ctrl, images, () => put('run', next.run))
       })()
@@ -194,7 +232,8 @@ export async function start(
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
     steps: Step[] = [],
-    recorder: Recorder = {}
+    recorder: Recorder = {},
+    recordingEnv = ''
   let picker: Awaited<ReturnType<typeof openPicker>> | undefined,
     pickerState: PickerState | undefined
   let inspector: Awaited<ReturnType<typeof openInspector>> | undefined,
@@ -235,7 +274,9 @@ export async function start(
   app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
     tests: tests().map(versions.describe),
-    envs: all<Env>('env'),
+    envs: await environments(),
+    migrations: migrationCandidates(all<Env>('env'), kept(), builtIn),
+    secretStore: { label: vault.label, secure: vault.secure },
     runs: summaries(),
     settings,
     recording: !!recording || starting,
@@ -302,11 +343,57 @@ export async function start(
         .send({ message: 'This dataset changed in another window. Reload it before saving.' })
     return saved
   })
+  // Save an environment. `secretValues` sets (text) or clears (null) secret values. They go to
+  // the secret store before the environment is saved, and never into the workspace.
   app.post('/api/envs', async (req) => {
-    const body = req.body as Env
+    const body = req.body as Env & { secretValues?: unknown }
     if (builtIn.includes(body.id)) throw Error('Built-in environments are read only')
-    if (body.id) get('env', body.id)
-    return put('env', { ...environment.parse(body), id: body.id || id() })
+    const old = body.id ? get<Env>('env', body.id) : undefined
+    const env = environment.parse(body)
+    const values = z
+      .record(variableName, z.string().min(1, 'Enter a value or clear it').max(4000).nullable())
+      .optional()
+      .parse(body.secretValues)
+    const names = env.secrets ?? []
+    const both = names.find((name) => Object.hasOwn(env.variables ?? {}, name))
+    if (both) throw Error(both + ' is both a plain and a secret variable')
+    if (names.length + Object.keys(env.variables ?? {}).length > 100)
+      throw Error('Use up to 100 variables')
+    const stray = Object.keys(values ?? {}).find((name) => !names.includes(name))
+    if (stray) throw Error(stray + ' is not a secret variable')
+    const key = old?.id ?? id()
+    if (values || old?.secrets?.length) await vault.update(key, values ?? {}, names)
+    const saved = put<Env>('env', { ...env, secrets: names.length ? names : undefined, id: key })
+    return names.length ? { ...saved, secretsSet: await vault.names(key) } : saved
+  })
+  // Move plain variables with secret-like names to the secret store, or keep them plain.
+  app.post('/api/envs/migrate', async (req) => {
+    const pick = z.array(z.object({ env: z.string(), name: variableName }))
+    const body = z.object({ migrate: pick.default([]), keep: pick.default([]) }).parse(req.body)
+    for (const key of new Set(body.migrate.map((m) => m.env))) {
+      if (builtIn.includes(key)) throw Error('Built-in environments are read only')
+      const env = get<Env>('env', key)
+      const variables = { ...env.variables }
+      const moved: Record<string, string> = {}
+      for (const { name } of body.migrate.filter((m) => m.env === key))
+        if (Object.hasOwn(variables, name)) {
+          moved[name] = variables[name]
+          delete variables[name]
+        }
+      if (!Object.keys(moved).length) continue
+      await vault.update(key, moved)
+      put<Env>('env', {
+        ...env,
+        variables,
+        secrets: [...new Set([...(env.secrets ?? []), ...Object.keys(moved)])],
+      })
+    }
+    if (body.keep.length)
+      put('pref', {
+        id: 'secret-migration',
+        kept: [...new Set([...kept(), ...body.keep.map((m) => m.env + ':' + m.name)])],
+      })
+    return { migrations: migrationCandidates(all<Env>('env'), kept(), builtIn) }
   })
   app.delete<{ Params: { kind: string; id: string } }>('/api/:kind/:id', async (req) => {
     const { kind, id: key } = req.params
@@ -322,6 +409,7 @@ export async function start(
           for (const frame of run.frames) if (frame.image) imagesToRemove.delete(frame.image)
     }
     db.prepare('delete from items where kind=? and id=?').run(kind, key)
+    if (kind === 'env') await vault.remove(key)
     for (const filename of imagesToRemove)
       if (/^[a-f0-9]{64}\.jpg$/.test(filename)) unlinkSync(join(images, filename))
     return { ok: true }
@@ -453,7 +541,7 @@ export async function start(
         ))
           required.add(name)
       if (required.size) {
-        const variables = get<Env>('env', env.id).variables ?? {}
+        const { variables } = await variablesOf(get<Env>('env', env.id))
         const missing = [...required].filter((name) => !Object.hasOwn(variables, name))
         if (missing.length) throw Error('Missing environment variables: ' + missing.join(', '))
       }
@@ -553,6 +641,7 @@ export async function start(
     starting = true
     steps = path === undefined ? [createStep({ action: 'Open', target: '.', value: '' })] : []
     recorder = { base }
+    recordingEnv = env
     try {
       recording = await record(
         url,
@@ -575,8 +664,19 @@ export async function start(
     recorder.paused = paused
     return { paused }
   })
+  // Values typed into sensitive fields are recorded as {{name}} references (server/capture.js).
+  // Each new name becomes a secret variable of the recording environment, without a value yet.
   app.post('/api/finish', async () => {
     await recording?.close()
+    try {
+      const env = get<Env>('env', recordingEnv)
+      const names = recordedSecrets(
+        env,
+        steps.map((s) => s.value),
+      )
+      if (names.length && !builtIn.includes(env.id))
+        put<Env>('env', { ...env, secrets: [...(env.secrets ?? []), ...names] })
+    } catch {}
     return steps
   })
   // Picker: replay the steps before a broken step in a visible browser and pick a new target, or,
@@ -606,7 +706,7 @@ export async function start(
           if (pickerState === state) pickerState = picker = undefined
         },
         options.headless,
-        env.variables,
+        (await variablesOf(env)).variables,
         env.timeZone,
       )
       return { ok: true }
@@ -648,7 +748,7 @@ export async function start(
           if (inspectorState === state) inspectorState = inspector = undefined
         },
         options.headless,
-        env.variables,
+        (await variablesOf(env)).variables,
         env.timeZone,
       )
       state.status = 'ready'
