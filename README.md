@@ -4,7 +4,7 @@ Mellow is a single-user browser testing workspace for testers. Create tests in E
 
 ## Start
 
-Use Node.js 24 and npm. From this repository on macOS or Linux, install dependencies and Chromium once.
+Use Node.js 24 and npm. From this repository on macOS or Linux, install dependencies and Playwright's Chromium once. The app itself prefers an installed Chrome (see [Browser](#browser)); the tests, benchmark and cloud workers use Playwright's Chromium.
 
 ```sh
 npm ci
@@ -20,6 +20,16 @@ Choose one of these launch modes.
 | `MELLOW_PORT=4173 npm run desktop` | Connect Electron to the running dashboard and use the same tests, queue and reports.                |
 
 The standalone desktop and web workspaces are separate by default. Set `PORT` to change the web service port. Run `npm run build` after editing the frontend. Use `npm start` to serve an existing build.
+
+## Browser
+
+Local runs, recording, Pick element, Show in browser and Repair use the first compatible browser of ([server/browser.ts](server/browser.ts)):
+
+1. `MELLOW_BROWSER`, a Chrome or Chromium executable path. It must exist. `MELLOW_BROWSER=managed` skips installed browsers.
+2. An installed Google Chrome or Chromium in its usual location: `/Applications` and `~/Applications` on macOS, `/usr/bin` and `/snap/bin` on Linux, Program Files and Local AppData on Windows.
+3. Playwright's managed Chromium, downloaded by `npm run browser`.
+
+An installed browser counts as compatible when it launches and its major version is at most three behind the Chromium this Playwright release ships; otherwise the next one is tried. When nothing is found, the app shows **No compatible Chrome or Chromium found** with **Download Chromium**, which runs `playwright install chromium` (about 150 MB) in the background. The sidebar names the local browser and version, and each local report shows the browser that ran it, for example `Google Chrome 159.0.8154.59`. Cloud workers use the managed Chromium unless `MELLOW_BROWSER` names another, never a host's own Chrome, and record it with each attempt as `mellow/<version> chromium/<version>`. A cloud report or comparison whose attempt ran another browser version than the local one says **Browser versions differ**, in red when the major versions differ.
 
 ## Try the failure inspector
 
@@ -130,7 +140,7 @@ Each step reads as a plain-language sentence above its fields, for example Click
 ## Storage and scope
 
 - Tests are versioned JSON definitions (`schema` 3, see [src/definition.ts](src/definition.ts)) shared by the editor and runner. **Check value**, **Check count** and **Check request** are additional schema 3 step kinds: a count step's value is the expected number, and a request step's target is its URL pattern, its value the expected status and its optional `method` the HTTP method. Element targets are structured, for example `{ "by": "role", "role": "button", "value": "Add to basket" }`, and step values may contain `{{name}}` variable references. Every step has a stable ID that survives edits and reorders, and each report frame records the ID of the step it ran. Definitions are validated when loaded, saved and run. Workspaces from earlier versions upgrade automatically on start, keeping test order, revisions and run history. Schema 1 added stable step IDs. Schema 2 made values templates, so existing `{{` in values becomes the literal `\{{`. Schema 3 replaced string targets with structured ones that keep their meaning: `css=…`, `#id`, `.class`, `[attr]` and `//xpath` become CSS selector targets and other text becomes a **Text, label or button** target. A stored test holds the autosaved draft and its edit revision. Published versions live in a separate insert-only `versions` table keyed by test and number, which refuses updates and replacements (see [server/publishing.ts](server/publishing.ts)). Each version is a complete definition with its number, change summary, base version and source revision, so it can sync to the cloud service later.
-- React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
+- React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Chrome or Chromium (see [Browser](#browser)) with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
 - Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run with method, URL, resource type, status or failure and Content-Length size. Each request belongs to the step active when it started and appears as in flight or completed in later steps it overlaps. Setup and teardown requests are grouped separately. Failed and slow (1s or more) requests sort first. Repeated polling (same method and URL three or more times in a step) and static assets are collapsed. Unfinished requests show as pending while the run is live and interrupted afterwards. Request durations run to the response headers, because Chromium does not report completion for bodies the page never reads. Request timing shows overlap across steps and does not establish causation. No video, headers, cookies or request bodies are recorded (see [Redaction](#redaction)).
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.
 - Both successful and failed runs retain evidence until you delete their reports. Deleting a test preserves its run history. Delete a report via the bin icon in its header. Images still referenced by another saved report are retained.
