@@ -14,6 +14,7 @@ import {
 } from './cloud'
 import { Destination } from './CloudEnvironments'
 import { StateBadge } from './CloudRuns'
+import { BrowserMismatch } from './LocalBrowser'
 import { date } from './ui'
 
 // Reruns pinned to their original inputs, and two attempts side by side (#24).
@@ -237,7 +238,7 @@ export function RerunPanel({
 const ms = (n: number | null | undefined) =>
   n == null ? '' : n < 1000 ? n + ' ms' : (n / 1000).toFixed(1) + ' s'
 
-function Side({ x, label }: { x: AttemptInputs; label: string }) {
+function Side({ x, label, api }: { x: AttemptInputs; label: string; api: Api }) {
   return (
     <div className="side">
       <small>{label}</small>
@@ -255,6 +256,7 @@ function Side({ x, label }: { x: AttemptInputs; label: string }) {
         {x.baseUrl} · {poolLabel(x.pool)}
       </label>
       <label>Runner: {x.runner ?? 'not started'}</label>
+      <BrowserMismatch api={api} runner={x.runner} />
       {x.duration != null && <label>Duration: {ms(x.duration)}</label>}
       {x.error && <label className="stop">{x.error}</label>}
     </div>
@@ -365,8 +367,8 @@ export function CloudCompare({
       {c && (
         <>
           <div className="sides">
-            <Side x={c.a} label="A" />
-            <Side x={c.b} label="B" />
+            <Side x={c.a} label="A" api={api} />
+            <Side x={c.b} label="B" api={api} />
           </div>
           <div className="row env">
             <div className="grow">

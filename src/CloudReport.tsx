@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { Ban, Camera, Check, CircleSlash, SkipForward, Unplug, X } from 'lucide-react'
-import type { CloudAttempt, RunState } from './cloud'
+import { Ban, Check, CircleSlash, Link2, SkipForward, Unplug, X } from 'lucide-react'
+import { stepLinkHash, type CloudAttempt, type RunState } from './cloud'
 import { outcome } from './checks'
 import { describeTarget } from './definition'
 import type { Scope } from './evidence'
 import type { RequestInfo } from './model'
 import type { ReportIndex } from './report'
-import { RequestPanel, ms } from './RequestPanel'
+import { ms } from './RequestPanel'
+import { ReportPanes } from './ReportView'
 import { StateBadge } from './CloudRuns'
+import { BrowserMismatch } from './LocalBrowser'
 import { date } from './ui'
 
 // Report of one cloud attempt, from its evidence manifest (cloud/evidence.ts, proxied by the
-// desktop service). Opens at the focus step (the failure, or the step a cancel interrupted),
+// desktop service), in the three panes shared with the local report (ReportView.tsx). Opens at the focus step (the failure, or the step a cancel interrupted),
 // loads that step's screenshot and requests first, its neighbours next and the rest on demand.
 // Steps a cancel or failure kept from running are marked as not run. Evidence left out to stay
 // under the size cap is counted. Attempts without detailed evidence (passing, or expired) show
@@ -22,9 +24,15 @@ type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
 type ScopeEvidence = {
   requests: number
   objects: { requests?: string; image?: string }
-  omitted?: ('requests' | 'image')[]
+  omitted?: ('requests' | 'image' | 'excerpts')[]
 }
-type Omitted = { images: number; requestChunks: number; requests: number; capture?: boolean }
+type Omitted = {
+  images: number
+  requestChunks: number
+  requests: number
+  excerpts?: number
+  capture?: boolean
+}
 /** The attempt's evidence manifest as the desktop service serves it. */
 export type AttemptEvidence = {
   runId: string
@@ -54,6 +62,7 @@ export function CloudReport({
   attempt,
   name,
   steps,
+  step,
   onClose,
 }: {
   api: Api
@@ -62,8 +71,11 @@ export function CloudReport({
   /** Test name and its steps as published (for summaries without detailed evidence). */
   name: string
   steps: { id: string; action: string; target: string }[]
+  /** Stable ID of the step to open at, from a shared step link. */
+  step?: string
   onClose: () => void
 }) {
+  const [shareLink, setShareLink] = useState('')
   const [m, setM] = useState<AttemptEvidence>()
   const [problem, setProblem] = useState('')
   const [cursor, seek] = useState<number>()
@@ -138,6 +150,25 @@ export function CloudReport({
   const executed = index?.frames.length ?? 0
   const focus = index ? (index.focus ?? Math.max(0, executed - 1)) : 0
   const at = Math.min(cursor ?? focus, Math.max(0, executed - 1))
+  // A shared link opens at its step when that step ran.
+  useEffect(() => {
+    const i = index?.test.steps.findIndex((s) => s.id === step) ?? -1
+    if (i >= 0 && index?.frames[i]) seek(i)
+  }, [m?.attemptId])
+  // Without detailed evidence, the summary marks the linked step instead.
+  const linked = useRef<HTMLDivElement>(null)
+  useEffect(() => linked.current?.scrollIntoView({ block: 'center' }), [m?.attemptId])
+  const stepId = m?.detailed ? index?.test.steps[at]?.id : undefined
+  useEffect(() => setShareLink(''), [stepId])
+  /** Link to this step for other members of the project; the cloud checks their access. */
+  function share() {
+    const url =
+      location.origin +
+      location.pathname +
+      stepLinkHash({ runId, attemptId: attempt.id, stepId: stepId! })
+    setShareLink(url)
+    navigator.clipboard?.writeText(url).catch(() => {})
+  }
   // Focus step first, then its neighbours; other steps load when selected.
   useEffect(() => {
     if (!index?.frames[at]) return
@@ -161,8 +192,22 @@ export function CloudReport({
           {attempt.result ? ' · ' + ms(attempt.result.duration) : ''}
           {attempt.runnerVersion ? ' · ' + attempt.runnerVersion : ''}
         </label>
+        <BrowserMismatch api={api} runner={attempt.runnerVersion} />
       </div>
+      {stepId && (
+        <button onClick={share}>
+          <Link2 /> Share step {at + 1}
+        </button>
+      )}
       {close}
+      {shareLink && (
+        <input
+          readOnly
+          aria-label="Step link"
+          value={shareLink}
+          onFocus={(e) => e.target.select()}
+        />
+      )}
     </div>
   )
   if (problem)
@@ -193,7 +238,12 @@ export function CloudReport({
               : 'No detailed evidence was recorded for this attempt.'}
         </p>
         {steps.map((s, i) => (
-          <div className="line" key={s.id}>
+          <div
+            className={'line' + (s.id === step ? ' current' : '')}
+            key={s.id}
+            aria-current={s.id === step ? 'step' : undefined}
+            ref={s.id === step ? linked : undefined}
+          >
             <div className="grow">
               {i + 1}. {s.action}
               <label>{s.target}</label>
@@ -214,7 +264,9 @@ export function CloudReport({
   const image = ev?.objects.image && images[ev.objects.image]
   const interrupted = index.frames.findIndex((f) => f.interrupted)
   const notRunCount = defined.length - executed
-  const o = index.omitted
+  // Left out by the runner while capturing (index.dropped) and when the bundle was built.
+  const o = index.omitted,
+    d = index.dropped
   const scoped = (s: 'setup' | 'teardown') => ({
     count: s === 'setup' ? index.setup : index.teardown,
     list: requests[s],
@@ -242,126 +294,85 @@ export function CloudReport({
         </div>
       )}
       {index.error && <div className="error">{index.error}</div>}
-      {(o.images > 0 || o.requestChunks > 0 || o.capture) && (
-        <p className="note">
-          Some evidence was left out to stay under the size limit:{' '}
-          {[
-            o.images && o.images + ' screenshot' + (o.images > 1 ? 's' : ''),
-            o.requestChunks &&
-              o.requests +
-                ' request' +
-                (o.requests !== 1 ? 's' : '') +
-                ' in ' +
-                o.requestChunks +
-                ' step' +
-                (o.requestChunks > 1 ? 's' : ''),
-            o.capture && 'screenshots the runner could not capture',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          .
-        </p>
-      )}
-      <div className="report">
-        <div className="card">
-          <h3>
-            Steps <span className="count">{defined.length}</span>
-          </h3>
-          {defined.map((s, i) => {
-            const f = index.frames[i]
-            return (
-              <button
-                key={s.id ?? i}
-                disabled={!f}
-                className={'line ' + (f && i === at ? 'current' : '')}
-                aria-current={f && i === at ? 'step' : undefined}
-                onClick={() => seek(i)}
-              >
-                {!f ? (
-                  <CircleSlash aria-hidden />
-                ) : f.skipped ? (
-                  <SkipForward aria-hidden />
-                ) : f.interrupted ? (
-                  <Unplug aria-hidden color="#8a3a74" />
-                ) : f.error ? (
-                  <X aria-hidden color="#be362d" />
-                ) : (
-                  <Check aria-hidden color="#008464" />
-                )}
-                <div className="grow">
-                  {i + 1}. {s.action}
-                  <label>{describeTarget(s.target)}</label>
-                  {f?.error && f.expected !== undefined && (
-                    <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
-                  )}
-                  {!f && <em className="Skipped">{notRun(m.state)}</em>}
-                  {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
-                  {f?.interrupted && (
-                    <em className="Interrupted">
-                      {m.state === 'cancelled' ? 'Interrupted by cancel' : 'Interrupted'}
-                    </em>
-                  )}
-                  {i === index.failed && <em className="Failed">First failure</em>}
-                  {index.evidence[String(i)]?.omitted?.length ? (
-                    <em className="Skipped">Evidence left out</em>
-                  ) : null}
-                </div>
-              </button>
-            )
-          })}
-        </div>
-        <div className="card viewer">
-          {frame?.error && <div className="error">{frame.error}</div>}
-          <div className="screen">
-            {image ? (
-              <img src={image} alt={'After step ' + (at + 1)} />
+      <ReportPanes
+        steps={defined.map((s, i) => {
+          const f = index.frames[i]
+          return {
+            key: s.id ?? String(i),
+            name: i + 1 + '. ' + s.action + ' ' + describeTarget(s.target),
+            icon: !f ? (
+              <CircleSlash aria-hidden />
+            ) : f.skipped ? (
+              <SkipForward aria-hidden />
+            ) : f.interrupted ? (
+              <Unplug aria-hidden color="#8a3a74" />
+            ) : f.error ? (
+              <X aria-hidden color="#be362d" />
             ) : (
-              <span>
-                <Camera aria-hidden />{' '}
-                {!frame
-                  ? 'No step was executed'
-                  : ev?.objects.image
-                    ? 'Loading screenshot…'
-                    : frame.skipped
-                      ? 'Step ' + (at + 1) + ' is disabled and was skipped'
-                      : frame.interrupted
-                        ? 'No screenshot: the step was interrupted before it finished'
-                        : ev?.omitted?.includes('image')
-                          ? 'Screenshot left out to stay under the size limit'
-                          : 'Snapshot unavailable'}
-              </span>
-            )}
-          </div>
-          <p className="mode">
-            Cloud attempt · recorded evidence only, nothing is sent to the application.
-            {m.created ? ' Uploaded ' + date(m.created) + '.' : ''}
-          </p>
-          {executed > 0 && (
-            <>
-              {ev?.omitted?.includes('requests') && (
-                <p className="note">
-                  The {ev.requests} requests of this step were left out to stay under the size
-                  limit.
-                </p>
-              )}
-              <RequestPanel
-                step={at}
-                frames={index.frames}
-                requests={
-                  requests[scopeKey(at)] ?? (ev?.omitted?.includes('requests') ? [] : undefined)
-                }
-                unavailable={failed[scopeKey(at)]}
-                onRetry={() => void load(at)}
-                setup={scoped('setup')}
-                teardown={scoped('teardown')}
-                onOpen={(s) => void load(s)}
-                labels={defined.map((s) => s.action + ' ' + describeTarget(s.target))}
-                onJump={seek}
-              />
-            </>
-          )}
-        </div>
-      </div>
+              <Check aria-hidden color="#008464" />
+            ),
+            content: (
+              <>
+                {i + 1}. {s.action}
+                <label>{describeTarget(s.target)}</label>
+                {f?.error && f.expected !== undefined && (
+                  <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
+                )}
+                {!f && <em className="Skipped">{notRun(m.state)}</em>}
+                {f?.skipped && <em className="Skipped">Disabled · skipped</em>}
+                {f?.interrupted && (
+                  <em className="Interrupted">
+                    {m.state === 'cancelled' ? 'Interrupted by cancel' : 'Interrupted'}
+                  </em>
+                )}
+                {i === index.failed && <em className="Failed">First failure</em>}
+              </>
+            ),
+          }
+        })}
+        frames={index.frames}
+        index={at}
+        seek={seek}
+        image={image || undefined}
+        placeholder={
+          !frame
+            ? 'No step was executed'
+            : ev?.objects.image
+              ? 'Loading screenshot…'
+              : frame.skipped
+                ? 'Step ' + (at + 1) + ' is disabled and was skipped'
+                : frame.interrupted
+                  ? 'No screenshot: the step was interrupted before it finished'
+                  : 'Snapshot unavailable'
+        }
+        omitted={{
+          images: o.images + (d?.images ?? 0),
+          requests: o.requests + (d?.requests ?? 0),
+          excerpts: (o.excerpts ?? 0) + (d?.excerpts ?? 0),
+          capture: o.capture,
+        }}
+        missing={(i) => index.evidence[String(i)]?.omitted}
+        note={' Cloud attempt' + (m.created ? ', uploaded ' + date(m.created) : '') + '.'}
+        networkNote={
+          ev?.omitted?.includes('requests') && (
+            <p className="note">
+              The {ev.requests} requests of this step were left out to stay under the size limit.
+            </p>
+          )
+        }
+        network={{
+          requests:
+            !executed || ev?.omitted?.includes('requests')
+              ? (requests[scopeKey(at)] ?? [])
+              : requests[scopeKey(at)],
+          unavailable: failed[scopeKey(at)],
+          onRetry: () => void load(at),
+          setup: scoped('setup'),
+          teardown: scoped('teardown'),
+          onOpen: (s) => void load(s),
+          labels: defined.map((s) => s.action + ' ' + describeTarget(s.target)),
+        }}
+      />
     </div>
   )
 }

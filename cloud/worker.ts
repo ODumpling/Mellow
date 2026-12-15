@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext } from 'playwright'
+import type { Browser, BrowserContext } from 'playwright'
 import {
   mkdirSync,
   readdirSync,
@@ -11,7 +11,9 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Run } from '../src/model.ts'
+import { launchBrowser, runArgs } from '../server/browser.ts'
 import { execute, type Control } from '../server/engine.ts'
+import { redactText } from '../server/redact.ts'
 import { attemptEvidence, type Outcome } from './bundle.ts'
 import { egressProxy, guardHosts } from './hostguard.ts'
 import { envSecrets, resolveSecrets, type SecretProvider } from './secrets.ts'
@@ -306,6 +308,10 @@ export function startWorker(options: WorkerOptions) {
       }
       Object.assign(ctrl, {
         variables: target.variables,
+        // Resolved secrets (the fingerprinted variables) are redacted from all evidence.
+        secrets: Object.keys(target.secretFingerprints ?? {}).flatMap(
+          (n) => target.variables?.[n] ?? [],
+        ),
         async prepare(context: BrowserContext) {
           if (target.allowedHosts) await restrictHosts(context, target.allowedHosts)
           await deps.prepareContext?.(context, job, target)
@@ -355,7 +361,9 @@ export function startWorker(options: WorkerOptions) {
         await backend.finish(job, name, state, { error: run.error ?? null, result: summary(run) })
     } catch (e) {
       if (!lost)
-        await backend.finish(job, name, 'infrastructure_error', { error: (e as Error).message })
+        await backend.finish(job, name, 'infrastructure_error', {
+          error: redactText((e as Error).message, ctrl.secrets),
+        })
     } finally {
       clearInterval(beat)
       clearTimeout(deadline)
@@ -390,9 +398,11 @@ export function startWorker(options: WorkerOptions) {
         if (await backend.reap()) await sweepNow()
         if (!browser?.isConnected())
           // WebRTC UDP would bypass the per-attempt egress proxy.
-          browser = await chromium.launch({
-            args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
-          })
+          // The managed Chromium unless MELLOW_BROWSER names another, never a host's own Chrome.
+          browser = await launchBrowser(
+            { args: [...runArgs, '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] },
+            { installed: false },
+          )
         const claimedAt = Date.now()
         const job = await backend.claim({
           worker: name,

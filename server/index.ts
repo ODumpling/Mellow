@@ -41,10 +41,12 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
+import { needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
 import { publishing, ConflictError } from './publishing.ts'
 import { cloudSync, fileStore, type CredentialStore } from './cloud.ts'
+import { browserInfo, configureBrowsers, installManaged, type BrowserSetup } from './browser.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
@@ -52,13 +54,15 @@ const builtIn = ['demo', 'fixed', 'changed']
 /**
  * `headless` runs the repair picker and the Show in browser inspector without a window (tests).
  * `credentials` keeps the cloud API token: Electron passes the OS credential store; without one, a
- * plain file in the workspace is used and labelled as such.
+ * plain file in the workspace is used and labelled as such. `browser` replaces where the browser
+ * is looked for (tests); by default an installed Chrome or Chromium, else Playwright's Chromium.
  */
 export async function start(
   port = 4173,
   root = resolve('.mellow'),
-  options: { headless?: boolean; credentials?: CredentialStore } = {},
+  options: { headless?: boolean; credentials?: CredentialStore; browser?: BrowserSetup } = {},
 ) {
+  if (options.browser) configureBrowsers(options.browser)
   const app = Fastify()
   const images = join(root, 'images')
   mkdirSync(images, { recursive: true })
@@ -241,11 +245,36 @@ export async function start(
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const current = runnable(store, parent?.test.id ?? body.test ?? '')
     // Reruns repeat exactly what the original executed; otherwise see versions.target.
-    const { test, published, draft } = parent ?? versions.target(current, body.draft)
+    const { test, published, draft } = parent
+      ? rerun(parent, current)
+      : versions.target(current, body.draft)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && builtIn.includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
     return { parent, test, env, published, draft }
+  }
+  /** A rerun of `parent`: its snapshot is redacted, so the steps redaction changed (recorded in
+   * `redactedSteps`; older runs: those holding the placeholder) come from the published version
+   * it ran or, for a draft run, the draft only while it is the revision that ran
+   * (`test.version`). Otherwise the rerun is refused rather than run with other values. */
+  function rerun(parent: Run, current: Test) {
+    const ids = parent.redactedSteps
+    if (ids ? !ids.length : !parent.test.steps.some(needsRestore)) return parent
+    let source: Test['steps'] | undefined
+    if (!parent.published) {
+      if (current.version === parent.test.version) source = current.steps
+    } else
+      try {
+        source = versions.version(parent.test.id, parent.published).steps
+      } catch {}
+    const steps = source && restoreSteps(parent.test.steps, source, ids)
+    if (!steps)
+      throw Error(
+        parent.published
+          ? 'The original values of this run were redacted and its version is no longer available. Run the test instead.'
+          : 'The original values of this run were redacted and its draft has changed since. Run the current draft instead.',
+      )
+    return { ...parent, test: { ...parent.test, steps } }
   }
   /** Recent runs of a test with step evidence, same environment first. */
   function previous(test: string, env: string): Run[] {
@@ -258,6 +287,12 @@ export async function start(
       .all(test, env)
       .map((row) => JSON.parse(String(row.data)))
   }
+  // The local browser and its version; the download is offered when none is found.
+  app.get('/api/browser', async () => browserInfo())
+  app.post('/api/browser/install', async () => {
+    void installManaged()
+    return browserInfo()
+  })
   // Run to here warning: steps up to the chosen one that may change data.
   app.post('/api/risks', async (req) => {
     const body = runTarget.extend({ through: z.string() }).parse(req.body)
@@ -287,7 +322,10 @@ export async function start(
     }
     const ctrl: Control = { ...debugging?.control }
     jobs.set(run.id, ctrl)
-    put('run', run)
+    // Saved without URL queries or literal Fill values; execute rescrubs known secrets as they
+    // become known and shows literals typed into fields that are not sensitive.
+    const saved = savedTest(run.test, [])
+    const queued = put('run', { ...run, test: saved.test, redactedSteps: saved.redactedSteps })
     tail = tail
       .then(async () => {
         if (ctrl.cancel) return
@@ -300,7 +338,7 @@ export async function start(
       .finally(() => {
         jobs.delete(run.id)
       })
-    return run
+    return queued
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
@@ -513,6 +551,6 @@ export async function start(
   return { origin, app, picker: () => picker?.page, inspector: () => inspector?.page }
 }
 if (process.argv[1]?.endsWith('index.ts'))
-  start(Number(process.env.PORT || 4173)).then(({ origin }) =>
-    console.log('Mellow ready at ' + origin),
+  start(Number(process.env.PORT || 4173), process.env.MELLOW_WORKSPACE || undefined).then(
+    ({ origin }) => console.log('Mellow ready at ' + origin),
   )

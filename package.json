@@ -13,6 +13,7 @@
     "browser": "playwright install chromium",
     "smoke": "MELLOW_SMOKE=1 npm run desktop",
     "bench": "tsx bench/capture.ts",
+    "bench:report": "npm run build && tsx bench/report.ts",
     "cloud": "tsx cloud/index.ts",
     "cloud:worker": "tsx cloud/workers.ts",
     "worker:remote": "tsx cloud/remote.ts"

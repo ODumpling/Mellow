@@ -1,10 +1,11 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from 'fastify'
 import type { CloudDeps } from '../app.ts'
+import { requireRole } from '../auth.ts'
 import { notFound } from '../errors.ts'
 import { evidenceManifest } from '../evidence.ts'
 import { contentMeta, downloadPath, isEvidenceKey, type Signer } from '../storage.ts'
 
-// Evidence of one attempt. The manifest route checks the project (bearer token) and hands out
+// Evidence of one attempt. The manifest route checks project membership (any role) and hands out
 // links that expire after five minutes; the links themselves need no token. With the fs driver
 // they point at the signed download route below; with S3 they are presigned S3 URLs.
 
@@ -18,6 +19,8 @@ export const evidenceRoutes: FastifyPluginAsync<CloudDeps> = async (
   const origin = (req: FastifyRequest) => publicUrl ?? req.protocol + '://' + req.host
   async function manifest(req: FastifyRequest<{ Params: Params }>) {
     const { runId, attemptId } = req.params
+    // Membership is read again right before links are signed: a removed member gets none.
+    await requireRole(db, req.user.id, req.project.id, 'viewer')
     const m =
       uuid.test(runId) &&
       uuid.test(attemptId) &&

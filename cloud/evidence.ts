@@ -1,6 +1,6 @@
 import type { AttemptState } from './attempts.ts'
 import type { BundleIndex, EvidenceReason, EvidenceUpload, Omitted } from './bundle.ts'
-import { pgCode, type Db } from './db.ts'
+import { pgCode, type Db, type Queryable } from './db.ts'
 import { HttpError } from './errors.ts'
 import type { Job } from './queue.ts'
 import { contentMeta, evidencePrefix, type ObjectStore } from './storage.ts'
@@ -16,6 +16,9 @@ export * from './bundle.ts'
  * bundle: a second upload (e.g. a remote worker retrying one whose reply was lost) is refused with
  * 409 before it writes anything, so it never overwrites or deletes the stored bundle's objects.
  * An overlapping upload that loses the race is refused too and leaves the winner's objects.
+ * A run being purged or already gone takes no evidence (410): the manifest is stored while the run
+ * is locked and not marked for purging (cloud/retention.ts), and a refused upload deletes the
+ * objects it wrote, so a purge never leaves objects it did not list.
  */
 export async function storeBundle(
   { db, store }: { db: Db; store: ObjectStore },
@@ -27,6 +30,15 @@ export async function storeBundle(
     job.attemptId,
   ])
   if (stored) throw new HttpError(409, 'This attempt already has evidence')
+  // Checked before writing anything, and again under the run's lock before the manifest.
+  const runOpen = async (q: Queryable, lock = '') => {
+    const [run] = await q.query<{ purging: boolean }>(
+      `SELECT purging FROM runs WHERE id = $1 AND project_id = $2 ${lock}`,
+      [job.runId, job.projectId],
+    )
+    if (!run || run.purging) throw new HttpError(410, 'This run was purged')
+  }
+  await runOpen(db)
   const written: string[] = []
   try {
     for (let i = 0; i < bundle.objects.length; i += 4) {
@@ -41,6 +53,8 @@ export async function storeBundle(
       if (failed) throw failed.reason
     }
     await db.transaction(async (tx) => {
+      // FOR SHARE waits for a purge marking the run, which then lists this bundle's objects.
+      await runOpen(tx, 'FOR SHARE')
       await tx.query(
         `INSERT INTO evidence_bundles (attempt_id, project_id, run_id, reason, driver, prefix,
  report_index, object_count, bytes, raw_bytes, omitted)
@@ -171,30 +185,3 @@ export async function evidenceManifest(
 }
 
 export type EvidenceManifest = NonNullable<Awaited<ReturnType<typeof evidenceManifest>>>
-
-/**
- * Retention: delete the objects of bundles older than `days` (PLAN.md: 14 days of detail). The
- * manifest row, its index and the attempt's summary stay, marked expired. Returns how many
- * bundles expired.
- */
-export async function expireEvidence(db: Db, store: ObjectStore, days: number) {
-  const due = await db.query<{ attempt: string; prefix: string }>(
-    `SELECT attempt_id::text AS attempt, prefix FROM evidence_bundles
- WHERE expired_at IS NULL AND created_at < now() - $1 * interval '1 day' ORDER BY created_at`,
-    [days],
-  )
-  for (const b of due) {
-    const names = await db.query<{ name: string }>(
-      'SELECT name FROM evidence_objects WHERE attempt_id = $1',
-      [b.attempt],
-    )
-    await store.delete(names.map((o) => b.prefix + o.name))
-    await db.transaction(async (tx) => {
-      await tx.query('DELETE FROM evidence_objects WHERE attempt_id = $1', [b.attempt])
-      await tx.query('UPDATE evidence_bundles SET expired_at = now() WHERE attempt_id = $1', [
-        b.attempt,
-      ])
-    })
-  }
-  return due.length
-}

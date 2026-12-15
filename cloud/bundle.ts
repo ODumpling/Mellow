@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import type { Run } from '../src/model.ts'
-import { stepRequests, type Scope } from '../src/evidence.ts'
+import type { RequestInfo, Run } from '../src/model.ts'
+import { evidenceCap, stepRequests, type Scope } from '../src/evidence.ts'
 import { reportIndex, type ReportIndex } from '../src/report.ts'
 import type { AttemptState } from './attempts.ts'
 
@@ -33,8 +33,9 @@ export type ScopeEvidence = {
   requests: number
   /** Object names (relative to the bundle) holding this scope's request records and image. */
   objects: { requests?: string; image?: string }
-  /** Evidence of this scope left out to stay under the size cap. */
-  omitted?: ('requests' | 'image')[]
+  /** Evidence of this scope left out to stay under the size cap. 'excerpts': its request records
+   * are kept without their body excerpts. */
+  omitted?: ('requests' | 'image' | 'excerpts')[]
 }
 
 export type Omitted = {
@@ -43,6 +44,8 @@ export type Omitted = {
   /** Request chunks (scopes) left out, and the request records they held. */
   requestChunks: number
   requests: number
+  /** Approved body excerpts removed from the request records kept. */
+  excerpts: number
   /** The runner already dropped screenshots while capturing (Run.truncated). */
   capture?: boolean
 }
@@ -69,25 +72,35 @@ export type BundleObject = {
 }
 
 /** Default hard cap of one bundle (PLAN.md: 10 MB for failed evidence). */
-export const defaultMaxBytes = 10 * 1024 * 1024
+export const defaultMaxBytes = evidenceCap
 
-/** Settings from the environment: CLOUD_EVIDENCE_MAX_BYTES and CLOUD_EVIDENCE_DAYS. */
+/** Settings from the environment: CLOUD_EVIDENCE_MAX_BYTES, and CLOUD_EVIDENCE_DAYS and
+ * CLOUD_SUMMARY_DAYS, the retention of projects without their own (cloud/retention.ts). */
 export function evidenceOptions() {
-  const days = process.env.CLOUD_EVIDENCE_DAYS
+  const days = (name: string) => {
+    const v = process.env[name]
+    return v !== undefined && v !== '' ? Number(v) : undefined
+  }
   return {
     maxBytes: Number(process.env.CLOUD_EVIDENCE_MAX_BYTES) || undefined,
-    retentionDays: days !== undefined && days !== '' ? Number(days) : undefined,
+    retentionDays: days('CLOUD_EVIDENCE_DAYS'),
+    summaryDays: days('CLOUD_SUMMARY_DAYS'),
   }
 }
 
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
 
 /**
- * Build an attempt's bundle from its report and temp directory. Stays under `maxBytes`: the focus
- * step's requests and image are always kept (reserved for failure details); then request chunks,
- * nearest the focus first; then images, nearest first. What does not fit is left out and counted.
+ * Build an attempt's bundle from its report and temp directory. Never exceeds `maxBytes`. When
+ * everything does not fit, optional body excerpts go first (other steps', then the focus step's).
+ * Then the focus step's requests and image are kept (reserved for failure details), then request
+ * chunks, nearest the focus first, then images, nearest first. What does not fit is left out and
+ * counted. The runner keeps an attempt's evidence under the default cap while capturing
+ * (server/engine.ts), so at that cap the focus step's evidence always fits.
  */
 export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
+  // A configured cap may be lower, never above the hard cap.
+  maxBytes = Math.min(maxBytes, defaultMaxBytes)
   const report = reportIndex(run)
   const n = run.frames.length
   const interrupted = run.frames.findIndex((f) => f.interrupted)
@@ -102,14 +115,14 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
     rank: number
     required: boolean
     count: number
+    /** Requests whose records are kept without their body excerpts. */
+    stripped?: string[]
   }
   const candidates: Candidate[] = []
-  for (const s of scopes) {
-    const requests = stepRequests(run, s)
-    if (!requests.length) continue
+  const chunk = (s: Scope, requests: RequestInfo[]): Candidate => {
     const json = JSON.stringify({ requests })
     const body = gzipSync(json)
-    candidates.push({
+    return {
       name: `steps/${s}.json.gz`,
       kind: 'requests',
       steps: [label(s)],
@@ -120,7 +133,14 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
       required: s === focus,
       rank: distance(s),
       count: requests.length,
-    })
+    }
+  }
+  const chunks = new Map<Scope, RequestInfo[]>()
+  for (const s of scopes) {
+    const requests = stepRequests(run, s)
+    if (!requests.length) continue
+    chunks.set(s, requests)
+    candidates.push(chunk(s, requests))
   }
   const images = new Map<string, Candidate>()
   for (const [i, f] of run.frames.entries()) {
@@ -153,12 +173,36 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
     candidates.push(image)
   }
 
-  candidates.sort((a, b) => Number(b.required) - Number(a.required) || a.rank - b.rank)
+  // Over the cap: drop body excerpts, other steps' first, then the focus step's too if its
+  // evidence alone does not fit.
+  const size = (list: Candidate[]) => list.reduce((t, c) => t + c.body.length, 0)
+  const strip = (focused: boolean) => {
+    for (const [i, c] of candidates.entries()) {
+      const s = c.scopes[0]
+      const requests = chunks.get(s)
+      if (c.kind !== 'requests' || !requests || (s === focus) !== focused) continue
+      const cut = requests.filter((q) => q.excerpt !== undefined)
+      if (!cut.length) continue
+      candidates[i] = chunk(
+        s,
+        requests.map((q) => ({ ...q, excerpt: undefined })),
+      )
+      candidates[i].stripped = cut.map((q) => q.id + ' ' + q.url)
+    }
+  }
+  if (size(candidates) > maxBytes) strip(false)
+  if (size(candidates.filter((c) => c.required)) > maxBytes) strip(true)
+
+  // The failure screenshot is packed before the failed step's requests, so a tight cap keeps it.
+  const image = (c: Candidate) => Number(c.required && c.kind === 'image')
+  candidates.sort(
+    (a, b) => Number(b.required) - Number(a.required) || image(b) - image(a) || a.rank - b.rank,
+  )
   const kept: Candidate[] = []
   const dropped: Candidate[] = []
   let bytes = 0
   for (const c of candidates)
-    if (c.required || bytes + c.body.length <= maxBytes) {
+    if (bytes + c.body.length <= maxBytes) {
       kept.push(c)
       bytes += c.body.length
     } else dropped.push(c)
@@ -175,8 +219,10 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
       objects: {},
     }
   for (const c of kept)
-    for (const s of c.scopes)
+    for (const s of c.scopes) {
       evidence[String(s)].objects[c.kind === 'image' ? 'image' : 'requests'] = c.name
+      if (c.stripped) (evidence[String(s)].omitted ??= []).push('excerpts')
+    }
   for (const c of dropped)
     for (const s of c.scopes)
       (evidence[String(s)].omitted ??= []).push(c.kind === 'image' ? 'image' : 'requests')
@@ -185,6 +231,7 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
     images: dropped.filter((c) => c.kind === 'image').length,
     requestChunks: dropped.filter((c) => c.kind === 'requests').length,
     requests: dropped.filter((c) => c.kind === 'requests').reduce((t, c) => t + c.count, 0),
+    excerpts: new Set(kept.flatMap((c) => c.stripped ?? [])).size,
     ...(run.truncated ? { capture: true } : {}),
   }
   const index: BundleIndex = { ...report, format: 1, focus, evidence, omitted }

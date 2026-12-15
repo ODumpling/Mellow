@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Cloud, Download, KeyRound, Unplug } from 'lucide-react'
-import type { CloudListing, CloudStatus } from './cloud'
+import { Cloud, Download, KeyRound, Trash2, Unplug } from 'lucide-react'
+import { atLeast, parseStepLink, type CloudListing, type CloudStatus, type StepLink } from './cloud'
 import { date } from './ui'
 import { CloudEnvironments } from './CloudEnvironments'
+import { CloudRetention } from './CloudRetention'
 import { CloudRuns } from './CloudRuns'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -12,16 +13,32 @@ export function CloudPage({
   api,
   guard,
   refresh,
+  link,
 }: {
   api: Api
   guard: (fn: () => Promise<void>) => Promise<void>
   refresh: () => Promise<void>
+  /** A shared step link to open once connected. */
+  link?: StepLink
 }) {
   const [status, setStatus] = useState<CloudStatus>()
-  const [form, setForm] = useState({ url: 'http://127.0.0.1:4180', token: '' })
+  const [form, setForm] = useState({
+    url: 'http://127.0.0.1:4180',
+    token: '',
+    email: '',
+    password: '',
+    project: '',
+  })
+  // Sign in with email and password, or paste an API token.
+  const [useToken, setUseToken] = useState(false)
+  // Projects to choose from when the user belongs to several.
+  const [choices, setChoices] = useState<{ id: string; name: string; role: string }[]>()
   const [tests, setTests] = useState<CloudListing[]>()
   const [problem, setProblem] = useState('')
   const [note, setNote] = useState('')
+  const [shared, setShared] = useState('')
+  // Bumped after a purge, so the runs list reloads.
+  const [purged, setPurged] = useState(0)
 
   async function load(next?: CloudStatus) {
     const s = next ?? (await api<CloudStatus>('cloud'))
@@ -54,6 +71,7 @@ export function CloudPage({
           <Cloud />
           <div className="grow">
             {status?.url ? 'Connected to ' + (status.project ?? status.url) : 'Not connected'}
+            {status?.user && ' as ' + status.user + ' · ' + status.role}
             <label>
               {status?.url
                 ? status.url + ' · Publishing uploads each new version.'
@@ -79,8 +97,24 @@ export function CloudPage({
             onSubmit={(e) => {
               e.preventDefault()
               guard(async () => {
-                const s = await api<CloudStatus>('cloud', form)
-                setForm((f) => ({ ...f, token: '' }))
+                const { url, token, email, password, project } = form
+                let s: CloudStatus
+                try {
+                  s = useToken
+                    ? await api<CloudStatus>('cloud', { url, token })
+                    : await api<CloudStatus>('cloud/sign-in', {
+                        url,
+                        email,
+                        password,
+                        ...(project ? { project } : {}),
+                      })
+                } catch (e) {
+                  const projects = (e as { body?: { projects?: typeof choices } }).body?.projects
+                  if (projects?.length) setChoices(projects)
+                  throw e
+                }
+                setForm((f) => ({ ...f, token: '', password: '' }))
+                setChoices(undefined)
                 setNote('Connected to ' + s.project)
                 await load(s)
               })
@@ -91,22 +125,70 @@ export function CloudPage({
               <input
                 required
                 type="url"
+                aria-label="Cloud API URL"
                 value={form.url}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
               />
             </div>
-            <div className="grow">
-              <p>API token</p>
-              <input
-                required
-                type="password"
-                autoComplete="off"
-                placeholder="mlw_…"
-                value={form.token}
-                onChange={(e) => setForm({ ...form, token: e.target.value })}
-              />
-            </div>
-            <button className="primary">Connect</button>
+            {useToken ? (
+              <div className="grow">
+                <p>API token</p>
+                <input
+                  required
+                  type="password"
+                  autoComplete="off"
+                  placeholder="mlw_…"
+                  value={form.token}
+                  onChange={(e) => setForm({ ...form, token: e.target.value })}
+                />
+              </div>
+            ) : (
+              <>
+                <div className="grow">
+                  <p>Email</p>
+                  <input
+                    required
+                    type="email"
+                    aria-label="Email"
+                    autoComplete="username"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  />
+                </div>
+                <div className="grow">
+                  <p>Password</p>
+                  <input
+                    required
+                    type="password"
+                    aria-label="Password"
+                    autoComplete="current-password"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  />
+                </div>
+                {choices && (
+                  <div className="grow">
+                    <p>Project</p>
+                    <select
+                      required
+                      value={form.project}
+                      onChange={(e) => setForm({ ...form, project: e.target.value })}
+                    >
+                      <option value="">Choose a project</option>
+                      {choices.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} · {p.role}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
+            )}
+            <button type="button" onClick={() => setUseToken(!useToken)}>
+              {useToken ? 'Sign in with email' : 'Use an API token'}
+            </button>
+            <button className="primary">{useToken ? 'Connect' : 'Sign in'}</button>
           </form>
         )}
         {status && (
@@ -126,7 +208,35 @@ export function CloudPage({
       </div>
       {note && <p role="status">{note}</p>}
       {problem && <p className="stop">{problem}</p>}
-      {status?.url && <CloudRuns key={'runs ' + status.url} api={api} guard={guard} />}
+      {link && status && !status.url && (
+        <p className="note">Sign in to open the shared report step.</p>
+      )}
+      {status?.url && (
+        <form
+          className="row env"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const hash = '#' + (shared.split('#')[1] ?? '')
+            if (!parseStepLink(hash)) return setProblem('This is not a Mellow step link')
+            // The app reloads at the link (main.tsx), where the cloud checks this member's access.
+            location.hash = hash
+          }}
+        >
+          <div className="grow">
+            <p>Open a shared step link</p>
+            <input
+              aria-label="Shared step link"
+              placeholder="…#cloud/runs/…/steps/…"
+              value={shared}
+              onChange={(e) => setShared(e.target.value)}
+            />
+          </div>
+          <button>Open</button>
+        </form>
+      )}
+      {status?.url && (
+        <CloudRuns key={'runs ' + status.url + purged} api={api} guard={guard} link={link} />
+      )}
       {tests && (
         <div className="table cloud">
           <div className="tr th">
@@ -134,16 +244,36 @@ export function CloudPage({
           </div>
           {tests.map((t) => (
             <div className="env" key={t.id}>
-              <div>
-                {t.name}
-                <label>
-                  v{t.latest} in the cloud ·{' '}
-                  {t.local === undefined
-                    ? 'not in this workspace'
-                    : t.local
-                      ? 'v' + t.local + ' in this workspace'
-                      : 'unpublished in this workspace'}
-                </label>
+              <div className="row">
+                <div className="grow">
+                  {t.name}
+                  <label>
+                    v{t.latest} in the cloud ·{' '}
+                    {t.local === undefined
+                      ? 'not in this workspace'
+                      : t.local
+                        ? 'v' + t.local + ' in this workspace'
+                        : 'unpublished in this workspace'}
+                  </label>
+                </div>
+                {status?.role && atLeast(status.role, 'tester') && (
+                  <button
+                    title="Delete in the cloud"
+                    onClick={() =>
+                      guard(async () => {
+                        await api('cloud/tests/' + encodeURIComponent(t.id), undefined, 'DELETE')
+                        setNote(
+                          'Deleted “' +
+                            t.name +
+                            '” in the cloud. Its reports stay until retention removes them.',
+                        )
+                        await load(status)
+                      })
+                    }
+                  >
+                    <Trash2 />
+                  </button>
+                )}
               </div>
               {t.versions.map((v) => (
                 <div className="row version" key={v.number}>
@@ -173,6 +303,14 @@ export function CloudPage({
         </div>
       )}
       {status?.url && <CloudEnvironments key={status.url} api={api} guard={guard} />}
+      {status?.url && (
+        <CloudRetention
+          key={'retention ' + status.url + status.role}
+          api={api}
+          role={status.role}
+          onPurged={() => setPurged((n) => n + 1)}
+        />
+      )}
     </>
   )
 }

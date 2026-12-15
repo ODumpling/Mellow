@@ -7,8 +7,9 @@ import { queueOptions } from './worker.ts'
 import { evidenceOptions } from './evidence.ts'
 import { storageDir } from './storage.ts'
 
-// `npm run cloud`                    serve the API (CLOUD_PORT, default 4180)
-// `npm run cloud -- token "Name"`    create a project and print its API token
+// `npm run cloud`                                  serve the API (CLOUD_PORT, default 4180)
+// `npm run cloud -- token "Name" [admin email]`    create a project and print its admin's API
+//                                                  token, and with an email a sign-in password
 //
 // DATABASE_URL selects PostgreSQL. Without it, PGlite stores data in MELLOW_CLOUD_DATA
 // (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 1, 0 disables) run
@@ -20,13 +21,21 @@ const dataDir = databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA 
 const where = databaseUrl ? 'PostgreSQL' : 'PGlite at ' + dataDir
 
 async function main() {
-  const [command, name] = process.argv.slice(2)
+  const [command, name, email] = process.argv.slice(2)
   if (command === 'token') {
     const db = await openDb({ url: databaseUrl, dataDir })
     await migrate(db)
-    const { project, token } = await createProject(db, name || 'Mellow project')
+    const { project, user, password, token } = await createProject(db, name || 'Mellow project', {
+      email,
+    })
     await db.close()
     console.log('Project ' + project.name + ' (' + project.id + ')\nAPI token: ' + token)
+    if (email)
+      console.log(
+        'Admin ' +
+          user.email +
+          (password ? ', password (shown once): ' + password : ' (existing user)'),
+      )
     return
   }
   if (command) throw Error('Unknown command ' + command)

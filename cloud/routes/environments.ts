@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { environmentInput } from '../../src/cloud.ts'
 import type { CloudDeps } from '../app.ts'
+import { allow } from '../auth.ts'
 import {
   canonical,
   insertRevision,
@@ -28,7 +29,7 @@ export const environmentRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db
     return env
   })
 
-  app.post('/environments', async (req, reply) => {
+  app.post('/environments', { preHandler: allow('admin') }, async (req, reply) => {
     const body = environmentInput.parse(req.body)
     const project = req.project.id
     const env = await db.transaction(async (tx) => {
@@ -43,7 +44,7 @@ export const environmentRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db
   })
 
   /** Replace an environment's configuration as a new revision. Unchanged input writes none. */
-  app.put('/environments/:id', async (req) => {
+  app.put('/environments/:id', { preHandler: allow('admin') }, async (req) => {
     const { id } = params.parse(req.params)
     const body = environmentInput.parse(req.body)
     const project = req.project.id
@@ -69,7 +70,7 @@ export const environmentRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db
   })
 
   /** Hide an environment. Its revisions stay, so earlier runs can still be rerun against them. */
-  app.delete('/environments/:id', async (req) => {
+  app.delete('/environments/:id', { preHandler: allow('admin') }, async (req) => {
     const { id } = params.parse(req.params)
     const rows = await db.query(
       `UPDATE environments SET deleted_at = now()

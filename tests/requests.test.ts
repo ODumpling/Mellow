@@ -60,3 +60,27 @@ test('failed and slow sort first; polling and static assets collapse', () => {
   const posts = poll.map((p) => ({ ...p, method: 'POST' }))
   assert.deepEqual(group(posts).polling, [])
 })
+
+test('polling is classified across the attempt, so a once-per-step GET collapses in every step', () => {
+  const tick = (origin: number, start: number, method = 'GET') =>
+    q({ origin, start, end: start + 5, status: 200, url: 'http://x/status', type: 'fetch', method })
+  const polls = frames.map((f, i) => tick(i, f.start + 10))
+  const saves = frames.map((f, i) => tick(i, f.start + 20, 'POST'))
+  const run = { frames, requests: [...polls, ...saves] }
+  for (const step of [0, 1, 2]) {
+    const g = group(stepRequests(run, step))
+    assert.deepEqual(
+      g.polling.map((r) => r.start),
+      [frames[step].start + 10],
+    )
+    // Repeated POSTs are submissions, never polling.
+    assert.deepEqual(
+      g.main.map((r) => [r.method, r.start]),
+      [['POST', frames[step].start + 20]],
+    )
+  }
+  // Records stay unchanged in the run; only served copies carry the classification.
+  assert.equal(run.requests[0].polling, undefined)
+  assert.equal(stepRequests(run, 0)[0].polling, true)
+  assert.equal(stepRequests(run, 0)[1].polling, undefined)
+})

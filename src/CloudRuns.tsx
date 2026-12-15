@@ -26,6 +26,7 @@ import {
   type RunRequest,
   type RunScope,
   type RunState,
+  type StepLink,
   type Suite,
 } from './cloud'
 import { Destination } from './CloudEnvironments'
@@ -191,9 +192,12 @@ function StepProgress({ item }: { item: CloudRunItem }) {
 export function CloudRuns({
   api,
   guard,
+  link,
 }: {
   api: Api
   guard: (fn: () => Promise<void>) => Promise<void>
+  /** A shared step link: open its run and attempt report at that step. */
+  link?: StepLink
 }) {
   const [tests, setTests] = useState<CloudListing[]>([])
   const [suites, setSuites] = useState<Suite[]>([])
@@ -229,6 +233,24 @@ export function CloudRuns({
     if (run) loadRuns().catch(() => {})
   }, [run?.id, run?.status])
   useEffect(() => setRerun(undefined), [open])
+  // A shared step link opens only if the cloud lets this member read the run (any role).
+  const [shared, setShared] = useState<StepLink>()
+  const [linkProblem, setLinkProblem] = useState('')
+  useEffect(() => {
+    if (!link) return
+    api<CloudRun>('cloud/runs/' + link.runId).then(
+      (r) => {
+        if (!r.items.some((i) => i.attempts.some((a) => a.id === link.attemptId)))
+          return setLinkProblem('The shared step’s attempt is not part of this run.')
+        setShared(link)
+        setOpen(r.id)
+      },
+      (e) => setLinkProblem('You cannot open the shared step: ' + (e as Error).message),
+    )
+  }, [])
+  useEffect(() => {
+    if (shared && run?.id === shared.runId) setReport(shared.attemptId)
+  }, [run?.id])
   const finished = (s: RunState) => s !== 'queued' && s !== 'running'
 
   useEffect(() => {
@@ -282,6 +304,7 @@ export function CloudRuns({
 
   return (
     <>
+      {linkProblem && <p className="stop">{linkProblem}</p>}
       <div className="table cloud runs">
         <div className="tr th">
           <span>Start a cloud run</span>
@@ -669,6 +692,7 @@ export function CloudRuns({
                 attempt={attempt}
                 name={item.name}
                 steps={item.steps}
+                step={shared?.attemptId === attempt.id ? shared.stepId : undefined}
                 onClose={() => setReport(undefined)}
               />
             )

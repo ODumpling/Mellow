@@ -2,8 +2,9 @@ import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { suiteInput, type Suite } from '../../src/cloud.ts'
 import type { CloudDeps } from '../app.ts'
+import { allow } from '../auth.ts'
 import type { Queryable } from '../db.ts'
-import { notFound } from '../errors.ts'
+import { HttpError, notFound } from '../errors.ts'
 
 // Suites: named, ordered lists of a project's tests. A member pins a published version or, without
 // one, follows the test's latest version when a run is scoped (see #21).
@@ -33,6 +34,12 @@ async function load(db: Queryable, project: string, id?: string): Promise<Suite[
 }
 
 async function setMembers(db: Queryable, project: string, suite: string, body: Suite['tests']) {
+  // A deleted test (#28) is refused like one that does not exist.
+  const deleted = await db.query(
+    'SELECT 1 FROM tests WHERE project_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NOT NULL',
+    [project, body.map((m) => m.test)],
+  )
+  if (deleted.length) throw new HttpError(400, 'Unknown test or version')
   await db.query('DELETE FROM suite_tests WHERE suite_id = $1', [suite])
   for (const [i, m] of body.entries())
     await db.query(
@@ -52,7 +59,7 @@ export const suiteRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) =>
     return suite
   })
 
-  app.post('/suites', async (req, reply) => {
+  app.post('/suites', { preHandler: allow('tester') }, async (req, reply) => {
     const body = suiteInput.parse(req.body)
     const project = req.project.id
     const suite = await db.transaction(async (tx) => {
@@ -67,7 +74,7 @@ export const suiteRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) =>
   })
 
   /** Replace a suite's name and members. */
-  app.put('/suites/:id', async (req) => {
+  app.put('/suites/:id', { preHandler: allow('tester') }, async (req) => {
     const { id } = suiteId.parse(req.params)
     const body = suiteInput.parse(req.body)
     const project = req.project.id

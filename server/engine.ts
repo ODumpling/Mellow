@@ -1,5 +1,4 @@
 import {
-  chromium,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
@@ -10,9 +9,11 @@ import {
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { describeBrowser, launchBrowser, runArgs } from './browser.ts'
 import {
   address,
   type Candidate,
+  type Dropped,
   type Frame,
   type PickerState,
   type Run,
@@ -31,6 +32,8 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
+import { excerpt, minSecretLength, redactText, redactUrl, snapshot } from './redact.ts'
+import { evidenceCap, failureReserve } from '../src/evidence.ts'
 
 /** Upper bounds for every wait. Steps never sleep for a fixed time. */
 export const timeouts = { step: 3500, navigation: 15000 }
@@ -110,7 +113,10 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
 /**
  * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
- * `vars`. Check request steps read the requests captured so far in `requests`.
+ * `vars`. Check request steps read the requests captured so far from `requests`, matched on their
+ * unredacted origin and path (`raw`) and shown by their recorded, redacted `url`. A value typed into a sensitive field (a literal Fill value, or one with
+ * variables) is added to `secrets`, so evidence recorded from then on redacts it. Returns, for a
+ * typed step whose field was classified (`secrets` given), whether that field is sensitive.
  */
 export async function perform(
   p: Page,
@@ -118,17 +124,20 @@ export async function perform(
   base: string,
   frame?: Frame,
   vars?: Record<string, string>,
-  requests?: readonly RequestInfo[],
-) {
+  requests?: () => readonly (RequestInfo & { raw?: string })[],
+  secrets?: Set<string>,
+): Promise<{ sensitive: boolean } | undefined> {
   const deadline = Date.now() + timeouts.step
   const left = () => Math.max(1, deadline - Date.now())
   if (s.action === 'Check request') {
     if (!requests) throw Error('Request checks need request capture')
     for (;;) {
       if (p.isClosed()) throw Error('The browser closed')
-      const o = requestOutcome(s, requests, base)
-      if (o.passed || o.settled || Date.now() >= deadline)
-        return report(frame, o.expected, o.actual, o.passed)
+      const o = requestOutcome(s, requests(), base)
+      if (o.passed || o.settled || Date.now() >= deadline) {
+        report(frame, o.expected, o.actual, o.passed)
+        return
+      }
       // Re-evaluate when any request completes or fails, until the deadline.
       await Promise.race([
         p.waitForEvent('response', { timeout: left() }).catch(() => {}),
@@ -168,7 +177,8 @@ export async function perform(
         return false
       },
     )
-    return report(frame, String(expected), String(await el.count()), passed)
+    report(frame, String(expected), String(await el.count()), passed)
+    return
   }
   let el: Locator
   try {
@@ -181,12 +191,47 @@ export async function perform(
       })
     throw e
   }
+  // Typed literals count too; literal options and keys (e.g. Enter) are not secrets.
+  const typed =
+    s.action === 'Fill'
+      ? !!s.value
+      : ['Select', 'Press'].includes(s.action) && variablesIn(s.value).length > 0
+  let field: { sensitive: boolean } | undefined
+  if (secrets && typed) {
+    field = {
+      sensitive: await el.evaluate((e, q) => !!e.closest(q), sensitive).catch(() => true),
+    }
+    if (field.sensitive) {
+      secrets.add(value())
+      for (const name of variablesIn(s.value)) if (vars?.[name]) secrets.add(vars[name])
+    }
+  }
   switch (s.action) {
     case 'Click':
       await el.click({ timeout: left() })
       break
     case 'Fill':
       await el.fill(value(), { timeout: left() })
+      // fill() resolves the target again, so the page may have swapped the field meanwhile. The
+      // value counts as typed into a plain field only if the element now focused is the target
+      // and is not sensitive; anything else is treated as sensitive.
+      if (field && !field.sensitive) {
+        const plain = await el
+          .evaluate(
+            // The focused element of the target's own root, so fields in shadow roots count.
+            (e, q) =>
+              e === (e.getRootNode() as Document | ShadowRoot).activeElement && !e.closest(q),
+            sensitive,
+            // Immediate: a target the fill removed is simply not confirmed.
+            { timeout: 250 },
+          )
+          .catch(() => false)
+        if (!plain) {
+          field.sensitive = true
+          secrets!.add(value())
+          for (const name of variablesIn(s.value)) if (vars?.[name]) secrets!.add(vars[name])
+        }
+      }
       break
     case 'Select':
       await el.selectOption(value().split('\n'), { timeout: left() })
@@ -247,6 +292,7 @@ export async function perform(
       )
     }
   }
+  return field
 }
 // capture: false skips screenshots and request recording (capture-cost benchmark baseline).
 export type Control = {
@@ -272,22 +318,113 @@ export type Control = {
   contextOptions?: BrowserContextOptions
   /** Awaited before each enabled step executes, e.g. to record durably that execution began. */
   beforeStep?: (s: Step) => Promise<void>
+  /** Secret values (e.g. resolved cloud secrets) redacted from all evidence and masked in
+   * screenshots. Values typed into sensitive fields are added while the run executes. */
+  secrets?: string[]
+  /** Response body excerpts, off by default: only requests whose URL (origin and path, relative
+   * to the environment URL or absolute) starts with one of `urls`, approved explicitly for this
+   * run, keep a redacted text excerpt of at most `maxChars` (default 1000, at most 4000). */
+  bodyExcerpts?: { urls: string[]; maxChars?: number }
 }
-export async function execute(r: Run, ctrl: Control, dir: string, save: () => void) {
+
+/**
+ * Evidence budget of one attempt in bytes: screenshots, request records and body excerpts. Optional
+ * evidence stops at `cap - reserve`: approved excerpts are dropped first (past 80% of that), then
+ * screenshots are taken every other step (past 90%), then none. Request records stop at
+ * `cap - reserve / 2`. The rest is for the failed step's screenshot, so it is always kept.
+ */
+export const budget = { cap: evidenceCap, reserve: failureReserve }
+/** Bytes a request record may take once saved (URL plus every other field at its longest). */
+const recordCost = (url: string) => url.length + 360
+
+// Form fields are always masked in screenshots, in every frame, and so are sensitive elements.
+const masked = 'input, textarea, [contenteditable=true], ' + sensitive
+// Content whose text cannot be inspected, masked whole once the run has known secrets.
+const opaque = 'canvas, embed, object'
+
+/**
+ * Screenshot masks: form fields, sensitive elements and any text showing a secret, in every
+ * frame, and canvases and embedded objects once there are secrets. Undefined when safe masking
+ * cannot be established: a frame cannot be inspected, or a secret still shows in visible text
+ * outside every mask (e.g. broken by a space, which no text match finds). The image is then
+ * withheld.
+ */
+async function masks(p: Page, secrets: Set<string>) {
+  const values = [...secrets].filter((v) => v.trim().length >= minSecretLength)
+  const flat = values.map((v) => v.replace(/\s+/g, '').toLowerCase())
+  const list: Locator[] = []
+  for (const f of p.frames()) {
+    let cover = f.locator(masked)
+    for (const v of values) cover = cover.or(f.getByText(v))
+    if (values.length) cover = cover.or(f.locator(opaque))
+    list.push(cover)
+    if (!values.length) continue
+    // Visible text outside the masked elements, without whitespace. No named helpers: page
+    // functions cannot reference code outside them.
+    const exposed = await cover
+      .evaluateAll((els, vs) => {
+        const skip = ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']
+        const walk = document.createTreeWalker(document.body ?? document, NodeFilter.SHOW_TEXT)
+        let text = ''
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const parent = n.parentElement
+          if (!parent || skip.includes(parent.tagName) || !parent.checkVisibility()) continue
+          if (!els.some((e) => e.contains(n))) text += (n as Text).data
+        }
+        text = text.replace(/\s+/g, '').toLowerCase()
+        return vs.some((v) => text.includes(v))
+      }, flat)
+      .catch(() => true)
+    if (exposed) return undefined
+  }
+  return list
+}
+export async function execute(r: Run, ctrl: Control, dir: string, persist: () => void) {
   // Step active for new requests: -1 is setup, frames.length after the loop is teardown.
   let i = -1,
     bytes = 0,
     closing = false
+  // Evidence left out under the budget, counted on the run and on the step it belonged to.
+  const optional = budget.cap - budget.reserve
+  function drop(kind: keyof Dropped, step = i) {
+    r.dropped ??= { images: 0, excerpts: 0, requests: 0 }
+    r.dropped[kind]++
+    r.truncated = true
+    const f = r.frames[step]
+    if (f && kind === 'excerpts') f.excerptsOmitted = (f.excerptsOmitted ?? 0) + 1
+    if (f && kind === 'requests') f.requestsOmitted = (f.requestsOmitted ?? 0) + 1
+    if (f && kind === 'images') f.imageOmitted = true
+  }
   const pending = new Map<Request, RequestInfo>()
+  // Unredacted origin and path of each recorded request, in memory only, for Check request.
+  const rawUrls = new WeakMap<RequestInfo, string>()
   const seen = new Set<string>()
+  // Everything recorded below is redacted as it is recorded (server/redact.ts).
+  const secrets = new Set(ctrl.secrets?.filter(Boolean))
+  const clean = (text: string) => redactText(text, secrets)
+  // Steps execute from `test`; the run saves only a redacted snapshot of it, rescrubbed on every
+  // save as secrets become known, with the IDs of the steps redaction changed. Literal Fill values
+  // are withheld until typed into a field classified as not sensitive (`shown`).
+  let test = r.test
+  const shown = new Set<string>()
+  const save = () => {
+    const saved = snapshot(test, secrets, shown)
+    r.test = saved.test
+    r.redactedSteps = saved.redactedSteps
+    persist()
+  }
+  const excerpts: Promise<void>[] = []
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
   try {
+    // The runner consumes the same validated definition the editor saves.
+    const { steps } = (test = { ...test, ...parseDefinition(test) })
     r.status = 'Running'
     save()
-    // The runner consumes the same validated definition the editor saves.
-    const { steps } = (r.test = { ...r.test, ...parseDefinition(r.test) })
-    const browser = ctrl.shared ?? (ctrl.browser = await chromium.launch())
+    const approved = (ctrl.bodyExcerpts?.urls ?? []).map((u) => redactUrl(address(r.env.url, u)))
+    const browser = ctrl.shared ?? (ctrl.browser = await launchBrowser({ args: runArgs }))
+    const { name, version } = describeBrowser(browser)
+    r.browser = { name, version }
     if (ctrl.cancel) return
     const context = (ctrl.context = await browser.newContext({
       viewport: { width: 1100, height: 680 },
@@ -300,14 +437,13 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     const p = await context.newPage()
     p.setDefaultTimeout(timeouts.step)
     p.on('request', (req) => {
-      if (r.requests.length >= 2000) {
-        r.truncated = true
-        return
-      }
-      const u = new URL(req.url())
+      const url = redactUrl(req.url(), secrets)
+      if (r.requests.length >= 2000 || bytes + recordCost(url) > budget.cap - budget.reserve / 2)
+        return drop('requests')
+      bytes += recordCost(url)
       const row: RequestInfo = {
         id: r.requests.length,
-        url: (u.origin + u.pathname).slice(0, 500),
+        url,
         start: now(),
         method: req.method(),
         origin: i,
@@ -315,6 +451,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       }
       pending.set(req, row)
       r.requests.push(row)
+      try {
+        const u = new URL(req.url())
+        rawUrls.set(row, u.origin + u.pathname)
+      } catch {}
     })
     p.on('response', (res) => {
       const item = pending.get(res.request())
@@ -335,10 +475,33 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       } else {
         item.end = now()
         item.status ??= 0
-        if (failure) item.failure = failure.slice(0, 200)
+        if (failure) item.failure = clean(failure).slice(0, 200)
       }
     }
-    p.on('requestfinished', (req) => finish(req))
+    /** A redacted excerpt of an approved response body (Control.bodyExcerpts). */
+    async function bodyExcerpt(req: Request, item: RequestInfo) {
+      const res = await req.response()
+      if (!res) return
+      const body = (await res.body()).subarray(0, 64 * 1024).toString('utf8')
+      const text = excerpt(
+        body,
+        res.headers()['content-type'] ?? '',
+        secrets,
+        ctrl.bodyExcerpts?.maxChars,
+      )
+      if (text === undefined) return
+      // Optional: the first evidence dropped as the attempt nears its cap.
+      const size = Buffer.byteLength(JSON.stringify(text))
+      if (bytes + size > optional * 0.8) return drop('excerpts', item.origin)
+      bytes += size
+      item.excerpt = text
+    }
+    p.on('requestfinished', (req) => {
+      const item = pending.get(req)
+      finish(req)
+      if (item && approved.some((a) => item.url.startsWith(a)))
+        excerpts.push(bodyExcerpt(req, item).catch(() => {}))
+    })
     p.on('requestfailed', (req) => finish(req, req.failure()?.errorText || 'Failed'))
     if (ctrl.capture === false)
       for (const e of ['request', 'response', 'requestfinished', 'requestfailed'] as const)
@@ -373,32 +536,52 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
       r.frames.push(frame)
       save()
       try {
-        await perform(p, s, r.env.url, frame, ctrl.variables, r.requests)
+        const requests = () => r.requests.map((q) => ({ ...q, raw: rawUrls.get(q) }))
+        const field = await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
+        if (s.action === 'Fill' && field && !field.sensitive) shown.add(s.id)
       } catch (e) {
-        if (!ctrl.cancel) frame.error = (e as Error).message.split('\n')[0].slice(0, 300)
+        if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
       }
+      if (frame.expected !== undefined) frame.expected = clean(frame.expected)
+      if (frame.actual !== undefined) frame.actual = clean(frame.actual)
       frame.end = now()
       if (ctrl.cancel) {
         frame.interrupted = true
         break
       }
-      if (ctrl.capture !== false)
+      // Near the cap, screenshots after passing steps are taken every other step. The failed
+      // step's screenshot may use the reserve, retried at a lower quality if it does not fit.
+      if (
+        ctrl.capture !== false &&
+        !frame.error &&
+        bytes > optional * 0.9 &&
+        r.frames[i - 1]?.image
+      )
+        drop('images')
+      else if (ctrl.capture !== false)
         try {
-          const img = await p.screenshot({
-            type: 'jpeg',
-            quality: 62,
-            timeout: 2000,
-            mask: [p.locator('input, textarea, [contenteditable=true]')],
-            maskColor: '#c9cdd9',
-          })
-          const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
-          if (seen.has(hash)) frame.image = hash
-          else if (bytes + img.length < (frame.error ? 10 : 9) * 1024 * 1024) {
-            writeFileSync(join(dir, hash), img)
-            seen.add(hash)
-            bytes += img.length
-            frame.image = hash
-          } else r.truncated = true
+          const mask = await masks(p, secrets)
+          if (!mask) frame.imageWithheld = true
+          else
+            for (const quality of frame.error ? [62, 30] : [62]) {
+              const img = await p.screenshot({
+                type: 'jpeg',
+                quality,
+                timeout: 2000,
+                mask,
+                maskColor: '#c9cdd9',
+              })
+              const hash = createHash('sha256').update(img).digest('hex') + '.jpg'
+              if (seen.has(hash)) frame.image = hash
+              else if (bytes + img.length <= (frame.error ? budget.cap : optional)) {
+                writeFileSync(join(dir, hash), img)
+                seen.add(hash)
+                bytes += img.length
+                frame.image = hash
+              }
+              if (frame.image) break
+            }
+          if (mask && !frame.image) drop('images')
         } catch {
           r.truncated = true
         }
@@ -414,10 +597,11 @@ export async function execute(r: Run, ctrl: Control, dir: string, save: () => vo
     }
     r.status = 'Passed'
   } catch (e) {
-    r.error = (e as Error).message.split('\n')[0]
+    r.error = clean((e as Error).message.split('\n')[0])
     r.status = 'Failed'
   } finally {
     i = r.frames.length
+    await Promise.allSettled(excerpts)
     closing = true
     await ctrl.context?.close().catch(() => {})
     if (!ctrl.shared) await ctrl.browser?.close().catch(() => {})
@@ -447,7 +631,7 @@ export async function record(
   headless = false,
   ctrl: Recorder = {},
 ) {
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await browser.newPage()
     // Navigating while paused leaves the page somewhere the recorded steps never went:
@@ -555,7 +739,7 @@ export async function openPicker(
   const s = steps[index]
   if (index !== steps.length && (!s || isPageStep(s)))
     throw Error('Choose a step that targets an element')
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await replay(browser, base, steps, index, 'the picker opened', vars)
     let latest = 0
@@ -610,7 +794,7 @@ export async function openInspector(
   vars?: Record<string, string>,
 ) {
   if (!steps[index]) throw Error('Choose a step')
-  const browser = await chromium.launch({ headless })
+  const browser = await launchBrowser({ headless })
   try {
     const p = await replay(browser, base, steps, index, 'the browser opened', vars)
     await pageScripts(p, ['highlight.js'])

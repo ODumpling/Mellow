@@ -4,14 +4,18 @@ import Fastify from 'fastify'
 import { chromium } from 'playwright'
 import { execFile } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
+import { loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
+import { buildBundle } from '../cloud/bundle.ts'
+import { summary } from '../cloud/worker.ts'
+import { configureBrowsers } from '../server/browser.ts'
 import { execute } from '../server/engine.ts'
 import { journey, reference } from '../server/reference.ts'
 import type { Run } from '../src/model.ts'
 import { SCHEMA_VERSION } from '../src/definition.ts'
+import { describeMachine, machine, markdown, median, p95 } from './machine.ts'
 
 const KB = 1024,
   MB = KB * KB
@@ -29,20 +33,15 @@ export type Attempt = {
   metaGzipBytes: number
   evidenceBytes: number
   uploadBytes: number
+  /** What a cloud worker records for the attempt: the step summary on attempts.result (JSON). */
+  summaryBytes: number
+  /** The detailed evidence bundle (cloud/bundle.ts): gzipped request chunks, images and index.
+   * Uploaded for a failed attempt, and for a passing one only in a diagnostic run. */
+  bundleBytes: number
   nodeRssPeak: number
   browserRssPeak: number
   tempPeak: number
 }
-
-const median = (xs: number[]) => quantile(xs, 0.5)
-function quantile(xs: number[], q: number) {
-  const s = [...xs].sort((a, b) => a - b)
-  if (!s.length) return NaN
-  const at = (s.length - 1) * q,
-    lo = Math.floor(at)
-  return s[lo] + (s[Math.ceil(at)] - s[lo]) * (at - lo)
-}
-const p95 = (xs: number[]) => quantile(xs, 0.95)
 
 function size(path: string): number {
   try {
@@ -138,6 +137,7 @@ async function attempt(
   const images = readdirSync(dir).filter((f) => f.endsWith('.jpg'))
   const imageBytes = images.reduce((n, f) => n + size(join(dir, f)), 0)
   tempPeak = Math.max(tempPeak, size(dir))
+  const bundle = capture ? buildBundle(run, dir) : undefined
   rmSync(dir, { recursive: true, force: true })
   const meta = Buffer.from(JSON.stringify(run))
   const metaGzipBytes = gzipSync(meta).length
@@ -155,6 +155,8 @@ async function attempt(
     metaGzipBytes,
     evidenceBytes: imageBytes + meta.length,
     uploadBytes: imageBytes + metaGzipBytes,
+    summaryBytes: Buffer.byteLength(JSON.stringify(summary(run))),
+    bundleBytes: bundle ? bundle.bytes + Buffer.byteLength(JSON.stringify(bundle.index)) : 0,
     nodeRssPeak,
     browserRssPeak,
     tempPeak,
@@ -170,15 +172,10 @@ export async function bench({
   const app = Fastify()
   await app.register(reference)
   const origin = await app.listen({ port: 0, host: '127.0.0.1' })
+  // Measure Playwright's Chromium, as recorded results do, never an installed Chrome.
+  configureBrowsers({ override: 'managed' })
   const probe = await chromium.launch()
-  const machine = {
-    cpu: cpus()[0]?.model ?? 'unknown',
-    cores: cpus().length,
-    memoryGB: Math.round(totalmem() / 1024 ** 3),
-    os: platform() + ' ' + release(),
-    node: process.version,
-    chromium: probe.version(),
-  }
+  const m = machine(probe.version())
   await probe.close()
   const attempts: Attempt[] = []
   try {
@@ -200,23 +197,30 @@ export async function bench({
     await app.close()
     rmSync(root, { recursive: true, force: true })
   }
-  return { machine, trials, warmup, attempts, summary: summarise(attempts) }
+  return { machine: m, trials, warmup, attempts, summary: summarise(attempts) }
 }
 
 function summarise(attempts: Attempt[]) {
   const pick = (variant: Attempt['variant'], capture: boolean) =>
     attempts.filter((a) => a.variant === variant && a.capture === capture)
-  const overhead = (variant: Attempt['variant']) => {
+  const paired = (variant: Attempt['variant']) => {
     const on = pick(variant, true),
       off = pick(variant, false)
-    return median(on.map((a, i) => (a.ms - off[i].ms) / off[i].ms)) * 100
+    return on.map((a, i) => ((a.ms - off[i].ms) / off[i].ms) * 100)
   }
+  const overhead = (variant: Attempt['variant']) => median(paired(variant))
   const failOn = pick('failing', true),
     passOn = pick('passing', true),
     all = attempts
   return {
     overheadPct: overhead('failing'),
     passingOverheadPct: overhead('passing'),
+    overheadP95: p95(paired('failing')),
+    passingSummary: median(passOn.map((a) => a.summaryBytes)),
+    passingSummaryMax: Math.max(...passOn.map((a) => a.summaryBytes)),
+    passingBundle: median(passOn.map((a) => a.bundleBytes)),
+    failedBundleP95: p95(failOn.map((a) => a.bundleBytes)),
+    failedBundleMax: Math.max(...failOn.map((a) => a.bundleBytes)),
     ms: {
       failingOn: median(failOn.map((a) => a.ms)),
       failingOff: median(pick('failing', false).map((a) => a.ms)),
@@ -236,7 +240,6 @@ function summarise(attempts: Attempt[]) {
     failedEvidenceP95: p95(failOn.map((a) => a.evidenceBytes)),
     failedEvidenceMax: Math.max(...failOn.map((a) => a.evidenceBytes)),
     failedImages: median(failOn.map((a) => a.images)),
-    uploadFailedP95: p95(failOn.map((a) => a.uploadBytes)),
     uploadPassing: median(passOn.map((a) => a.uploadBytes)),
     nodeRssPeak: Math.max(...all.map((a) => a.nodeRssPeak)),
     browserRssOn: median(attempts.filter((a) => a.capture).map((a) => a.browserRssPeak)),
@@ -259,45 +262,35 @@ export function table(r: Awaited<ReturnType<typeof bench>>) {
     [
       'Median execution overhead (paired, failing journey)',
       '≤ 10%',
-      `${s.overheadPct.toFixed(1)}% (${Math.round(s.ms.failingOn)} vs ${Math.round(s.ms.failingOff)} ms)`,
+      `${s.overheadPct.toFixed(1)}% (${Math.round(s.ms.failingOn)} vs ${Math.round(s.ms.failingOff)} ms); paired p95 ${s.overheadP95.toFixed(1)}%`,
       pass(s.overheadPct <= 10),
     ],
     [
-      'Passing evidence uploaded per test (images + gzip run JSON)',
+      'Passing evidence uploaded per test (step summary JSON on attempts.result)',
       '≤ 100 KB',
-      `${kb(s.uploadPassing)} median, ${kb(s.uploadPassingMax)} max (${s.passingImages} images; ${kb(s.passingEvidence)} stored)`,
-      pass(s.uploadPassingMax <= 100 * KB),
+      `${kb(s.passingSummary)} median, ${kb(s.passingSummaryMax)} max (no images or request records)`,
+      pass(s.passingSummaryMax <= 100 * KB),
     ],
     [
-      'Failed evidence per test, p95',
+      'Failed evidence uploaded per test, p95 (bundle: gzip request chunks, images, index)',
       '≤ 5 MB',
-      `${mb(s.failedEvidenceP95)} (${s.failedImages} images)`,
-      pass(s.failedEvidenceP95 <= 5 * MB),
+      `${mb(s.failedBundleP95)} (${s.failedImages} images; ${mb(s.failedEvidenceP95)} on the worker)`,
+      pass(s.failedBundleP95 <= 5 * MB),
     ],
     [
       'Failed evidence per test, max',
       '≤ 10 MB hard cap',
-      mb(s.failedEvidenceMax),
-      pass(s.failedEvidenceMax <= 10 * MB),
+      `${mb(s.failedBundleMax)} uploaded, ${mb(s.failedEvidenceMax)} on the worker`,
+      pass(Math.max(s.failedBundleMax, s.failedEvidenceMax) <= 10 * MB),
     ],
     [
       'Failed step visible on cold report load',
       '< 2 s p95 at 20 Mbps, 50 ms',
-      'not measured: this harness measures capture, not report navigation over a shaped network',
+      'see npm run bench:report',
       'n/a',
     ],
-    [
-      'Move to prefetched adjacent step',
-      '< 100 ms p95',
-      'not measured: this harness does not measure report navigation latency',
-      'n/a',
-    ],
-    [
-      'Local app ready to edit',
-      '< 3 s on reference laptop',
-      'not measured: no agreed reference laptop; Electron start is outside this harness',
-      'n/a',
-    ],
+    ['Move to prefetched adjacent step', '< 100 ms p95', 'see npm run bench:report', 'n/a'],
+    ['Local app ready to edit', '< 3 s on reference laptop', 'see npm run bench:report', 'n/a'],
   ]
   const info = [
     ['Measurement', 'Value'],
@@ -311,10 +304,11 @@ export function table(r: Awaited<ReturnType<typeof bench>>) {
       `${s.passingOverheadPct.toFixed(1)}% (${Math.round(s.ms.passingOn)} vs ${Math.round(s.ms.passingOff)} ms)`,
     ],
     [
-      'Upload volume (images + gzip run JSON)',
-      `failed p95 ${mb(s.uploadFailedP95)}, passing ${kb(s.uploadPassing)}`,
+      'Passing attempt in full (images + gzip run JSON, as the local app keeps it)',
+      `${kb(s.uploadPassing)} median, ${kb(s.uploadPassingMax)} max (${s.passingImages} images; ${kb(s.passingEvidence)} stored)`,
     ],
-    ['Passing summary only (gzip run JSON, no images)', kb(s.passingMetaGzip)],
+    ['Passing attempt of a diagnostic run (bundle, uploaded on request)', kb(s.passingBundle)],
+    ['Passing run JSON without images, gzip', kb(s.passingMetaGzip)],
     ['Worker Node RSS peak', mb(s.nodeRssPeak)],
     [
       'Chromium RSS peak (process tree, ps)',
@@ -326,11 +320,16 @@ export function table(r: Awaited<ReturnType<typeof bench>>) {
     ],
     ['Evidence upload time', 'not measured: no object storage or upload path exists locally'],
     ['Cost per 1,000 attempts', 'not measured: no cloud worker pricing'],
+    [
+      'Load average at start / end',
+      `${m.load.join(' ')} / ${loadavg()
+        .map((n) => n.toFixed(1))
+        .join(' ')}`,
+    ],
   ]
-  const md = (t: string[][]) =>
-    [t[0], t[0].map(() => '---'), ...t.slice(1)].map((r) => '| ' + r.join(' | ') + ' |').join('\n')
+  const md = markdown
   return [
-    `Machine: ${m.cpu}, ${m.cores} cores, ${m.memoryGB} GB, ${m.os}, Node ${m.node}, Chromium ${m.chromium}`,
+    `Machine: ${describeMachine(m)}`,
     `Trials: ${r.trials} paired (+${r.warmup} warm-up discarded), order alternated per pair`,
     '',
     md(rows),

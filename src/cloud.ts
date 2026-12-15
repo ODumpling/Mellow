@@ -27,10 +27,87 @@ export const suiteInput = z.object({
 })
 export type Suite = z.infer<typeof suiteInput> & { id: string; created: number; updated: number }
 
+/** Project roles, least to most. Each includes the ones before it: viewers inspect reports, testers
+ * also author and run tests, admins also manage environments, access and retention. */
+export const roles = ['viewer', 'tester', 'admin'] as const
+export type Role = (typeof roles)[number]
+/** True when `role` grants at least what `min` does. */
+export const atLeast = (role: Role, min: Role) => roles.indexOf(role) >= roles.indexOf(min)
+
+/** Days a project keeps detailed evidence and summaries (runs, attempts and their step results).
+ * In deployment defaults, 0 keeps that kind of record. */
+export type RetentionDays = { evidenceDays: number; summaryDays: number }
+/** `GET /v1/retention`: what applies, the project's own days (null follows the default) and the
+ * deployment defaults. */
+export type RetentionSettings = RetentionDays & {
+  project: { evidenceDays: number | null; summaryDays: number | null }
+  defaults: RetentionDays
+}
+const retentionDays = z.number().int().min(1).max(3650).nullable()
+/** `PUT /v1/retention`: a project's own days; null follows the deployment default. */
+export const retentionInput = z
+  .object({ evidenceDays: retentionDays, summaryDays: retentionDays })
+  .strict()
+/** `POST /v1/purge`: runs to remove now, with their attempts, summaries and evidence. */
+export const purgeInput = z.object({ runIds: z.array(z.uuid()).min(1).max(100) }).strict()
+/** One logged purge: who removed which runs. */
+export type Purge = {
+  id: string
+  user: string | null
+  runIds: string[]
+  attempts: number
+  objects: number
+  created: number
+}
+
+/** A project member as admins see them. `email` is null for token-only users. */
+export type CloudMember = {
+  userId: string
+  email: string | null
+  name: string
+  role: Role
+  added: number
+}
+/** Who an API token acts for: `GET /v1/me`. */
+export type CloudMe = {
+  user: { id: string; email: string | null; name: string }
+  project: { id: string; name: string }
+  role: Role
+}
+export const signIn = z.object({
+  email: z.email().trim().toLowerCase(),
+  password: z.string().min(1).max(200),
+  /** Project to sign in to. Optional when the user belongs to exactly one. */
+  project: z.uuid().optional(),
+})
+
+/** Link to one step of a cloud attempt's report, opened by the desktop app for members of the
+ * attempt's project: `#cloud/runs/<run>/attempts/<attempt>/steps/<step id>`. */
+export type StepLink = { runId: string; attemptId: string; stepId: string }
+const uuidPattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const stepLinkPattern = new RegExp(
+  `^#cloud/runs/(${uuidPattern})/attempts/(${uuidPattern})/steps/([^/]{1,100})$`,
+  'i',
+)
+export const stepLinkHash = (l: StepLink) =>
+  '#cloud/runs/' + l.runId + '/attempts/' + l.attemptId + '/steps/' + encodeURIComponent(l.stepId)
+export function parseStepLink(hash: string): StepLink | undefined {
+  const m = stepLinkPattern.exec(hash)
+  if (!m) return undefined
+  try {
+    return { runId: m[1], attemptId: m[2], stepId: decodeURIComponent(m[3]) }
+  } catch {
+    return undefined
+  }
+}
+
 /** Cloud connection as the desktop service reports it. The token itself never reaches the UI. */
 export type CloudStatus = {
   url?: string
   project?: string
+  /** Who the token acts for and their role on the project. */
+  user?: string
+  role?: Role
   /** Where the token is kept, e.g. "macOS Keychain (Electron safeStorage)". */
   store: string
   /** False for the plain-file and in-memory fallbacks used outside Electron. */
