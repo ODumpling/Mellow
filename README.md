@@ -26,7 +26,7 @@ The standalone desktop and web workspaces are separate by default. Set `PORT` to
 1. Leave **Demo · Staging** selected. Run **Add a notebook to the basket**. This built-in shop intentionally rejects the basket request.
 2. The report opens on the failed count check. Its network panel shows the slow **500 POST** basket request completing while the check waited, with a link to the click step that started it. Play, pause, stop or drag the slider to review recorded images without executing any actions.
 3. Choose **Demo · Fixed** at the top and select **Run on Demo · Fixed**. The same test should now pass. Open **Runs** to compare the two attempts.
-4. **Rerun original** executes a fresh test with the saved definition and environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
+4. **Rerun original** executes the same test version (or draft snapshot) again with the same environment. Live runs make real requests and can change application data. Stopping cannot undo completed actions.
 
 ## Create your own test
 
@@ -44,6 +44,29 @@ Every step waits for its condition for at most 3.5 seconds (15 seconds for **Ope
 
 Values of Fill, Select, Press and Check text steps can refer to environment variables with `{{name}}`. Names use letters, digits and `_`. Write `\{{` for a literal `{{`. Choose the braces button next to a value to turn it into a variable: the typed value moves to the selected environment unless that environment already defines the variable or is built in. Edit variables under **Environments**, one `name=value` per line. A run reads them from its environment when it starts, so a rerun uses the environment's current values. A step that refers to an unset variable fails with its name. Variable values are stored as plain text in the local workspace and are never saved in test definitions or run snapshots. There is no secret vault yet.
 
+## Drafts and published versions
+
+Edits in the editor autosave as a draft shortly after each change. There is no Save button. A draft that fails validation, such as a step without a target, shows the reason and is not saved until it is fixed. Leaving the editor saves pending edits first.
+
+**Publish** asks for a change summary, shows the step differences from the latest version and creates the next numbered version. Published versions never change. Editing a published test starts a new draft based on that version, shown as **Draft based on v2** in the editor. **Discard draft** in the publish dialog resets the draft to the latest version. **Published versions** under the steps lists every version with its summary and compares any of them with the draft.
+
+| Action                          | Executes                                                                           |
+| ------------------------------- | ---------------------------------------------------------------------------------- |
+| **Run** in the library          | The latest published version. A test that has never been published runs its draft. |
+| **Run all**, **Retry failures** | As **Run**. Retries repeat the version of the failed run.                          |
+| **Run draft** in the editor     | The current draft, after saving it.                                                |
+| **Rerun original**              | Exactly what the original run executed.                                            |
+
+Each run records what it executed, shown in the run list and report as `v3`, `Draft from v2` or `Draft`. Runs from before publishing existed show their revision, such as `rev 4`.
+
+Two windows can edit the same test, for example Electron connected to the web dashboard. When the draft changed in another window, or a newer version was published after your draft's base version, Mellow stops autosaving or publishing and opens a conflict dialog. Nothing is overwritten. The dialog shows a step-level diff of your draft against the latest version (or the draft saved elsewhere), matched by stable step ID and marking steps as added, removed, changed or moved. You can then:
+
+- **Save as copy**: keep your draft as a separate unpublished test named "… copy" and continue editing it. The original is untouched.
+- **Load latest** (draft changed elsewhere): discard your unsaved edits and load the stored draft.
+- **Publish as vN** (newer version published): after reviewing the differences, publish your draft on top of the latest version. The latest version stays in the history.
+
+Workspaces from earlier versions upgrade on start: each valid test's current definition becomes published v1 with the summary "Initial version", and existing runs of that exact revision are recorded as runs of v1. Built-in examples also start as v1.
+
 ## Run tests
 
 **Run all** queues the tests shown in the library. **Retry failures** retries the most recent failed result per test and environment within the current filter. Live pause takes effect between steps. While paused, step once, resume or stop. Review controls operate independently of live execution.
@@ -58,15 +81,15 @@ Values of Fill, Select, Press and Check text steps can refer to environment vari
 
 ## Organise the library
 
-Search the library by name and filter by folder, tag and last result. Filters combine and are saved in the workspace, so they return after a restart. **Last result** is the latest passed or failed run of the current test revision on the selected environment. Queued, running and cancelled runs do not count, and editing a test resets it to **Never run**.
+Search the library by name and filter by folder, tag and last result. Filters combine and are saved in the workspace, so they return after a restart. **Last result** is the latest passed or failed run of the latest published version on the selected environment (or of the current draft revision for a never-published test). Queued, running, cancelled and draft runs do not count, and publishing a new version resets it to **Never run**.
 
-Each row offers these actions. Folder, tags and archive state do not create a new test revision, while renaming does.
+Each row shows the step count and publishing state: `v3`, `v3 · draft changes` or `Unpublished draft`. Each row offers these actions. Folder, tags and archive state do not create a new test revision, while renaming changes the draft. Publish to use the new name in runs.
 
 | Action                        | Result                                                                                                                                       |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Folder and tags               | Assign one folder and comma-separated tags.                                                                                                  |
 | Rename                        | Change the name.                                                                                                                             |
-| Duplicate                     | Create an independent copy named "… copy" with new step IDs, the same folder and tags, and no run history.                                   |
+| Duplicate                     | Create an independent unpublished copy named "… copy" with new step IDs, the same folder and tags, and no run history or versions.           |
 | Archive                       | Hide the test from the library, **Run all** and **Retry failures**. Queued runs are cancelled. Open **Archived** to restore it.              |
 | Delete permanently (archived) | Type the test name to confirm. The test can no longer run or be rerun from a report, and queued runs are cancelled. Existing reports remain. |
 
@@ -81,7 +104,7 @@ Suites do not exist yet. Deleted tests are excluded from every future run.
 
 ## Storage and scope
 
-- Tests are versioned JSON definitions (`schema` 3, see [src/definition.ts](src/definition.ts)) shared by the editor and runner. Element targets are structured, for example `{ "by": "role", "role": "button", "value": "Add to basket" }`, and step values may contain `{{name}}` variable references. Every step has a stable ID that survives edits and reorders, and each report frame records the ID of the step it ran. Definitions are validated when loaded, saved and run. Workspaces from earlier versions upgrade automatically on start, keeping test order, revisions and run history. Schema 1 added stable step IDs. Schema 2 made values templates, so existing `{{` in values becomes the literal `\{{`. Schema 3 replaced string targets with structured ones that keep their meaning: `css=…`, `#id`, `.class`, `[attr]` and `//xpath` become CSS selector targets and other text becomes a **Text, label or button** target.
+- Tests are versioned JSON definitions (`schema` 3, see [src/definition.ts](src/definition.ts)) shared by the editor and runner. Element targets are structured, for example `{ "by": "role", "role": "button", "value": "Add to basket" }`, and step values may contain `{{name}}` variable references. Every step has a stable ID that survives edits and reorders, and each report frame records the ID of the step it ran. Definitions are validated when loaded, saved and run. Workspaces from earlier versions upgrade automatically on start, keeping test order, revisions and run history. Schema 1 added stable step IDs. Schema 2 made values templates, so existing `{{` in values becomes the literal `\{{`. Schema 3 replaced string targets with structured ones that keep their meaning: `css=…`, `#id`, `.class`, `[attr]` and `//xpath` become CSS selector targets and other text becomes a **Text, label or button** target. A stored test holds the autosaved draft and its edit revision. Published versions live in a separate insert-only `versions` table keyed by test and number, which refuses updates and replacements (see [server/publishing.ts](server/publishing.ts)). Each version is a complete definition with its number, change summary, base version and source revision, so it can sync to the cloud service later.
 - React and TypeScript power both interfaces. Electron runs the Fastify service in a utility process. A single in-memory queue drives Playwright Chromium with a fresh browser per attempt. SQLite stores definitions, environments, run snapshots and request metadata. Interrupted runs are marked cancelled on restart.
 - Report playback uses compressed, deduplicated JPEG images after actions. The image budget is 10 MiB per attempt with 1 MiB reserved for failure evidence. Up to 2,000 requests are tracked per run with method, URL, resource type, status or failure and Content-Length size. Each request belongs to the step active when it started and appears as in flight or completed in later steps it overlaps. Setup and teardown requests are grouped separately. Failed and slow (1s or more) requests sort first. Repeated polling (same method and URL three or more times in a step) and static assets are collapsed. Unfinished requests show as pending while the run is live and interrupted afterwards. Request durations run to the response headers, because Chromium does not report completion for bodies the page never reads. Request timing shows overlap across steps and does not establish causation. No video or request bodies are recorded.
 - A report opens from a small per-attempt index (`/api/runs/:id/index`) with step timings, errors, image names and request counts. It loads the failed step's requests and image first, prefetches the neighbouring steps and fetches others from `/api/runs/:id/steps/:scope` when selected.

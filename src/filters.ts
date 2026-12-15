@@ -19,18 +19,22 @@ export const filters = z.object({
 export type Filters = z.infer<typeof filters>
 export const noFilters: Filters = filters.parse({})
 
-/** Latest run of this test revision on the environment, including queued or cancelled runs. Runs are newest first. */
-export const latestRun = (t: Test, runs: Summary[], env?: string) =>
-  runs.find((r) => r.test.id === t.id && r.test.version === t.version && r.env.id === env)
+/**
+ * Whether a run executed what **Run** executes for this test now: its latest published version,
+ * or its current draft revision while it has never been published.
+ */
+export const current = (t: Test, r: Summary) =>
+  r.test.id === t.id &&
+  (t.published ? r.published === t.published : !r.published && r.test.version === t.version)
 
-/** Latest passed or failed run of this test revision on the environment. Other states are not results. */
+/** Latest run of the current version on the environment, including queued or cancelled runs. Runs are newest first. */
+export const latestRun = (t: Test, runs: Summary[], env?: string) =>
+  runs.find((r) => current(t, r) && r.env.id === env)
+
+/** Latest passed or failed run of the current version on the environment. Other states are not results. */
 export function lastResult(t: Test, runs: Summary[], env?: string): Result {
   const r = runs.find(
-    (r) =>
-      r.test.id === t.id &&
-      r.test.version === t.version &&
-      r.env.id === env &&
-      (r.status === 'Passed' || r.status === 'Failed'),
+    (r) => current(t, r) && r.env.id === env && (r.status === 'Passed' || r.status === 'Failed'),
   )
   return r ? (r.status as Result) : 'Never run'
 }

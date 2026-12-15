@@ -75,8 +75,11 @@ test('Mellow workspace', async (t) => {
     await btn('Add step').click()
     await p.getByLabel('Action').last().selectOption('Check visible')
     await p.getByLabel('Target').last().fill('Linen notebook')
-    await btn('Save').click()
+    // Edits autosave as a draft. Leaving the editor saves pending edits.
+    await p.getByText('Draft saved').waitFor()
+    await btn('Tests').click()
     await p.getByText('Scratch').click()
+    await p.getByText('Unpublished draft').waitFor()
     const stored = async (name: string) =>
       (await api('state')).tests.find((t: { name: string }) => t.name === name)
     const before = (await stored('Scratch')).steps.map((s: Step) => s.id)
@@ -86,12 +89,12 @@ test('Mellow workspace', async (t) => {
     await p.getByTitle('Move down').first().click()
     await p.getByLabel('Action').first().selectOption('Check text')
     await p.getByLabel('Value').fill('Linen')
-    // Validation runs in the editor before saving.
+    // Validation runs in the editor: invalid drafts are reported, not saved.
     await p.getByLabel('Target').first().fill('')
-    await btn('Save').click()
-    await p.getByText('Step 1: Enter a target for every step').waitFor()
+    await p.getByText('Not saved · Step 1: Enter a target for every step').waitFor()
     await p.getByLabel('Target').first().fill('main')
-    await btn('Save').click()
+    await p.getByText('Draft saved').waitFor()
+    await btn('Tests').click()
     await p.getByText('Edited').waitFor()
     const after = await stored('Edited')
     assert.equal(after.schema, SCHEMA_VERSION)
@@ -563,7 +566,8 @@ test('Mellow workspace', async (t) => {
     await p.goto(origin)
     await p.getByText('Add a notebook to the basket').click()
     await p.getByTitle('Pause before step 3').click()
-    await btn('Save & run').waitFor()
+    await btn('Run draft').waitFor()
+    await btn('Save & debug').waitFor({ state: 'detached' })
   })
   // Sign-in fixture: the form only welcomes the user with the right password and plan.
   const login = `<!doctype html><title>Login</title><form><input id=user aria-label=User>
@@ -676,7 +680,8 @@ out.textContent=pass.value==='hunter2-secret'&&plan.value==='Team'?'Welcome '+us
         '{{username}}',
     )
     await p.getByText('Variables: username, password.').waitFor()
-    await btn('Save').click()
+    // Drafts autosave; leaving the editor saves pending edits.
+    await btn('Tests').click()
     await p.getByText('Recorded sign-in').waitFor()
     const state = await api('state')
     const stored = state.tests.find((t: { id: string }) => t.id === signIn.id)

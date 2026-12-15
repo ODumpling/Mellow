@@ -666,6 +666,92 @@ p.targetWarning {
   background: #ad2d35;
   color: white;
 }
+.draftState {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #6e6b80;
+  min-width: 0;
+}
+.draftState .chip {
+  margin: 0;
+}
+.overlay .publish {
+  width: min(640px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+}
+.publish h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.publish textarea {
+  width: 100%;
+  min-height: 70px;
+  font: inherit;
+  border: 1px solid #dfdfe9;
+  border-radius: 9px;
+  padding: 9px 13px;
+  resize: vertical;
+}
+.publish select {
+  margin-top: 14px;
+}
+.diff {
+  margin-top: 6px;
+}
+.change {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-left: 3px solid transparent;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.change b {
+  width: 20px;
+  flex: none;
+  color: #8a879b;
+}
+.change .chip {
+  white-space: nowrap;
+}
+.change.added {
+  border-color: #2b9d6f;
+  background: #f0faf5;
+}
+.change.removed {
+  border-color: #c93841;
+  background: #fff5f4;
+  text-decoration: line-through;
+}
+.change.changed {
+  border-color: #9278ef;
+  background: #f7f5ff;
+}
+.change.same {
+  color: #8a879b;
+}
+.change del {
+  color: #8a879b;
+}
+.versions {
+  margin-top: 18px;
+}
+.versions summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.version {
+  padding: 8px 0;
+  border-bottom: 1px solid #eeeef4;
+}
+.version b {
+  width: 32px;
+}
 @media (max-width: 1100px) {
   .shell {
     grid-template-columns: 175px minmax(0, 1fr);

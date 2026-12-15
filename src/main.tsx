@@ -12,7 +12,6 @@ import {
   Trash2,
   ArrowUp,
   ArrowDown,
-  Save,
   Disc,
   Square,
   Pause,
@@ -61,12 +60,14 @@ import type { Scope } from './evidence'
 import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { RequestPanel, ms } from './RequestPanel'
 import { Library } from './Library'
+import { DraftBar, Versions, useAutosave } from './Publish'
+import { ranLabel, type Listed } from './publishing'
 import { Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
 import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
 import './style.css'
 type State = {
-  tests: Test[]
+  tests: Listed[]
   envs: Env[]
   runs: Summary[]
   recording: boolean
@@ -88,7 +89,11 @@ async function api<T = any>(
     body: JSON.stringify(data),
   })
   const result = await res.json()
-  if (!res.ok) throw Error(result.message || 'Request failed')
+  if (!res.ok)
+    throw Object.assign(Error(result.message || 'Request failed'), {
+      status: res.status,
+      body: result,
+    })
   return result
 }
 // Report evidence cache for the open run: resolved step evidence, in-flight fetches and images.
@@ -206,7 +211,7 @@ function App() {
   })
   const [page, go] = useState('Tests'),
     [env, choose] = useState(''),
-    [draft, edit] = useState<Test>(),
+    [draft, edit] = useState<Listed>(),
     [run, view] = useState<ReportIndex>(),
     [error, warn] = useState(''),
     [search, filter] = useState(''),
@@ -269,6 +274,7 @@ function App() {
     set(next)
     return next
   }
+  const autosave = useAutosave(draft, edit, api)
   const guard = async (fn: () => Promise<void>) => {
     warn('')
     try {
@@ -304,14 +310,10 @@ function App() {
       clearTimeout(timer)
     }
   }, [run?.id, running, rec, picking, page])
-  function navigate(name: string) {
+  async function navigate(name: string) {
     if (rec || busy) return
-    if (
-      draft &&
-      JSON.stringify(state.tests.find((t) => t.id === draft.id)) !== JSON.stringify(draft) &&
-      !confirm('Discard unsaved changes?')
-    )
-      return
+    // Drafts autosave. Leaving saves pending edits first.
+    if (draft && !(await autosave.leave())) return
     edit(undefined)
     view(undefined)
     go(name)
@@ -319,23 +321,23 @@ function App() {
     warn('')
   }
   function openTest(t?: Test) {
-    edit(
-      t || {
-        id: '',
-        schema: SCHEMA_VERSION,
-        name: '',
-        version: 0,
-        updated: 0,
-        steps: [createStep(blank('Open'))],
-      },
-    )
+    const next = t || {
+      id: '',
+      schema: SCHEMA_VERSION,
+      name: '',
+      version: 0,
+      updated: 0,
+      steps: [createStep(blank('Open'))],
+    }
+    autosave.reset(next)
+    edit(next)
     warn('')
   }
-  async function save(close = true) {
+  /** Autosave the draft now. Breakpoints of a new test move to its saved ID. */
+  async function save() {
     if (!draft) return
-    parseDefinition(draft)
-    const t = await api<Test>('tests', draft)
-    // Breakpoints of a new test move to its saved ID. Removed steps lose theirs.
+    const t = await autosave.flush()
+    if (!t) throw Error('Make a change before running')
     const ids = new Set(t.steps.map((s) => s.id))
     if (breakpoints(draft.id).length) {
       if (!draft.id) mark('')
@@ -344,12 +346,15 @@ function App() {
         breakpoints(draft.id).filter((b) => ids.has(b)),
       )
     }
-    edit(undefined)
-    const next = await refresh()
-    if (!close) edit(next.tests.find((x) => x.id === t.id) ?? t)
     return t
   }
-  async function launch(test?: string, parent?: string, original = false, options?: RunOptions) {
+  /** Run a test's latest published version (its draft until first published), or its draft. */
+  async function launch(
+    test?: string,
+    parent?: string,
+    original = false,
+    options?: RunOptions & { draft?: boolean },
+  ) {
     if (!original && !selected) throw Error('Create an environment first')
     const result = await api<Run>('runs', {
       test,
@@ -364,16 +369,27 @@ function App() {
     await refresh()
   }
   /** Run to here: a fresh session through `steps[through]`, after a warning when it may change data. */
-  async function runToHere(steps: Step[], through: number, test?: string, parent?: string) {
+  async function runToHere(
+    steps: Step[],
+    through: number,
+    test?: string,
+    parent?: string,
+    draft = false,
+  ) {
     const original = !!parent
     if (!original && !selected) throw Error('Create an environment first')
-    const target = { test, parent, env: original ? undefined : selected.id }
+    const target = {
+      test,
+      parent,
+      env: original ? undefined : selected.id,
+      ...(draft ? { draft } : {}),
+    }
     const { risks } = await api<{ risks: Risk[] }>('risks', {
       ...target,
       through: steps[through].id,
     })
     const start = (confirmed: boolean) =>
-      launch(test, parent, original, { through: steps[through].id, confirmed })
+      launch(test, parent, original, { through: steps[through].id, confirmed, draft })
     if (!risks.length) return start(false)
     confirmRun({
       steps,
@@ -442,6 +458,7 @@ function App() {
       parseDefinition(next)
       const saved = await api<Test>('tests', next)
       await api('picker/close', {})
+      autosave.reset(saved)
       edit(saved)
       await refresh()
     })
@@ -525,31 +542,34 @@ function App() {
                 <button disabled={lock} onClick={() => navigate('Tests')}>
                   <ArrowLeft /> Tests
                 </button>
-                <div className="grow" />
-                <button
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      await save()
-                    })
-                  }
-                >
-                  <Save /> Save
-                </button>
-                <button
-                  className="primary"
-                  disabled={lock}
-                  onClick={() =>
-                    guard(async () => {
-                      const marks = breakpoints(draft.id)
-                      const t = await save()
-                      if (t) await launch(t.id, undefined, false, { breakpoints: marks })
-                    })
-                  }
-                >
-                  {breakpoints(draft.id).length ? <Bug /> : <Play />}
-                  {breakpoints(draft.id).length ? 'Save & debug' : 'Save & run'}
-                </button>
+                <DraftBar
+                  api={api}
+                  draft={draft}
+                  edit={edit}
+                  autosave={autosave}
+                  lock={lock}
+                  guard={guard}
+                  refresh={async () => {
+                    await refresh()
+                  }}
+                  runDraft={(id) => launch(id, undefined, false, { draft: true })}
+                />
+                {breakpoints(draft.id).length > 0 && (
+                  <button
+                    className="primary"
+                    disabled={lock}
+                    onClick={() =>
+                      guard(async () => {
+                        const marks = breakpoints(draft.id)
+                        const t = await save()
+                        if (t)
+                          await launch(t.id, undefined, false, { breakpoints: marks, draft: true })
+                      })
+                    }
+                  >
+                    <Bug /> Save & debug
+                  </button>
+                )}
               </div>
               <input
                 className="title"
@@ -797,8 +817,8 @@ function App() {
                           title="Run to here"
                           onClick={() =>
                             guard(async () => {
-                              const t = await save(false)
-                              if (t) await runToHere(t.steps, i, t.id)
+                              const t = await save()
+                              if (t) await runToHere(t.steps, i, t.id, undefined, true)
                             })
                           }
                         >
@@ -864,6 +884,7 @@ function App() {
                   )
                 )
               })()}
+              <Versions api={api} draft={draft} />
               <p>
                 Use test data only. Passwords and fields marked sensitive are recorded as variables.
                 Other recorded values and report snapshots may contain private information.
@@ -991,7 +1012,7 @@ function App() {
                           <div>
                             {r.test.name}
                             <label>
-                              {r.env.name} · v{r.test.version}
+                              {r.env.name} · {ranLabel(r)}
                             </label>
                           </div>
                           <Status run={r} />
@@ -1259,7 +1280,7 @@ function Report({
         <Status run={r} />
       </div>
       <p>
-        {r.env.name} · {r.env.url} · v{r.test.version} · {date(r.created)}{' '}
+        {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
         {r.duration ? ' · ' + ms(r.duration) : ''}
         {r.parent ? ' · Rerun' : ''}
         {r.debug ? ' · Debug session' : ''}

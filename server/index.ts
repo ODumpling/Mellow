@@ -15,6 +15,7 @@ import {
   upgrade,
   step,
   type Library,
+  type Publication,
   type Step,
   type Test,
 } from '../src/definition.ts'
@@ -25,6 +26,7 @@ import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks } from '../src/debugger.ts'
+import { publishing, ConflictError } from './publishing.ts'
 
 /** Built-in demo environments: read only and reset to the current origin on start. */
 const builtIn = ['demo', 'fixed', 'changed']
@@ -123,10 +125,13 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     res.header('X-Frame-Options', 'DENY').header('Cache-Control', 'no-store')
   })
   app.setErrorHandler((err: Error, _, reply) =>
-    reply
-      .code(400)
-      .send({ message: err instanceof z.ZodError ? err.issues[0].message : err.message }),
+    err instanceof ConflictError
+      ? reply.code(409).send({ message: err.message, conflict: err.conflict })
+      : reply
+          .code(400)
+          .send({ message: err instanceof z.ZodError ? err.issues[0].message : err.message }),
   )
+  const versions = publishing(app, store, db)
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
   app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
@@ -138,7 +143,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
-    tests: tests(),
+    tests: tests().map(versions.describe),
     envs: all<Env>('env'),
     runs: summaries(),
     recording: !!recording || starting,
@@ -150,14 +155,16 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     const body = (req.body ?? {}) as Partial<Test>,
       old = body.id ? get<Test>('test', body.id) : null
     if (old && old.version !== body.version)
-      throw Error('This test changed. Reopen it before saving.')
-    // Folder, tags and archive state change through the library routes, never the editor.
-    const { folder, tags, archived }: Library = old ?? organise(body)
+      throw new ConflictError('This test changed in another window.', { kind: 'draft' })
+    // Folder, tags, archive and publishing state change through their own routes, never the editor.
+    const { folder, tags, archived, published, base }: Library & Publication = old ?? organise(body)
     return put<Test>('test', {
       ...parseDefinition(body),
       folder,
       tags,
       archived,
+      published,
+      base,
       id: old?.id || id(),
       version: (old?.version || 0) + 1,
       updated: Date.now(),
@@ -191,16 +198,19 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     test: z.string().optional(),
     env: z.string().optional(),
     parent: z.string().optional(),
+    /** Run the unpublished draft instead of the latest published version. */
+    draft: z.boolean().optional(),
   })
   /** The test and environment a new run uses: the current test, or a report's snapshot. */
   function target(body: z.infer<typeof runTarget>) {
     const parent = body.parent ? get<Run>('run', body.parent) : undefined
     const current = runnable(store, parent?.test.id ?? body.test ?? '')
-    const test = parent?.test ?? loadTest(current)
+    // Reruns repeat exactly what the original executed; otherwise see versions.target.
+    const { test, published, draft } = parent ?? versions.target(current, body.draft)
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && builtIn.includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
-    return { parent, test, env }
+    return { parent, test, env, published, draft }
   }
   /** Recent runs of a test with step evidence, same environment first. */
   function previous(test: string, env: string): Run[] {
@@ -221,7 +231,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
   })
   app.post('/api/runs', async (req) => {
     const body = runTarget.extend(debugOptions.shape).parse(req.body)
-    const { parent, test, env } = target(body)
+    const { parent, test, env, published, draft } = target(body)
     const debugging = session(test, body, body.through ? previous(test.id, env.id) : undefined)
     // Variable values stay in the environment. Runs resolve them when they start.
     const { variables: _, ...snapshot } = env
@@ -229,6 +239,8 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
     const run: Run = {
       id: id(),
       test,
+      ...(published ? { published } : {}),
+      ...(draft ? { draft } : {}),
       env: snapshot,
       parent: parent?.id,
       status: 'Queued',
@@ -387,6 +399,7 @@ export async function start(port = 4173, root = resolve('.mellow'), options = { 
         updated: Date.now(),
       })
   }
+  versions.migrate()
   for (const [key, name] of [
     ['changed', 'Demo · Changed'],
     ['fixed', 'Demo · Fixed'],

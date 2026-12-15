@@ -157,6 +157,8 @@ test('step IDs survive edits and reorders', () => {
   )
 })
 
+const published = (raw: object) => ({ ...loadTest(raw), published: 1, base: 1, changed: false })
+
 test('stored tests and run snapshots migrate on start', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mellow-migrate-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -186,13 +188,19 @@ test('stored tests and run snapshots migrate on start', async (t) => {
     const api = async (path: string) =>
       (await fetch(origin + '/api/' + path, { headers: { 'x-mellow': '1' } })).json()
     const state = await api('state')
-    // Order, revisions and content are kept; only schema and step IDs are added.
-    assert.deepEqual(state.tests, [loadTest(second), loadTest(legacy)])
-    assert.deepEqual(await api('runs/r1'), { ...run, test: loadTest(legacy) })
+    // Order, revisions and content are kept; only schema and step IDs are added. Each current
+    // definition becomes published v1, and runs of that exact revision are runs of v1.
+    assert.deepEqual(state.tests, [published(second), published(legacy)])
+    assert.deepEqual(await api('runs/r1'), { ...run, test: loadTest(legacy), published: 1 })
+    const v1 = await api('tests/t1/versions/1')
+    assert.deepEqual(
+      [v1.number, v1.summary, v1.revision, v1.steps],
+      [1, 'Initial version', 4, loadTest(legacy).steps],
+    )
     const stored = new DatabaseSync(join(dir, 'workspace.sqlite'))
     const raw = stored.prepare("SELECT data FROM items WHERE id='t1'").get()
     stored.close()
-    assert.deepEqual(JSON.parse(String(raw?.data)), loadTest(legacy))
+    assert.deepEqual(JSON.parse(String(raw?.data)), { ...loadTest(legacy), published: 1, base: 1 })
   } finally {
     await app.close()
   }
@@ -200,7 +208,11 @@ test('stored tests and run snapshots migrate on start', async (t) => {
   const again = await start(0, dir)
   try {
     const r = await fetch(again.origin + '/api/state', { headers: { 'x-mellow': '1' } })
-    assert.deepEqual((await r.json()).tests, [loadTest(second), loadTest(legacy)])
+    assert.deepEqual((await r.json()).tests, [published(second), published(legacy)])
+    const versions = await fetch(again.origin + '/api/tests/t1/versions', {
+      headers: { 'x-mellow': '1' },
+    })
+    assert.equal((await versions.json()).length, 1)
   } finally {
     await again.app.close()
   }

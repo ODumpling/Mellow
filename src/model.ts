@@ -53,7 +53,12 @@ export type Debug = {
 }
 export type Run = {
   id: string
+  /** Snapshot of what ran. `test.version` is the draft revision it came from. */
   test: Test
+  /** Published version executed. Absent for draft runs and runs from before publishing. */
+  published?: number
+  /** The run executed an unpublished draft (based on `test.base`, if any). */
+  draft?: boolean
   env: Env
   parent?: string
   status: 'Queued' | 'Running' | 'Paused' | 'Passed' | 'Failed' | 'Cancelled'
