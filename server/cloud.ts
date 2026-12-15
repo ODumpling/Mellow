@@ -122,6 +122,8 @@ export function cloudClient({ url, token }: Credentials) {
     return data as T
   }
   return {
+    /** Any API path under /v1, e.g. for the environment pass-through routes. */
+    call,
     project: () => call<{ id: string; name: string }>('/project'),
     tests: () => call<CloudTest[]>('/tests'),
     version: (test: string, n: number) =>
@@ -211,6 +213,13 @@ export function cloudSync(
     const out = { uploaded: 0, exists: 0 }
     for (const v of versions.all(test).reverse()) out[(await c.upload(v)).status]++
     return out
+  })
+  /** Cloud environments, passed through unchanged. The API never holds secret values. */
+  app.route({
+    method: ['GET', 'POST', 'PUT', 'DELETE'],
+    url: '/api/cloud/environments*',
+    handler: async (req) =>
+      (await client()).call(req.url.slice('/api/cloud'.length), req.method, req.body ?? undefined),
   })
   return { upload }
 }

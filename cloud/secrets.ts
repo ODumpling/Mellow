@@ -1,0 +1,74 @@
+import { createHmac } from 'node:crypto'
+import type { EnvironmentSnapshot } from './environments.ts'
+
+// Secret resolution. WORKER ONLY: call this when a run starts executing, never from an API route.
+// Environments store references like `env:STAGING_PASSWORD`; a provider turns the part after the
+// scheme into a value on the worker. Values are never stored, logged or returned by the API.
+
+/** Resolves the key of a reference with this provider's scheme, e.g. `env` for `env:NAME`. */
+export interface SecretProvider {
+  readonly scheme: string
+  /** The secret's value, or undefined when this worker does not have it. */
+  resolve(key: string): Promise<string | undefined>
+}
+
+/** `env:NAME` from the worker's process environment. */
+export function envSecrets(env: NodeJS.ProcessEnv = process.env): SecretProvider {
+  return { scheme: 'env', resolve: async (key) => env[key] }
+}
+
+/** Raised when a reference cannot be resolved. The message names the reference, never a value. */
+export class SecretError extends Error {}
+
+/** Combine providers; each reference goes to the one whose scheme it names. */
+export function secretProviders(...providers: SecretProvider[]) {
+  const by = new Map(providers.map((p) => [p.scheme, p]))
+  return {
+    async resolve(ref: string) {
+      const at = ref.indexOf(':')
+      const provider = by.get(ref.slice(0, at))
+      if (at < 1 || !provider) throw new SecretError('No secret provider for ' + ref)
+      const value = await provider.resolve(ref.slice(at + 1))
+      if (value === undefined || value === '')
+        throw new SecretError(ref + ' is not available on this worker')
+      return value
+    },
+  }
+}
+
+/** Key for secret fingerprints: MELLOW_FINGERPRINT_KEY, shared by every worker. */
+export function fingerprintKey(env: NodeJS.ProcessEnv = process.env) {
+  const key = env.MELLOW_FINGERPRINT_KEY
+  if (!key || key.length < 16)
+    throw new SecretError('Set MELLOW_FINGERPRINT_KEY (16+ characters) on the worker')
+  return key
+}
+
+/**
+ * HMAC-SHA256 of reference and value under the server key. Equal fingerprints mean the secret did
+ * not change between runs; the value cannot be recovered from it.
+ */
+export const fingerprint = (key: string, ref: string, value: string) =>
+  createHmac('sha256', key)
+    .update(ref + '\0' + value)
+    .digest('hex')
+
+/**
+ * Resolve a snapshot's secret references on the worker at execution time. Returns values by
+ * variable name, for `{{name}}` substitution, and fingerprints by name, for recording with the
+ * run. Throws SecretError when a reference cannot be resolved.
+ */
+export async function resolveSecrets(
+  snapshot: Pick<EnvironmentSnapshot, 'secretRefs'>,
+  provider: SecretProvider | ReturnType<typeof secretProviders>,
+  key: string = fingerprintKey(),
+): Promise<{ values: Record<string, string>; fingerprints: Record<string, string> }> {
+  const resolver = 'scheme' in provider ? secretProviders(provider) : provider
+  const values: Record<string, string> = {}
+  const fingerprints: Record<string, string> = {}
+  for (const [name, ref] of Object.entries(snapshot.secretRefs)) {
+    values[name] = await resolver.resolve(ref)
+    fingerprints[name] = fingerprint(key, ref, values[name])
+  }
+  return { values, fingerprints }
+}
