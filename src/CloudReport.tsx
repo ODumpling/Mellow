@@ -305,11 +305,11 @@ export function CloudReport({
             ) : f.skipped ? (
               <SkipForward aria-hidden />
             ) : f.interrupted ? (
-              <Unplug aria-hidden color="#8a3a74" />
+              <Unplug aria-hidden color="#c026d3" />
             ) : f.error ? (
-              <X aria-hidden color="#be362d" />
+              <X aria-hidden color="#e11d48" />
             ) : (
-              <Check aria-hidden color="#008464" />
+              <Check aria-hidden color="#059669" />
             ),
             content: (
               <>
