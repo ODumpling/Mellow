@@ -68,9 +68,20 @@ test('usual install locations per platform', () => {
     ),
   )
   assert.ok(installedCandidates('linux').some((c) => c.path === '/usr/bin/google-chrome'))
+  assert.deepEqual(installedCandidates('win32', { PROGRAMFILES: 'C:\\PF' }), [
+    { name: 'Google Chrome', path: 'C:\\PF\\Google\\Chrome\\Application\\chrome.exe' },
+  ])
   assert.deepEqual(
-    installedCandidates('win32', { PROGRAMFILES: 'C:\\PF' }).map((c) => c.name),
-    ['Google Chrome'],
+    installedCandidates('win32', {
+      PROGRAMFILES: 'C:\\Program Files',
+      'PROGRAMFILES(X86)': 'C:\\Program Files (x86)',
+      LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local',
+    }).map((c) => c.path),
+    [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Users\\a\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+    ],
   )
 })
 

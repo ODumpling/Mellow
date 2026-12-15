@@ -1,4 +1,5 @@
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { createProject } from './auth.ts'
 import { openDb } from './db.ts'
 import { migrate } from './migrate.ts'
@@ -12,7 +13,7 @@ import { storageDir } from './storage.ts'
 //                                                  token, and with an email a sign-in password
 //
 // DATABASE_URL selects PostgreSQL. Without it, PGlite stores data in MELLOW_CLOUD_DATA
-// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 1, 0 disables) run
+// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 2, 0 disables) run
 // queued tests; `npm run cloud:worker` runs workers as a separate process. Evidence goes to S3 when
 // CLOUD_S3_BUCKET is set, otherwise to the private directory CLOUD_STORAGE_DIR (.mellow-evidence/).
 
@@ -39,15 +40,18 @@ async function main() {
     return
   }
   if (command) throw Error('Unknown command ' + command)
+  const webDir = resolve('dist')
+  const hasWebUi = existsSync(join(webDir, 'cloud.html'))
   const cloud = await startCloud({
     databaseUrl,
     dataDir,
     port: Number(process.env.CLOUD_PORT || 4180),
     host: process.env.CLOUD_HOST || '127.0.0.1',
     queue: queueOptions(),
-    workers: Number(process.env.CLOUD_WORKERS ?? 1),
+    workers: Number(process.env.CLOUD_WORKERS ?? 2),
     storageDir: storageDir(),
     publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
+    webDir: hasWebUi ? webDir : undefined,
     evidence: evidenceOptions(),
   })
   // First start: create a project so a token is available straight away. Shown only once.
@@ -57,9 +61,9 @@ async function main() {
     console.log('Created project ' + project.name + '. API token (shown once): ' + token)
   }
   console.log(
-    'Mellow cloud API ready at ' +
+    'Mellow cloud ready at ' +
       cloud.url +
-      ' (' +
+      (hasWebUi ? ' (Web UI + API, ' : ' (API only — run `npm run build` for Web UI, ') +
       where +
       ', ' +
       cloud.workers.length +

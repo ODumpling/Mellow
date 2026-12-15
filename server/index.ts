@@ -6,13 +6,16 @@ import { resolve, join } from 'node:path'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
 import {
+  DEFAULT_CONCURRENCY,
   environment,
   active,
   address,
+  workspaceSettings,
   type Env,
   type InspectorState,
   type PickerState,
   type Run,
+  type WorkspaceSettings,
 } from '../src/model.ts'
 import {
   SCHEMA_VERSION,
@@ -141,7 +144,41 @@ export async function start(
     db.prepare('delete from items where kind=? and id=?').run(kind, key)
   }
   const store = { put, get, all, remove, jobs }
-  let tail = Promise.resolve()
+  function loadSettings(): WorkspaceSettings {
+    const saved = all<{ id: string }>('pref').find((p) => p.id === 'settings')
+    const parsed = workspaceSettings.safeParse(saved ?? {})
+    return parsed.success ? parsed.data : { concurrency: DEFAULT_CONCURRENCY }
+  }
+  let settings: WorkspaceSettings = loadSettings()
+  type PendingRun = { run: Run; ctrl: Control; envId: string }
+  const runQueue: PendingRun[] = []
+  const activeRuns = new Set<Promise<void>>()
+  let runningCount = 0
+  function drain() {
+    while (runningCount < settings.concurrency && runQueue.length > 0) {
+      const next = runQueue.shift()!
+      if (next.ctrl.cancel) {
+        jobs.delete(next.run.id)
+        continue
+      }
+      runningCount++
+      const task = (async () => {
+        if (next.ctrl.cancel) return
+        try {
+          next.ctrl.variables = get<Env>('env', next.envId).variables
+        } catch {}
+        await execute(next.run, next.ctrl, images, () => put('run', next.run))
+      })()
+        .catch(console.error)
+        .finally(() => {
+          jobs.delete(next.run.id)
+          activeRuns.delete(task)
+          runningCount--
+          drain()
+        })
+      activeRuns.add(task)
+    }
+  }
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
     steps: Step[] = [],
@@ -188,12 +225,22 @@ export async function start(
     tests: tests().map(versions.describe),
     envs: all<Env>('env'),
     runs: summaries(),
+    settings,
     recording: !!recording || starting,
     paused: !!recording && !!recorder.paused,
     steps,
     picker: pickerState,
     inspector: inspectorState,
   }))
+  app.get('/api/settings', async () => settings)
+  const saveSettings = async (req: { body: unknown }) => {
+    settings = workspaceSettings.parse(req.body)
+    put('pref', { ...settings, id: 'settings' })
+    drain()
+    return settings
+  }
+  app.post('/api/settings', saveSettings)
+  app.put('/api/settings', saveSettings)
   app.post('/api/tests', async (req) => {
     const body = (req.body ?? {}) as Partial<Test>,
       old = body.id ? get<Test>('test', body.id) : null
@@ -427,21 +474,12 @@ export async function start(
       db.exec('ROLLBACK')
       throw e
     }
+    // Each case is its own queued run, so cases share the parallel run limit.
     for (const { run, ctrl } of entries) {
       jobs.set(run.id, ctrl)
-      tail = tail
-        .then(async () => {
-          if (ctrl.cancel) return
-          try {
-            ctrl.variables = get<Env>('env', snapshot.id).variables
-          } catch {}
-          await execute(run, ctrl, images, () => put('run', run))
-        })
-        .catch(console.error)
-        .finally(() => {
-          jobs.delete(run.id)
-        })
+      runQueue.push({ run, ctrl, envId: snapshot.id })
     }
+    queueMicrotask(drain)
     return entries[0].queued
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
@@ -460,7 +498,14 @@ export async function start(
     if (action === 'stop') {
       ctrl.cancel = true
       const r = get<Run>('run', key)
-      if (r.status === 'Queued') put('run', { ...r, status: 'Cancelled' })
+      if (r.status === 'Queued') {
+        put('run', { ...r, status: 'Cancelled' })
+        const idx = runQueue.findIndex((item) => item.run.id === key)
+        if (idx >= 0) {
+          runQueue.splice(idx, 1)
+          jobs.delete(key)
+        }
+      }
       await ctrl.browser?.close()
     } else if (['pause', 'step', 'resume'].includes(action)) {
       ctrl.once = action === 'step'
@@ -620,6 +665,7 @@ export async function start(
   })
   await app.register(reference)
   app.addHook('onClose', async () => {
+    runQueue.length = 0
     for (const c of jobs.values()) {
       c.cancel = true
       await c.browser?.close()
@@ -627,7 +673,7 @@ export async function start(
     await recording?.close()
     await picker?.browser.close()
     await inspector?.browser.close()
-    await tail
+    await Promise.allSettled(activeRuns)
     db.close()
   })
   origin = await app.listen({ port, host: '127.0.0.1' })

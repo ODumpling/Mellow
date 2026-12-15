@@ -7,7 +7,9 @@ import {
   FileText,
   Columns2,
   LoaderCircle,
+  Minus,
   Play,
+  Plus,
   RotateCcw,
   ServerCrash,
   Square,
@@ -34,6 +36,7 @@ import { CaseDetails, itemLabel } from './CloudCases'
 import { Destination, ZoneField } from './CloudEnvironments'
 import { CloudReport } from './CloudReport'
 import { ChangedInputs, CloudCompare, RerunPanel } from './CloudCompare'
+import { MAX_CONCURRENCY } from './model'
 import { date } from './ui'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -113,15 +116,18 @@ type Form = {
   timeZone: string
   environment: string
   url: string
+  concurrency?: number
 }
 
 function request(f: Form): RunRequest | undefined {
-  const where: Pick<RunRequest, 'environment' | 'target'> =
-    f.environment === 'url'
+  const where: Pick<RunRequest, 'environment' | 'target' | 'concurrency'> = {
+    ...(f.environment === 'url'
       ? { target: { baseUrl: f.url, timeZone: f.timeZone.trim() } }
       : f.environment === 'same'
         ? {}
-        : { environment: { id: f.environment } }
+        : { environment: { id: f.environment } }),
+    ...(f.concurrency ? { concurrency: f.concurrency } : {}),
+  }
   if (f.environment === 'url' && !/^https?:\/\/./.test(f.url)) return undefined
   if (f.kind === 'test')
     return f.test && f.caseIds?.length !== 0
@@ -509,6 +515,46 @@ export function CloudRuns({
             {form.environment === 'url' && (
               <ZoneField value={form.timeZone} onChange={(timeZone) => set({ timeZone })} />
             )}
+            <div className="field">
+              <span className="field-label">Parallel</span>
+              <div className="stepper" role="group" aria-label="Parallel cloud tests">
+                <button
+                  type="button"
+                  aria-label="Decrease parallel cloud tests"
+                  disabled={(form.concurrency ?? preview?.queue.concurrency ?? 2) <= 1}
+                  onClick={() =>
+                    set({
+                      concurrency: Math.max(
+                        1,
+                        (form.concurrency ?? preview?.queue.concurrency ?? 2) - 1,
+                      ),
+                    })
+                  }
+                >
+                  <Minus />
+                </button>
+                <span className="stepper-value" aria-live="polite">
+                  {form.concurrency ?? preview?.queue.concurrency ?? 2}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Increase parallel cloud tests"
+                  disabled={
+                    (form.concurrency ?? preview?.queue.concurrency ?? 2) >= MAX_CONCURRENCY
+                  }
+                  onClick={() =>
+                    set({
+                      concurrency: Math.min(
+                        MAX_CONCURRENCY,
+                        (form.concurrency ?? preview?.queue.concurrency ?? 2) + 1,
+                      ),
+                    })
+                  }
+                >
+                  <Plus />
+                </button>
+              </div>
+            </div>
           </div>
           {cases && (
             <fieldset className="failures">

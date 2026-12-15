@@ -5,6 +5,7 @@ import {
   FlaskConical,
   History,
   Globe2,
+  Minus,
   Plus,
   Play,
   Search,
@@ -45,12 +46,15 @@ import {
   Moon,
 } from 'lucide-react'
 import {
+  DEFAULT_CONCURRENCY,
+  MAX_CONCURRENCY,
   active,
   type Run,
   type Env,
   type InspectorState,
   type PickerState,
   type Summary,
+  type WorkspaceSettings,
 } from './model'
 import {
   SCHEMA_VERSION,
@@ -97,6 +101,7 @@ type State = {
   tests: Listed[]
   envs: Env[]
   runs: Summary[]
+  settings: WorkspaceSettings
   recording: boolean
   paused: boolean
   steps: Step[]
@@ -273,6 +278,7 @@ function App() {
     tests: [],
     envs: [],
     runs: [],
+    settings: { concurrency: DEFAULT_CONCURRENCY },
     recording: false,
     paused: false,
     steps: [],
@@ -302,6 +308,13 @@ function App() {
   useEffect(() => {
     applyTheme(theme)
   }, [theme])
+  const setConcurrency = (next: number) => {
+    const concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(next)))
+    void guard(async () => {
+      const saved = await api<WorkspaceSettings>('settings', { concurrency })
+      set((prev) => ({ ...prev, settings: saved }))
+    })
+  }
   const breakpoints = (test: string) => breaks[test] ?? []
   function mark(test: string, steps?: string[]) {
     setBreaks((prev) => {
@@ -1500,7 +1513,11 @@ function App() {
                             <span className={activeCount ? 'badge sky' : 'badge neutral'}>
                               {activeCount ? 'Active' : 'Idle'}
                             </span>
-                            <span>local runner</span>
+                            <span>
+                              {state.settings.concurrency === 1
+                                ? '1 at a time'
+                                : 'up to ' + state.settings.concurrency + ' parallel'}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1620,6 +1637,37 @@ function App() {
                               </option>
                             ))}
                           </select>
+                        </div>
+                        <div className="settings-row">
+                          <div>
+                            <strong>Parallel runs</strong>
+                            <span>
+                              Run up to {state.settings.concurrency} test
+                              {state.settings.concurrency === 1 ? '' : 's'} at the same time on this
+                              machine.
+                            </span>
+                          </div>
+                          <div className="stepper" role="group" aria-label="Parallel runs">
+                            <button
+                              type="button"
+                              aria-label="Decrease parallel runs"
+                              disabled={state.settings.concurrency <= 1}
+                              onClick={() => setConcurrency(state.settings.concurrency - 1)}
+                            >
+                              <Minus />
+                            </button>
+                            <span className="stepper-value" aria-live="polite">
+                              {state.settings.concurrency}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Increase parallel runs"
+                              disabled={state.settings.concurrency >= MAX_CONCURRENCY}
+                              onClick={() => setConcurrency(state.settings.concurrency + 1)}
+                            >
+                              <Plus />
+                            </button>
+                          </div>
                         </div>
                         <div className="settings-row">
                           <div>

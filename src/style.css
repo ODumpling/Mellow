@@ -2389,6 +2389,51 @@ kbd {
   color: var(--ink-muted);
 }
 
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.stepper button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  justify-content: center;
+}
+
+.stepper button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.stepper .stepper-value {
+  min-width: 28px;
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1100px) {
   .shell {

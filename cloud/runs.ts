@@ -43,6 +43,7 @@ export type ScopeInput = {
   rerun?: { runId: string; itemIds?: string[]; version?: 'original' | 'latest'; today?: boolean }
   environment?: { id: string; revision?: number }
   target?: RunTarget
+  concurrency?: number
 }
 
 type ResolvedItem = EnqueueItem & { name: string; latest: number; pinned: boolean }
@@ -410,7 +411,7 @@ export async function previewRun(
     queue: {
       ahead: q.ahead,
       running: q.running,
-      concurrency: q.concurrency,
+      concurrency: body.concurrency ?? q.concurrency,
       position: q.ahead + 1,
     },
   }

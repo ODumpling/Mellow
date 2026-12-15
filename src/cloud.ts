@@ -287,6 +287,8 @@ export type RunRequest = {
     variables?: Record<string, string>
     allowedHosts?: string[]
   }
+  /** Maximum attempts of this run's environment allowed to run in parallel. */
+  concurrency?: number
 }
 
 /** Live step progress of a running attempt: one entry per step reached so far. */

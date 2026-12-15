@@ -4,7 +4,7 @@ Mellow is a single-user browser testing workspace for testers. Create tests in E
 
 ## Start
 
-Use Node.js 24 and npm. From this repository on macOS or Linux, install dependencies and Playwright's Chromium once. The app itself prefers an installed Chrome (see [Browser](#browser)); the tests, benchmark and cloud workers use Playwright's Chromium.
+Use Node.js 24 and npm. From this repository on Windows, macOS or Linux, install dependencies and Playwright's Chromium once. The app itself prefers an installed Chrome (see [Browser](#browser)); the tests, benchmark and cloud workers use Playwright's Chromium.
 
 ```sh
 npm ci
@@ -20,6 +20,8 @@ Choose one of these launch modes.
 | `MELLOW_PORT=4173 npm run desktop` | Connect Electron to the running dashboard and use the same tests, queue and reports.                |
 
 The standalone desktop and web workspaces are separate by default. Set `PORT` to change the web service port. Run `npm run build` after editing the frontend. Use `npm start` to serve an existing build.
+
+Commands in this README set environment variables the POSIX shell way, `NAME=value command`. In PowerShell on Windows, set them for the session first, for example `$env:MELLOW_PORT = 4173; npm run desktop` (remove with `Remove-Item Env:MELLOW_PORT`); in Command Prompt, `set MELLOW_PORT=4173` and then `npm run desktop`. The npm scripts themselves need no POSIX shell.
 
 ## Browser
 
@@ -203,7 +205,7 @@ The API enforces these on every request, whatever the app shows: anything else g
 
 Cloud routes declare the least role they need with `{ preHandler: allow('tester') }`, which checks the role read for the request; `requireRole(db, user, project, role)` ([cloud/auth.ts](cloud/auth.ts)) reads it from the database for any other check, returns it, and throws 404 for a non-member and 403 for a lower role.
 
-Open **Cloud** in the app, enter the API URL, your email and password, and choose **Sign in** (a user of several projects then chooses one), or choose **Use an API token** to paste one. The token is checked against the API before it is kept, and the page shows your role. **Disconnect** signs a signed-in session out in the cloud. Electron keeps it encrypted with `safeStorage`, whose key lives in the macOS Keychain (Windows DPAPI, Linux secret service). `npm run dev` has no OS credential store and keeps it in `.mellow/cloud-credentials.json` (mode 600), which the Cloud page labels as such. While connected, **Publish** also uploads the new version and reports whether the upload succeeded. Publishing never fails because of the cloud: **Retry upload** sends every local version of the test again. The Cloud page lists each cloud test's versions and **Pull** adds one to the workspace. A pulled newest version replaces the draft only when the draft has no unpublished changes; otherwise publishing that draft reports that a newer version exists. Version numbers are immutable on both sides: a different version under an existing number is refused, never overwritten.
+Open **Cloud** in the app, enter the API URL, your email and password, and choose **Sign in** (a user of several projects then chooses one), or choose **Use an API token** to paste one. The token is checked against the API before it is kept, and the page shows your role. **Disconnect** signs a signed-in session out in the cloud. Electron keeps it encrypted with `safeStorage`, whose key lives in the macOS Keychain (Windows DPAPI, Linux secret service). `npm run dev` has no OS credential store and keeps it in `.mellow/cloud-credentials.json` (mode 600; on Windows, an ACL that grants only the current user), which the Cloud page labels as such. While connected, **Publish** also uploads the new version and reports whether the upload succeeded. Publishing never fails because of the cloud: **Retry upload** sends every local version of the test again. The Cloud page lists each cloud test's versions and **Pull** adds one to the workspace. A pulled newest version replaces the draft only when the draft has no unpublished changes; otherwise publishing that draft reports that a newer version exists. Version numbers are immutable on both sides: a different version under an existing number is refused, never overwritten.
 
 ### Project isolation
 
@@ -253,6 +255,14 @@ A customer-hosted worker runs inside your network, next to the environments it t
 ```sh
 MELLOW_API_URL=https://mellow.example.com MELLOW_WORKER_TOKEN=mlwk_… \
 MELLOW_FINGERPRINT_KEY=… MELLOW_SECRET_<PROJECT>__STAGING_PASSWORD=… \
+npm run worker:remote
+```
+
+In PowerShell:
+
+```powershell
+$env:MELLOW_API_URL = 'https://mellow.example.com'; $env:MELLOW_WORKER_TOKEN = 'mlwk_…'
+$env:MELLOW_FINGERPRINT_KEY = '…'; $env:MELLOW_SECRET_<PROJECT>__STAGING_PASSWORD = '…'
 npm run worker:remote
 ```
 

@@ -52,16 +52,32 @@ function size(path: string): number {
     return 0 // Files disappear while Chromium runs.
   }
 }
+// Every process as `pid ppid rss-in-KB command line` rows: `ps` on macOS and Linux; on Windows,
+// which has no `ps`, Win32_Process through PowerShell (working set, Windows' resident memory).
+async function processTable() {
+  const run = promisify(execFile)
+  if (process.platform !== 'win32')
+    return (await run('ps', ['-A', '-ww', '-o', 'pid=,ppid=,rss=,args='], { maxBuffer: 64 * MB }))
+      .stdout
+  const script =
+    'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,CommandLine' +
+    " | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId," +
+    ' [math]::Round($_.WorkingSetSize / 1KB), $_.CommandLine }'
+  const { stdout } = await run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { maxBuffer: 64 * MB, windowsHide: true },
+  )
+  return stdout
+}
+
 // Chromium processes descended from this one (browser, renderer, GPU and utility): summed
 // resident memory, which double counts shared pages so is an upper bound, and profile dirs.
 async function browserProcesses() {
-  const { stdout } = await promisify(execFile)('ps', ['-A', '-ww', '-o', 'pid=,ppid=,rss=,args='], {
-    maxBuffer: 64 * MB,
-  })
-  const rows = stdout
+  const rows = (await processTable())
     .trim()
-    .split('\n')
-    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/))
+    .split(/\r?\n/)
+    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s*(.*)$/))
     .filter((m) => !!m)
     .map((m) => [Number(m[1]), Number(m[2]), Number(m[3]), m[4]] as const)
   const tree = new Set([process.pid]),
@@ -76,7 +92,10 @@ async function browserProcesses() {
         grew = true
         if (!/chrom|headless/i.test(args)) continue
         rss += kb * KB
-        const dir = args.match(/--user-data-dir=(\S+)/)?.[1]
+        // Windows quotes a path with spaces, around the whole argument or around the value.
+        const dir = (args.match(/"--user-data-dir=([^"]*)"/) ??
+          args.match(/--user-data-dir="([^"]*)"/) ??
+          args.match(/--user-data-dir=(\S+)/))?.[1]
         if (dir) profiles.add(dir)
       }
   }
@@ -138,7 +157,7 @@ async function attempt(
   const imageBytes = images.reduce((n, f) => n + size(join(dir, f)), 0)
   tempPeak = Math.max(tempPeak, size(dir))
   const bundle = capture ? buildBundle(run, dir) : undefined
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
   const meta = Buffer.from(JSON.stringify(run))
   const metaGzipBytes = gzipSync(meta).length
   return {
@@ -195,7 +214,7 @@ export async function bench({
     }
   } finally {
     await app.close()
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
   }
   return { machine: m, trials, warmup, attempts, summary: summarise(attempts) }
 }

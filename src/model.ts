@@ -2,6 +2,12 @@ import { z } from 'zod'
 import { timeZoneSchema } from './caseSchema.ts'
 import type { CaseInfo } from './caseTypes.ts'
 import { variableName, type Target, type Test } from './definition.ts'
+export const DEFAULT_CONCURRENCY = 1
+export const MAX_CONCURRENCY = 16
+export const workspaceSettings = z.object({
+  concurrency: z.number().int().min(1).max(MAX_CONCURRENCY).default(DEFAULT_CONCURRENCY),
+})
+export type WorkspaceSettings = z.infer<typeof workspaceSettings>
 export const environment = z.object({
   timeZone: timeZoneSchema.optional(),
   name: z.string().trim().min(1).max(80),
