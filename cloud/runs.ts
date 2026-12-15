@@ -282,7 +282,7 @@ export async function loadRun(
     `SELECT id::text, item_id::text AS "itemId", number, dispatch, state,
  test_version AS "testVersion", runner_version AS "runnerVersion", worker_id AS worker, error,
  result, progress, ${ms('created_at')} AS created, ${ms('step_started_at')} AS "stepStarted",
- ${ms('finished_at')} AS finished
+ ${ms('finished_at')} AS finished, ${ms('cancel_requested_at')} AS "cancelRequested"
  FROM attempts WHERE project_id = $1 AND run_id = $2 ORDER BY number`,
     [project, id],
   )

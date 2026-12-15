@@ -1179,3 +1179,42 @@ p.targetWarning {
 .runs .recent.selected {
   background: #f8f6ff;
 }
+/* Cloud cancel (#22) and attempt reports. */
+.runs .attempts {
+  justify-content: flex-start;
+  gap: 14px;
+  margin-top: 6px;
+}
+.runs .attempts .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #6140d1;
+  font-size: 13px;
+  font-weight: 560;
+}
+.runs .attempts .link svg {
+  width: 14px;
+  height: 14px;
+}
+.runs .attempts .link.selected {
+  text-decoration: underline;
+}
+.line em.Interrupted {
+  color: #8a3a74;
+  background: #fbeaf6;
+}
+.report-cloud .warn {
+  color: #55536a;
+  background: #fafafc;
+  border-bottom: 1px dashed #d4d2e0;
+}
+.report-cloud .report {
+  padding: 16px 22px 22px;
+}
+.report-cloud > .line {
+  border-bottom: 1px solid #efeff5;
+}
