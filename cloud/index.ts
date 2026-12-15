@@ -12,7 +12,7 @@ import { storageDir } from './storage.ts'
 //                                                  token, and with an email a sign-in password
 //
 // DATABASE_URL selects PostgreSQL. Without it, PGlite stores data in MELLOW_CLOUD_DATA
-// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 1, 0 disables) run
+// (default .mellow-cloud/). CLOUD_WORKERS in-process browser workers (default 2, 0 disables) run
 // queued tests; `npm run cloud:worker` runs workers as a separate process. Evidence goes to S3 when
 // CLOUD_S3_BUCKET is set, otherwise to the private directory CLOUD_STORAGE_DIR (.mellow-evidence/).
 
@@ -45,7 +45,7 @@ async function main() {
     port: Number(process.env.CLOUD_PORT || 4180),
     host: process.env.CLOUD_HOST || '127.0.0.1',
     queue: queueOptions(),
-    workers: Number(process.env.CLOUD_WORKERS ?? 1),
+    workers: Number(process.env.CLOUD_WORKERS ?? 2),
     storageDir: storageDir(),
     publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
     evidence: evidenceOptions(),
