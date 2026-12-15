@@ -234,7 +234,7 @@ export async function benchReport({
     await local.app.close()
     await worker.stop()
     await cloud.close()
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
   }
 }
 
@@ -301,10 +301,13 @@ export async function benchApp({
           child.on('exit', (code) => fail(Error('The service exited: ' + code)))
         })
         const b = await chromium.launch()
+        const exited = new Promise((done) => child.once('exit', done))
         close = async () => {
           await b.close()
           // tsx relays SIGTERM to its loader, so the service may outlive it.
           child.kill('SIGKILL')
+          // Windows keeps the workspace's files locked until the process is gone.
+          await exited
         }
         page = await b.newPage({ viewport: { width: 1390, height: 900 } })
         launchMs = performance.now() - t0
@@ -326,7 +329,8 @@ export async function benchApp({
       )
     } finally {
       await close().catch(() => {})
-      rmSync(workspace, { recursive: true, force: true })
+      // Retries: on Windows, Chromium and Electron release their files a moment after exiting.
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 10 })
     }
   }
   return { mode, trials, warmup, samples }

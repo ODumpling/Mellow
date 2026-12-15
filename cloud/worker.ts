@@ -186,7 +186,7 @@ export async function sweep(
       const touched = statSync(d.path, { throwIfNoEntry: false })?.mtimeMs
       if (touched === undefined || now - touched < maxAgeMs) continue
     }
-    rmSync(d.path, { recursive: true, force: true })
+    rmSync(d.path, { recursive: true, force: true, maxRetries: 3 })
   }
   for (const project of readdirSync(root))
     try {
@@ -371,8 +371,10 @@ export function startWorker(options: WorkerOptions) {
       unsubscribe?.()
       await proxy?.close().catch(() => {})
       current = undefined
-      rmSync(dir, { recursive: true, force: true })
       try {
+        // Retries: Windows can hold a file of the closed browser context for a moment. A dir
+        // still locked after that is left to the next sweep.
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
         rmdirSync(join(root, job.projectId)) // only when no other attempt of the project is here
       } catch {}
     }

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix, win32 } from 'node:path'
 import type { BrowserInfo } from '../src/browser.ts'
 
 // Which Chromium runs tests. The tester app prefers an installed Chrome or Chromium, so it needs
@@ -56,7 +56,10 @@ export const bundledMajor = (() => {
 export const compatible = (version: string, window = 3) =>
   Number(version.split('.')[0]) >= bundledMajor - window
 
-/** The usual install locations of Chrome and Chromium on this platform. */
+/**
+ * The usual install locations of Chrome and Chromium on `platform`, joined with that platform's
+ * path separators whichever platform this runs on.
+ */
 export function installedCandidates(
   platform = process.platform,
   env: Record<string, string | undefined> = process.env,
@@ -64,18 +67,19 @@ export function installedCandidates(
   const chrome = 'Google Chrome'
   if (platform === 'darwin')
     return [
-      ...['/Applications', join(homedir(), 'Applications')].map((d) => ({
+      ...['/Applications', posix.join(homedir(), 'Applications')].map((d) => ({
         name: chrome,
-        path: join(d, 'Google Chrome.app/Contents/MacOS/Google Chrome'),
+        path: posix.join(d, 'Google Chrome.app/Contents/MacOS/Google Chrome'),
       })),
       { name: 'Chromium', path: '/Applications/Chromium.app/Contents/MacOS/Chromium' },
     ]
   if (platform === 'win32')
-    return [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]
+    // Machine-wide installs (64-bit, then 32-bit), then the per-user install.
+    return [...new Set([env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA])]
       .filter((d): d is string => !!d)
       .map((d) => ({
         name: chrome,
-        path: join(d, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path: win32.join(d, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       }))
   return [
     { name: chrome, path: '/usr/bin/google-chrome-stable' },

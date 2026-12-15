@@ -1,0 +1,6 @@
+# LF everywhere, also in Windows checkouts with core.autocrlf, so Prettier, tests that read
+# repository files and scripts behave the same on every platform.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
