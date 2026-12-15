@@ -168,6 +168,14 @@ test('Mellow workspace', async (t) => {
     await p.locator('.line').nth(2).click()
     await p.waitForTimeout(300)
     assert.deepEqual(calls, ['/index', '/steps/7', '/steps/6', '/steps/2', '/steps/1', '/steps/3'])
+    // A step whose evidence fails to load says so and can be retried.
+    await p.route('**/steps/5', (route) => route.abort())
+    await p.locator('.line').nth(5).click()
+    await p.getByText('Could not load requests for this step.').waitFor()
+    await p.unroute('**/steps/5')
+    await p.getByRole('button', { name: 'Retry' }).click()
+    await p.getByText('Could not load requests for this step.').waitFor({ state: 'detached' })
+    await p.getByText('No requests during this step').waitFor()
   })
   await t.test('setup and teardown requests load when expanded', async () => {
     const { runs } = await api('state')

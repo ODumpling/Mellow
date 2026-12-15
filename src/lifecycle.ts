@@ -3,7 +3,7 @@ import type { Frame, RequestInfo } from './model.ts'
 // Pure request lifecycle rules for the report's network panel.
 export const SLOW = 1000
 export const STATIC = ['image', 'font', 'stylesheet', 'script', 'media']
-/** Same method and URL seen at least this often in one list counts as background polling. */
+/** A GET or HEAD to the same URL seen at least this often in one list counts as background polling. */
 export const POLL = 3
 
 export const failed = (q: RequestInfo) => q.status === 0 || (q.status ?? 0) >= 400 || !!q.failure
@@ -42,7 +42,7 @@ export function group(list: RequestInfo[], live = false) {
   for (const q of sort(list, live))
     if (rank(q, live) < 2) out.main.push(q)
     else if (STATIC.includes(q.type ?? '')) out.assets.push(q)
-    else if (seen.get(key(q))! >= POLL) out.polling.push(q)
+    else if (['GET', 'HEAD'].includes(q.method) && seen.get(key(q))! >= POLL) out.polling.push(q)
     else out.main.push(q)
   return out
 }

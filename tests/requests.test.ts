@@ -56,4 +56,7 @@ test('failed and slow sort first; polling and static assets collapse', () => {
   assert.deepEqual(g.main, [brokenImg, bad, slow, ok])
   assert.deepEqual(g.assets, [css])
   assert.deepEqual(g.polling, poll)
+  // Repeated submissions are not polling.
+  const posts = poll.map((p) => ({ ...p, method: 'POST' }))
+  assert.deepEqual(group(posts).polling, [])
 })

@@ -761,7 +761,9 @@ function Report({
 }) {
   const [cursor, seek] = useState<number>(),
     [playing, play] = useState(false),
-    [, loaded] = useState(0)
+    [, loaded] = useState(0),
+    [failure, fail] = useState<{ step: number; attempt: number }>(),
+    [attempt, retry] = useState(0)
   const last = r.frames.length - 1
   const index = cursor ?? Math.max(0, focus(r))
   const frame = r.frames[index]
@@ -785,7 +787,7 @@ function Report({
     let current = true
     load(r.id, index, live).then(
       () => current && loaded((n) => n + 1),
-      () => {},
+      () => current && fail({ step: index, attempt }),
     )
     if (!live)
       for (const n of [index - 1, index + 1])
@@ -796,8 +798,9 @@ function Report({
     return () => {
       current = false
     }
-  }, [r, index])
-  const requests = (cached === r.id && known.get(index)?.requests) || []
+  }, [r, index, attempt])
+  const requests = (cached === r.id && known.get(index)?.requests) || undefined
+  const unavailable = !requests && failure?.step === index && failure.attempt === attempt
   const scoped = (scope: 'setup' | 'teardown') =>
     (cached === r.id && known.get(scope)?.requests) || undefined
   return (
@@ -937,6 +940,8 @@ function Report({
             step={index}
             frames={r.frames}
             requests={requests}
+            unavailable={unavailable}
+            onRetry={() => retry((n) => n + 1)}
             live={live}
             setup={{ count: r.setup, list: scoped('setup') }}
             teardown={{ count: r.teardown, list: scoped('teardown') }}

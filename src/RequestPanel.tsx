@@ -10,6 +10,8 @@ export function RequestPanel({
   step,
   frames,
   requests,
+  unavailable,
+  onRetry,
   live = false,
   setup,
   teardown,
@@ -18,8 +20,13 @@ export function RequestPanel({
   onOpen,
 }: {
   step: number
-  frames: Pick<Frame, 'start' | 'end'>[]
-  requests: RequestInfo[]
+  /** Step boundaries; `requests` is the report index's request count for the step. */
+  frames: (Pick<Frame, 'start' | 'end'> & { requests?: number })[]
+  /** Undefined while the step's evidence is loading. */
+  requests?: RequestInfo[]
+  /** The step's evidence failed to load. */
+  unavailable?: boolean
+  onRetry?: () => void
   /** Run still executing: unfinished requests are Pending rather than Interrupted. */
   live?: boolean
   /** Setup and teardown groups: counts from the report index, records once loaded. */
@@ -32,7 +39,7 @@ export function RequestPanel({
   onOpen?: (scope: 'setup' | 'teardown') => void
 }) {
   const frame = frames[step]
-  const { main, polling, assets } = group(requests, live)
+  const { main, polling, assets } = group(requests ?? [], live)
   const origin = (n: number) =>
     n < 0 ? (
       'setup'
@@ -95,7 +102,7 @@ export function RequestPanel({
   return (
     <>
       <h3>
-        Network <span className="count">{requests.length}</span>
+        Network <span className="count">{requests?.length ?? frame?.requests ?? '…'}</span>
       </h3>
       <p className="note">
         Requests are placed by timing overlap. Timing alone does not establish causation.
@@ -103,7 +110,18 @@ export function RequestPanel({
       {main.map((q, i) => row(q, i))}
       {collapsed('Background polling', polling)}
       {collapsed('Static assets', assets)}
-      {!requests.length && <p className="empty">No requests during this step</p>}
+      {unavailable ? (
+        <p className="empty">
+          Could not load requests for this step.{' '}
+          <button className="link" onClick={onRetry}>
+            Retry
+          </button>
+        </p>
+      ) : !requests ? (
+        <p className="empty">Loading requests…</p>
+      ) : (
+        !requests.length && <p className="empty">No requests during this step</p>
+      )}
       {setup &&
         collapsed('Setup · before the first step', setup.list, 'Setup', setup.count, () =>
           onOpen?.('setup'),
