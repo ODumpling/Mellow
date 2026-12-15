@@ -9,15 +9,18 @@ import { z } from 'zod'
 // - Changing the shape or meaning of existing fields (e.g. a structured target, variable references
 //   in values, checks with typed expectations) bumps SCHEMA_VERSION and adds a migration from the
 //   previous version to `migrations`. Stored tests and run snapshots upgrade on service start.
+//
+// Versions: 0 unversioned. 1 stable step IDs. 2 variable references (`{{name}}`) in step values.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /** Constrained action set for the first release. */
 export const actions = [
   'Open',
   'Click',
   'Fill',
+  'Select',
   'Press',
   'Check text',
   'Check visible',
@@ -34,7 +37,8 @@ const stepFields = {
   action: z.enum(actions),
   /** Open/Check URL: path or URL. Others: exact text, label, button name, #id or css=… */
   target: z.string().trim().min(1, 'Enter a target for every step').max(2000),
-  /** Fill text, Press key or expected text for Check text. Empty otherwise. */
+  /** Fill text, Select option(s), Press key or expected text for Check text. Empty otherwise.
+   * May contain variable references, see `resolve`. */
   value: z.string().max(4000),
 }
 export const step = z.object({ id: stepId, ...stepFields })
@@ -101,6 +105,38 @@ export function organise(raw: unknown): Pick<Library, 'folder' | 'tags'> {
   return { ...(folder ? { folder } : {}), ...(unique.length ? { tags: unique } : {}) }
 }
 
+/** Environment variable name, referenced from step values as `{{name}}`. */
+export const variableName = z
+  .string()
+  .regex(
+    /^[A-Za-z_]\w{0,63}$/,
+    'Variable names use letters, digits or _ and do not start with a digit',
+  )
+
+// `{{name}}` refers to a variable; `\{{` is a literal `{{`.
+const reference = /\\\{\{|\{\{\s*([A-Za-z_]\w{0,63})\s*\}\}/g
+
+/** A value that refers to the named variable. */
+export const variable = (name: string) => '{{' + name + '}}'
+
+/** A value that is exactly `text`, with anything that looks like a reference escaped. */
+export const literal = (text: string) => text.replaceAll('{{', '\\{{')
+
+/** Names of the variables a value or test refers to, in order of first use. */
+export const variablesIn = (...values: string[]) => [
+  ...new Set(values.flatMap((v) => [...v.matchAll(reference)].flatMap((m) => m[1] ?? []))),
+]
+
+/** Substitute variables at run time. Fails on a reference the environment does not define. */
+export function resolve(value: string, vars: Record<string, string> = {}) {
+  return value.replace(reference, (_, name?: string) => {
+    if (!name) return '{{'
+    if (!Object.hasOwn(vars, name))
+      throw Error('Variable “' + name + '” is not set in this environment')
+    return vars[name]
+  })
+}
+
 type Raw = Record<string, unknown>
 
 /** Keep existing unique string IDs; give the rest deterministic IDs (`step-1`, …) by position. */
@@ -125,6 +161,18 @@ function assignIds(steps: unknown): unknown {
 const migrations: Record<number, (d: Raw) => Raw> = {
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
+  // 1: values become templates. Escape text that would now read as a variable reference.
+  1: (d) => ({
+    ...d,
+    schema: 2,
+    steps: Array.isArray(d.steps)
+      ? d.steps.map((s) =>
+          s && typeof s === 'object' && typeof (s as Raw).value === 'string'
+            ? { ...(s as Raw), value: literal((s as Raw).value as string) }
+            : s,
+        )
+      : d.steps,
+  }),
 }
 
 /** Schema version of raw stored data. Unversioned data is version 0. */

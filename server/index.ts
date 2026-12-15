@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { environment, active, address, type Env, type Run } from '../src/model.ts'
 import {
   SCHEMA_VERSION,
+  createStep,
   loadTest,
   organise,
   parseDefinition,
@@ -17,7 +18,7 @@ import {
   type Test,
 } from '../src/definition.ts'
 import { reportIndex, stepEvidence, parseScope } from '../src/report.ts'
-import { execute, record, type Control } from './engine.ts'
+import { execute, record, type Control, type Recorder } from './engine.ts'
 import { examples, demo } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
@@ -100,7 +101,8 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   let tail = Promise.resolve()
   let recording: Awaited<ReturnType<typeof record>> | undefined,
     starting = false,
-    steps: Step[] = []
+    steps: Step[] = [],
+    recorder: Recorder = {}
   let origin = ''
   app.addHook('onRequest', async (req, res) => {
     if (
@@ -129,6 +131,7 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     envs: all<Env>('env'),
     runs: summaries(),
     recording: !!recording || starting,
+    paused: !!recording && !!recorder.paused,
     steps,
   }))
   app.post('/api/tests', async (req) => {
@@ -187,11 +190,13 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     let env = body.env ? get<Env>('env', body.env) : parent?.env
     if (env && ['demo', 'fixed'].includes(env.id)) env = get<Env>('env', env.id)
     if (!env) throw Error('Select an environment')
+    // Variable values stay in the environment. Runs resolve them when they start.
+    const { variables: _, ...snapshot } = env
     if (jobs.size >= 100) throw Error('Queue full. Wait for existing runs to finish.')
     const run: Run = {
       id: id(),
       test,
-      env,
+      env: snapshot,
       parent: parent?.id,
       status: 'Queued',
       created: Date.now(),
@@ -204,7 +209,11 @@ export async function start(port = 4173, root = resolve('.mellow')) {
     put('run', run)
     tail = tail
       .then(async () => {
-        if (!ctrl.cancel) await execute(run, ctrl, images, () => put('run', run))
+        if (ctrl.cancel) return
+        try {
+          ctrl.variables = get<Env>('env', snapshot.id).variables
+        } catch {}
+        await execute(run, ctrl, images, () => put('run', run))
       })
       .catch(console.error)
       .finally(() => {
@@ -239,18 +248,33 @@ export async function start(port = 4173, root = resolve('.mellow')) {
   library(app, store)
   app.post('/api/record', async (req) => {
     if (recording || starting) throw Error('Recorder is busy')
-    const { env, path } = z.object({ env: z.string(), path: z.string() }).parse(req.body)
-    const url = address(get<Env>('env', env).url, path)
+    // Start from the test's Open path, or from the environment's base URL with a new Open step.
+    const { env, path } = z.object({ env: z.string(), path: z.string().optional() }).parse(req.body)
+    const base = get<Env>('env', env).url
+    const url = address(base, path ?? '.')
     starting = true
-    steps = []
+    steps = path === undefined ? [createStep({ action: 'Open', target: '.', value: '' })] : []
+    recorder = { base }
     try {
-      recording = await record(url, steps, () => {
-        recording = undefined
-      })
+      recording = await record(
+        url,
+        steps,
+        () => {
+          recording = undefined
+        },
+        false,
+        recorder,
+      )
       return { ok: true }
     } finally {
       starting = false
     }
+  })
+  app.post('/api/record/pause', async (req) => {
+    const { paused } = z.object({ paused: z.boolean() }).parse(req.body)
+    if (!recording) throw Error('Recording has finished')
+    recorder.paused = paused
+    return { paused }
   })
   app.post('/api/finish', async () => {
     await recording?.close()

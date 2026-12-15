@@ -5,12 +5,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { start } from '../server/index.ts'
-import { copySteps, createStep, organise, type Step, type Test } from '../src/definition.ts'
+import {
+  SCHEMA_VERSION,
+  copySteps,
+  createStep,
+  organise,
+  type Step,
+  type Test,
+} from '../src/definition.ts'
 import { filterTests, facets, lastResult, noFilters, type Filters } from '../src/filters.ts'
 import type { Summary } from '../src/model.ts'
 
 const make = (id: string, name: string, extra: Partial<Test> = {}): Test => ({
-  schema: 1,
+  schema: SCHEMA_VERSION,
   id,
   name,
   version: 1,
@@ -21,7 +28,7 @@ const make = (id: string, name: string, extra: Partial<Test> = {}): Test => ({
 const ran = (t: Test, status: Summary['status'], env = 'demo', version = t.version) =>
   ({
     id: t.id + status + env + version,
-    test: { schema: 1, id: t.id, name: t.name, version, updated: 0 },
+    test: { schema: SCHEMA_VERSION, id: t.id, name: t.name, version, updated: 0 },
     env: { id: env, name: env, url: 'http://x/' },
     status,
     created: 0,
