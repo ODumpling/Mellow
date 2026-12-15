@@ -102,7 +102,7 @@ export async function startCloud(options: CloudOptions = {}) {
       await Promise.all(workers.map((w) => w.stop()))
       await app.close()
       if (!options.db) await db.close()
-      if (scratch) rmSync(scratch, { recursive: true, force: true })
+      if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 10 })
     },
   }
 }

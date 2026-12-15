@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import { start } from '../server/index.ts'
 import { electronStore, fileStore, memoryStore, type CredentialStore } from '../server/cloud.ts'
 import { bootCloud } from '../cloud/testing.ts'
@@ -416,7 +417,14 @@ test('credential stores: labelled fallbacks and the Electron bridge', async () =
     assert.match(store.label, /not the OS credential store/)
     assert.match(memoryStore().label, /not the OS credential store/)
     await store.save({ url: 'http://x', token: 't' })
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    if (process.platform === 'win32') {
+      // File modes do nothing on Windows: the ACL grants the current user alone, nothing inherited.
+      const acl = execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [file], {
+        encoding: 'utf8',
+      })
+      assert.equal(acl.match(/:\(/g)?.length, 1, acl)
+      assert.doesNotMatch(acl, /\(I\)/, acl)
+    } else assert.equal(statSync(file).mode & 0o777, 0o600)
     assert.deepEqual(await store.load(), { url: 'http://x', token: 't' })
     await store.clear()
     assert.equal(await store.load(), undefined)

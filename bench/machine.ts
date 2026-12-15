@@ -1,9 +1,28 @@
 // The machine a benchmark ran on, recorded with its results. On macOS this includes the model,
-// so results name the reference laptop (PLAN.md §4) exactly.
+// so results name the reference laptop (PLAN.md §4) exactly; on Windows, the maker and model.
 import { execFileSync } from 'node:child_process'
 import { cpus, loadavg, platform, release, totalmem } from 'node:os'
 
+function windowsHardware(): Record<string, string> {
+  try {
+    const model = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "$c = Get-CimInstance Win32_ComputerSystem; $c.Manufacturer + ' ' + $c.Model",
+      ],
+      { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    ).trim()
+    return model ? { 'Model Name': model } : {}
+  } catch {
+    return {}
+  }
+}
+
 function hardware(): Record<string, string> {
+  if (platform() === 'win32') return windowsHardware()
   if (platform() !== 'darwin') return {}
   try {
     const out = execFileSync('system_profiler', ['SPHardwareDataType'], {

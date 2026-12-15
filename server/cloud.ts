@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { Readable } from 'node:stream'
+import { execFileSync } from 'node:child_process'
+import { win32 } from 'node:path'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { Version, VersionInfo } from '../src/publishing.ts'
@@ -42,18 +44,50 @@ export function memoryStore(): CredentialStore {
   }
 }
 
-/** Plain-text JSON file readable only by the current user. Fallback outside Electron. */
+/**
+ * Plain-text JSON file readable only by the current user. Fallback outside Electron. File modes
+ * do nothing on Windows, so there the file's ACL is replaced by one granting only the current
+ * user, before the credentials are written to it.
+ */
 export function fileStore(path: string): CredentialStore {
   return {
     label: 'Plain file in the workspace (not the OS credential store)',
     secure: false,
     load: async () => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined),
     async save(c) {
+      if (process.platform === 'win32') {
+        writeFileSync(path, '')
+        try {
+          restrictToCurrentUser(path)
+        } catch (e) {
+          rmSync(path, { force: true })
+          throw Error('Could not make the credentials file private: ' + (e as Error).message)
+        }
+      }
       writeFileSync(path, JSON.stringify(c), { mode: 0o600 })
       chmodSync(path, 0o600)
     },
     clear: async () => rmSync(path, { force: true }),
   }
+}
+
+let currentSid: string | undefined
+/** Windows: drop inherited permissions and grant full control to the current user's SID alone. */
+export function restrictToCurrentUser(path: string) {
+  // By full path: Git Bash and similar shells put a POSIX `whoami` first on PATH.
+  const system32 = win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+  currentSid ??= /"(S-1-[\d-]+)"/.exec(
+    execFileSync(win32.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    }),
+  )?.[1]
+  if (!currentSid) throw Error('the current user has no SID')
+  execFileSync(
+    win32.join(system32, 'icacls.exe'),
+    [path, '/inheritance:r', '/grant:r', '*' + currentSid + ':F'],
+    { stdio: 'ignore', windowsHide: true },
+  )
 }
 
 type Port = {

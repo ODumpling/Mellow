@@ -147,15 +147,36 @@ app
       [dir, credentialStoreLabel()],
       { cwd: app.getAppPath() },
     )
+    let started = false
     worker.on('message', ({ origin, error, credentials: request }) => {
       if (request) return worker.postMessage({ credentials: credentials(dir, request) })
       if (error) return fail(error)
+      started = true
       openWorkspace(origin).catch(fail)
+    })
+    worker.on('exit', (code) => {
+      worker = undefined
+      if (!started && !quitting)
+        fail('The local service stopped before it started (code ' + code + ')')
     })
   })
   .catch(fail)
 app.on('window-all-closed', () => app.quit())
-app.on('will-quit', () => {
-  worker?.kill()
-  if (temp) fs.rmSync(temp, { recursive: true, force: true })
+let quitting = false
+app.on('will-quit', (event) => {
+  quitting = true
+  // Wait for the service to exit before removing its workspace: Windows refuses to delete files
+  // a process still has open, such as the SQLite database.
+  if (worker) {
+    event.preventDefault()
+    worker.once('exit', () => app.quit())
+    worker.kill()
+    return
+  }
+  if (temp)
+    try {
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10 })
+    } catch (e) {
+      console.error('Could not remove ' + temp + ': ' + e.message)
+    }
 })
