@@ -1,3 +1,4 @@
+import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -436,6 +437,29 @@ test('a literal Fill value is withheld until its step types it into a plain fiel
   assert.deepEqual(run.redactedSteps, [password.id])
   // Before its step ran, the plain literal was withheld too.
   assert.ok(saved.slice(0, 2).every((x) => !x.snapshot.includes(PLAIN)))
+})
+
+test('a field swapped for a password input while Fill waits keeps the literal withheld', async (t) => {
+  // The text input is disabled, so fill() waits; meanwhile the page replaces it with a password
+  // input under the same label, which is the element that receives the value.
+  const server = createServer((_, res) =>
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html>
+<div id="box"><label>Code <input disabled></label></div>
+<script>
+setTimeout(() => (box.innerHTML = '<label>Code <input type="password"></label>'), 300)
+</script>`),
+  )
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  const { port } = server.address() as AddressInfo
+  const SWAPPED = 'Swapped-secret-7731'
+  const { run, saved } = await runSteps(t, `http://127.0.0.1:${port}/`, [
+    { action: 'Open', target: '.', value: '' },
+    { action: 'Fill', target: { by: 'label', value: 'Code' }, value: SWAPPED },
+  ])
+  assert.equal(run.status, 'Passed')
+  for (const { snapshot } of saved) assertClean('saved run', snapshot, [SWAPPED])
+  assert.equal(run.test.steps[1].value, redacted)
 })
 
 test('a query-only request target shows the path it resolves to', () => {

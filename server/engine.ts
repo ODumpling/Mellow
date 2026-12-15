@@ -212,6 +212,19 @@ export async function perform(
       break
     case 'Fill':
       await el.fill(value(), { timeout: left() })
+      // fill() resolves the target again, so the page may have swapped the field meanwhile. The
+      // value counts as typed into a plain field only if the element now focused is the target
+      // and is not sensitive; anything else is treated as sensitive.
+      if (field && !field.sensitive) {
+        const plain = await el
+          .evaluate((e, q) => e === e.ownerDocument.activeElement && !e.closest(q), sensitive)
+          .catch(() => false)
+        if (!plain) {
+          field.sensitive = true
+          secrets!.add(value())
+          for (const name of variablesIn(s.value)) if (vars?.[name]) secrets!.add(vars[name])
+        }
+      }
       break
     case 'Select':
       await el.selectOption(value().split('\n'), { timeout: left() })
