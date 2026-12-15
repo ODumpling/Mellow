@@ -251,31 +251,32 @@ export function startWorker(options: WorkerOptions) {
         )
         .finally(() => (checking = undefined)))
     const unsubscribe = notifications?.subscribe(job.runId, () => void checkCancel())
-    // When the lease was last confirmed: the send time of the claim or of the last heartbeat the
-    // cloud answered. Without a confirmation for a whole lease (the cloud is unreachable) the reaper
-    // may interrupt the attempt; checked every beat, stopping one beat early stops it in time.
+    const giveUp = () => {
+      if (lost) return
+      lost = ctrl.cancel = true
+      void ctrl.context?.close().catch(() => {})
+    }
+    // The lease runs from the send time of the claim or of the last heartbeat the cloud answered.
+    // When it ends without a renewal (the cloud is unreachable) the reaper may interrupt the
+    // attempt, so the worker stops executing it then.
     let heldAt = claimedAt
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      clearTimeout(deadline)
+      deadline = setTimeout(giveUp, Math.max(0, heldAt + backend.leaseMs - Date.now()))
+    }
+    arm()
     const beat = setInterval(() => {
       if (lost) return
-      if (Date.now() - heldAt >= backend.leaseMs - heartbeatMs) {
-        lost = ctrl.cancel = true
-        void ctrl.context?.close().catch(() => {})
-        return
-      }
       const sent = Date.now()
       backend.heartbeat(job, name).then(
         ({ held, cancelRequested }) => {
-          // A backend that reports cancels with the heartbeat saves a cancelRequested() call.
-          if (held) {
-            heldAt = Math.max(heldAt, sent)
-            return void (cancelRequested === undefined
-              ? checkCancel()
-              : cancelRequested && cancel())
-          }
           if (lost) return
-          // The reaper interrupted this attempt: stop executing it.
-          lost = ctrl.cancel = true
-          void ctrl.context?.close().catch(() => {})
+          if (!held) return giveUp() // the reaper interrupted this attempt
+          heldAt = Math.max(heldAt, sent)
+          arm()
+          // A backend that reports cancels with the heartbeat saves a cancelRequested() call.
+          void (cancelRequested === undefined ? checkCancel() : cancelRequested && cancel())
         },
         () => {},
       )
@@ -357,6 +358,7 @@ export function startWorker(options: WorkerOptions) {
         await backend.finish(job, name, 'infrastructure_error', { error: (e as Error).message })
     } finally {
       clearInterval(beat)
+      clearTimeout(deadline)
       unsubscribe?.()
       await proxy?.close().catch(() => {})
       current = undefined
