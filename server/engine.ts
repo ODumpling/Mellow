@@ -113,8 +113,8 @@ function report(frame: Frame | undefined, expected: string, actual: string, pass
 /**
  * Performs one step within a bounded time. Sets `frame.matches` for element steps, and
  * `frame.expected` and `frame.actual` for checks. Values resolve `{{name}}` references from
- * `vars`. Check request steps read the requests captured so far from `requests`, with unredacted
- * URLs (origin and path). A value typed into a sensitive field (a literal Fill value, or one with
+ * `vars`. Check request steps read the requests captured so far from `requests`, matched on their
+ * unredacted origin and path (`raw`) and shown by their recorded, redacted `url`. A value typed into a sensitive field (a literal Fill value, or one with
  * variables) is added to `secrets`, so evidence recorded from then on redacts it.
  */
 export async function perform(
@@ -123,7 +123,7 @@ export async function perform(
   base: string,
   frame?: Frame,
   vars?: Record<string, string>,
-  requests?: () => readonly RequestInfo[],
+  requests?: () => readonly (RequestInfo & { raw?: string })[],
   secrets?: Set<string>,
 ) {
   const deadline = Date.now() + timeouts.step
@@ -502,7 +502,7 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       r.frames.push(frame)
       save()
       try {
-        const requests = () => r.requests.map((q) => ({ ...q, url: rawUrls.get(q) ?? q.url }))
+        const requests = () => r.requests.map((q) => ({ ...q, raw: rawUrls.get(q) }))
         await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
       } catch (e) {
         if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
