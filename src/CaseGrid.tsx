@@ -1,6 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ClipboardPaste, Columns3, Plus, Settings2, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import {
+  ClipboardPaste,
+  Columns3,
+  GitFork,
+  MoreHorizontal,
+  Plus,
+  Settings2,
+  Sparkles,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react'
 import type { CaseRow, CaseTable, Cell, Column } from './caseTypes'
+import { addOutcome } from './caseFlowModel'
+import { describeStepTarget, type Step } from './definition'
+import { describeStep } from './editor'
 import { cellValue, generateCases, validateColumn } from './caseValues'
 import {
   appendCases,
@@ -14,7 +28,8 @@ import './caseGrid.css'
 
 type Props = {
   table: CaseTable
-  onChange: (table: CaseTable) => void
+  onChange: (table: CaseTable, steps?: Step[]) => void
+  steps?: Step[]
   selected: string[]
   onSelect: (ids: string[]) => void
   active: string
@@ -43,6 +58,8 @@ const hints: Partial<Record<Column['type'], string>> = {
   reference: 'Variable name',
 }
 const modes = { raw: 'Invalid input', empty: 'Empty · clear', null: 'Null · skip' }
+const pills = { raw: 'Invalid', empty: 'Empty · clear', null: 'Null · skip' }
+const unbindable: string[] = ['Upload file']
 const blank = { value: '' }
 
 function Dialog({
@@ -88,6 +105,7 @@ function CellEditor({
   context: Context
 }) {
   const uid = useId()
+  const [picking, setPicking] = useState(false)
   const { type } = column
   const { mode, value } = cell
   const { variables, timeZone, at } = context
@@ -166,31 +184,52 @@ function CellEditor({
             ))}
           </datalist>
         ) : null}
-        <select
-          aria-label={name + ' input mode'}
-          title={mode ? modes[mode] : 'Value · change input mode'}
-          className={mode ? 'cg-mode chosen' : 'cg-mode'}
-          value={mode ?? ''}
-          onChange={(e) => {
-            const next = e.target.value as Cell['mode']
-            const text =
-              next === 'empty' || next === 'null'
-                ? ''
-                : next === 'raw' && !mode
-                  ? cellLabel(column, cell)
-                  : value
-            change(next ? { value: text, mode: next } : { value: text })
-          }}
-        >
-          <option value="">Value</option>
-          {Object.entries(modes).map(([k, label]) =>
-            k === 'raw' && type === 'reference' ? null : (
-              <option value={k} key={k}>
-                {label}
-              </option>
-            ),
-          )}
-        </select>
+        {mode || picking ? (
+          <select
+            aria-label={name + ' input mode'}
+            title={mode ? modes[mode] : 'Value · change input mode'}
+            className={mode ? 'cg-mode chosen' : 'cg-mode'}
+            value={mode ?? ''}
+            autoFocus={picking}
+            onBlur={() => setPicking(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setPicking(false)
+              }
+            }}
+            onChange={(e) => {
+              const next = e.target.value as Cell['mode']
+              const text =
+                next === 'empty' || next === 'null'
+                  ? ''
+                  : next === 'raw' && !mode
+                    ? cellLabel(column, cell)
+                    : value
+              setPicking(false)
+              change(next ? { value: text, mode: next } : { value: text })
+            }}
+          >
+            <option value="">Value</option>
+            {Object.entries(mode ? pills : modes).map(([k, label]) =>
+              k === 'raw' && type === 'reference' ? null : (
+                <option value={k} key={k}>
+                  {label}
+                </option>
+              ),
+            )}
+          </select>
+        ) : (
+          <button
+            type="button"
+            className="cg-icon cg-mode-toggle"
+            aria-label={name + ' input mode'}
+            title="Change input mode (Invalid input, Clear field, or Skip step)"
+            onClick={() => setPicking(true)}
+          >
+            <MoreHorizontal />
+          </button>
+        )}
       </div>
       {(error || note) && (
         <small
@@ -638,9 +677,78 @@ function PasteDialog({
   )
 }
 
+function OutcomeMenu({
+  table,
+  steps,
+  onChange,
+}: {
+  table: CaseTable
+  steps: Step[]
+  onChange: Props['onChange']
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const down = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      ref.current?.querySelector<HTMLButtonElement>('.cg-menu-toggle')?.focus()
+    }
+    document.addEventListener('mousedown', down)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('mousedown', down)
+      document.removeEventListener('keydown', key)
+    }
+  }, [open])
+  const split = new Set(table.splits.flatMap((s) => s.paths.flatMap((p) => p.stepIds)))
+  const checks = steps.filter((s) => s.action === 'Check visible' && !split.has(s.id))
+  function pick(visible?: Step) {
+    setOpen(false)
+    const result = addOutcome(table, steps, visible)
+    if (visible) onChange(result.table, result.steps)
+    else onChange(result.table)
+  }
+  return (
+    <div className="cg-menu-wrap" ref={ref}>
+      <button
+        className="cg-menu-toggle"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <GitFork />
+        Expect outcome
+      </button>
+      {open && (
+        <div className="cg-menu" role="menu" aria-label="Expect outcome">
+          {checks.map((s) => (
+            <button
+              key={s.id}
+              role="menuitem"
+              title={'Step ' + (steps.indexOf(s) + 1) + ' · ' + describeStep(s)}
+              onClick={() => pick(s)}
+            >
+              Visible / Absent · {describeStepTarget(s)}
+            </button>
+          ))}
+          <button role="menuitem" onClick={() => pick()}>
+            Custom split (Accepted / Rejected)
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CaseGrid({
   table,
   onChange,
+  steps = [],
   selected,
   onSelect,
   active,
@@ -649,7 +757,7 @@ export function CaseGrid({
   timeZone,
   initialIds,
 }: Props) {
-  const { dataset, splits, assignments, included } = table
+  const { dataset, splits, assignments, included, bindings } = table
   const { columns, rows } = dataset
   const [editing, setEditing] = useState<{ column: Column; generate: boolean }>()
   const [paste, setPaste] = useState(false)
@@ -676,6 +784,17 @@ export function CaseGrid({
     path ? ids.filter((id) => assignments[id]?.[split.id] !== path.id) : []
   const allChanges = changes(visible.map((r) => r.id))
   const selectedChanges = changes(selectedHere)
+  const empty = !rows.length && !filter
+  const bindable = steps.filter((s) => !unbindable.includes(s.action) && !bindings[s.id])
+  const stepName = (s: Step) => 'Step ' + (steps.indexOf(s) + 1)
+  function bind(stepId: string, columnId?: string) {
+    const next = { ...bindings }
+    if (columnId) next[stepId] = { columnId }
+    else delete next[stepId]
+    onChange({ ...table, bindings: next })
+  }
+  const newCase = () =>
+    add([{ id: crypto.randomUUID(), label: 'Case ' + (rows.length + 1), cells: {} }])
   const labels = new Map<string, number>()
   rows.forEach((row) => {
     const key = normalized(row.label)
@@ -762,20 +881,19 @@ export function CaseGrid({
             <Columns3 />
             Add column
           </button>
-          <button disabled={rows.length >= 1000} onClick={() => setPaste(true)}>
-            <ClipboardPaste />
-            Paste cases
-          </button>
-          <button
-            className="primary"
-            disabled={rows.length >= 1000}
-            onClick={() =>
-              add([{ id: crypto.randomUUID(), label: 'Case ' + (rows.length + 1), cells: {} }])
-            }
-          >
-            <Plus />
-            Add case
-          </button>
+          <OutcomeMenu table={table} steps={steps} onChange={onChange} />
+          {!empty && (
+            <>
+              <button disabled={rows.length >= 1000} onClick={() => setPaste(true)}>
+                <ClipboardPaste />
+                Paste cases
+              </button>
+              <button className="primary" disabled={rows.length >= 1000} onClick={newCase}>
+                <Plus />
+                Add case
+              </button>
+            </>
+          )}
         </div>
       </div>
       {filter && (
@@ -835,193 +953,260 @@ export function CaseGrid({
           )}
         </div>
       )}
-      <div
-        className="cg-scroll"
-        role="region"
-        tabIndex={0}
-        aria-label="Case inputs and expected outcomes"
-      >
-        <table aria-label={dataset.name + ' cases'}>
-          <thead>
-            <tr>
-              <th scope="col">Include</th>
-              <th scope="col">
-                <label className="cg-check">
-                  <input
-                    aria-label="Select shown included cases for one run"
-                    type="checkbox"
-                    checked={!!eligible.length && eligible.length === selectedHere.length}
-                    ref={(node) => {
-                      if (node)
-                        node.indeterminate =
-                          selectedHere.length > 0 && selectedHere.length < eligible.length
-                    }}
-                    disabled={!eligible.length}
-                    onChange={(e) =>
-                      onSelect(
-                        e.target.checked
-                          ? [...new Set([...picked, ...eligible])]
-                          : [...picked].filter((id) => !eligible.includes(id)),
-                      )
-                    }
-                  />
-                  Select
-                </label>
-              </th>
-              <th scope="col">Case label</th>
-              {columns.map((c) => (
-                <th key={c.id} scope="col">
-                  <div className="cg-bar">
-                    <button
-                      className="cg-heading"
-                      aria-label={'Edit column ' + c.name}
-                      onClick={() => setEditing({ column: c, generate: false })}
-                    >
-                      {c.name}
-                      <Settings2 />
-                    </button>
-                    {c.type !== 'reference' && (
-                      <button
-                        className="cg-icon"
-                        title={'Generate cases for ' + c.name}
-                        aria-label={'Generate cases for ' + c.name}
-                        onClick={() => setEditing({ column: c, generate: true })}
-                      >
-                        <Sparkles />
-                      </button>
-                    )}
-                  </div>
-                  <small>
-                    {types[c.type]}
-                    {c.type === 'date' && ' · ' + timeZone}
-                  </small>
+      {empty ? (
+        <div className="cg-start">
+          <strong>Add the cases this test should run</strong>
+          <small>
+            Each case is one row of inputs. The steps run once per case, using that row’s values.
+          </small>
+          <div className="cg-bar">
+            <button className="primary" onClick={newCase}>
+              <Plus />
+              Add first case
+            </button>
+            <button onClick={() => setPaste(true)}>
+              <ClipboardPaste />
+              Paste cases
+            </button>
+            {columns.length > 0 && columns[0].type !== 'reference' && (
+              <button onClick={() => setEditing({ column: columns[0], generate: true })}>
+                <Sparkles />
+                Generate cases
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div
+          className="cg-scroll"
+          role="region"
+          tabIndex={0}
+          aria-label="Case inputs and expected outcomes"
+        >
+          <table aria-label={dataset.name + ' cases'}>
+            <thead>
+              <tr>
+                <th scope="col" title="Included cases are saved as this test’s coverage">
+                  Include
                 </th>
-              ))}
-              {splits.map((s) => (
-                <th key={s.id} scope="col">
-                  {s.name}
-                  <small>Expected path</small>
-                </th>
-              ))}
-              <th scope="col" aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((row, i) => {
-              const { id, label } = row
-              const name = label || 'Row ' + (i + 1)
-              const invalid = !label.trim() || labels.get(normalized(label))! > 1
-              return (
-                <tr
-                  key={id}
-                  aria-current={id === active ? 'true' : undefined}
-                  onFocus={() => {
-                    if (active !== id) onActive(id)
-                  }}
-                  onClick={() => {
-                    if (active !== id) onActive(id)
-                  }}
-                >
-                  <td>
+                <th scope="col" title="Selected cases run once or take a bulk change">
+                  <label className="cg-check">
                     <input
+                      aria-label="Select shown included cases for one run"
                       type="checkbox"
-                      aria-label={'Include ' + name}
-                      checked={scope.has(id)}
-                      onChange={(e) =>
-                        setScope(
-                          e.target.checked ? [...scope, id] : [...scope].filter((k) => k !== id),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="checkbox"
-                      aria-label={'Select ' + name + ' for one run'}
-                      disabled={!scope.has(id)}
-                      checked={picked.has(id)}
+                      checked={!!eligible.length && eligible.length === selectedHere.length}
+                      ref={(node) => {
+                        if (node)
+                          node.indeterminate =
+                            selectedHere.length > 0 && selectedHere.length < eligible.length
+                      }}
+                      disabled={!eligible.length}
                       onChange={(e) =>
                         onSelect(
-                          e.target.checked ? [...picked, id] : [...picked].filter((k) => k !== id),
+                          e.target.checked
+                            ? [...new Set([...picked, ...eligible])]
+                            : [...picked].filter((id) => !eligible.includes(id)),
                         )
                       }
                     />
-                  </td>
-                  <th scope="row">
-                    <input
-                      ref={(node) => {
-                        if (node && newLabel.current === id) {
-                          newLabel.current = undefined
-                          node.focus()
-                          node.select()
-                        }
-                      }}
-                      maxLength={150}
-                      aria-label={'Case label ' + (i + 1)}
-                      value={label}
-                      aria-invalid={invalid}
-                      onChange={(e) => update({ ...row, label: e.target.value })}
-                    />
-                    {invalid && (
-                      <small className="cg-error">
-                        {label.trim() ? 'Duplicate label' : 'Enter a label'}
-                      </small>
-                    )}
-                  </th>
-                  {columns.map((c) => (
-                    <td key={c.id}>
-                      <CellEditor
-                        column={c}
-                        name={name + ' · ' + c.name}
-                        context={context}
-                        cell={row.cells[c.id] ?? blank}
-                        change={(cell) => update({ ...row, cells: { ...row.cells, [c.id]: cell } })}
-                      />
-                    </td>
-                  ))}
-                  {splits.map((s) => {
-                    const value = s.paths.find((p) => p.id === assignments[id]?.[s.id])?.id ?? ''
-                    return (
-                      <td key={s.id}>
-                        <select
-                          aria-label={name + ' · ' + s.name + ' expected path'}
-                          aria-invalid={!value && scope.has(id)}
-                          value={value}
-                          onChange={(e) => onChange(assignCases(table, [id], s.id, e.target.value))}
+                    Select
+                  </label>
+                </th>
+                <th scope="col">Case label</th>
+                {columns.map((c) => (
+                  <th key={c.id} scope="col">
+                    <div className="cg-bar">
+                      <button
+                        className="cg-heading"
+                        aria-label={'Edit column ' + c.name}
+                        onClick={() => setEditing({ column: c, generate: false })}
+                      >
+                        {c.name}
+                        <Settings2 />
+                      </button>
+                      {c.type !== 'reference' && (
+                        <button
+                          className="cg-icon"
+                          title={'Generate cases for ' + c.name}
+                          aria-label={'Generate cases for ' + c.name}
+                          onClick={() => setEditing({ column: c, generate: true })}
                         >
-                          <option value="">{scope.has(id) ? 'Required' : 'Unassigned'}</option>
-                          {s.paths.map((p) => (
-                            <option value={p.id} key={p.id}>
-                              {p.name}
+                          <Sparkles />
+                        </button>
+                      )}
+                    </div>
+                    <small>
+                      {types[c.type]}
+                      {c.type === 'date' && ' · ' + timeZone}
+                    </small>
+                    {(() => {
+                      const bound = steps.filter((s) => bindings[s.id]?.columnId === c.id)
+                      if (!bound.length && !bindable.length) return null
+                      const picker = bindable.length > 0 && (
+                        <select
+                          className={bound.length ? 'cg-connect-more' : 'cg-connect'}
+                          aria-label={'Connect ' + c.name + ' to step'}
+                          value=""
+                          onChange={(e) => e.target.value && bind(e.target.value, c.id)}
+                        >
+                          <option value="">{bound.length ? '+ Step…' : 'Connect to step…'}</option>
+                          {bindable.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {stepName(s)} · {describeStep(s).slice(0, 60)}
                             </option>
                           ))}
                         </select>
+                      )
+                      if (!bound.length) return picker
+                      return (
+                        <div className="cg-binds">
+                          {bound.map((s) => (
+                            <span key={s.id} className="cg-bind" title={describeStep(s)}>
+                              → {stepName(s)}
+                              <button
+                                type="button"
+                                aria-label={'Disconnect ' + c.name + ' from ' + stepName(s)}
+                                title={'Disconnect from ' + stepName(s)}
+                                onClick={() => bind(s.id)}
+                              >
+                                <X />
+                              </button>
+                            </span>
+                          ))}
+                          {picker}
+                        </div>
+                      )
+                    })()}
+                  </th>
+                ))}
+                {splits.map((s) => (
+                  <th key={s.id} scope="col">
+                    {s.name}
+                    <small>Expected path</small>
+                  </th>
+                ))}
+                <th scope="col" aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((row, i) => {
+                const { id, label } = row
+                const name = label || 'Row ' + (i + 1)
+                const invalid = !label.trim() || labels.get(normalized(label))! > 1
+                return (
+                  <tr
+                    key={id}
+                    aria-current={id === active ? 'true' : undefined}
+                    onFocus={() => {
+                      if (active !== id) onActive(id)
+                    }}
+                    onClick={() => {
+                      if (active !== id) onActive(id)
+                    }}
+                  >
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={'Include ' + name}
+                        checked={scope.has(id)}
+                        onChange={(e) =>
+                          setScope(
+                            e.target.checked ? [...scope, id] : [...scope].filter((k) => k !== id),
+                          )
+                        }
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={'Select ' + name + ' for one run'}
+                        disabled={!scope.has(id)}
+                        checked={picked.has(id)}
+                        onChange={(e) =>
+                          onSelect(
+                            e.target.checked
+                              ? [...picked, id]
+                              : [...picked].filter((k) => k !== id),
+                          )
+                        }
+                      />
+                    </td>
+                    <th scope="row">
+                      <input
+                        ref={(node) => {
+                          if (node && newLabel.current === id) {
+                            newLabel.current = undefined
+                            node.focus()
+                            node.select()
+                          }
+                        }}
+                        maxLength={150}
+                        aria-label={'Case label ' + (i + 1)}
+                        value={label}
+                        aria-invalid={invalid}
+                        onChange={(e) => update({ ...row, label: e.target.value })}
+                      />
+                      {invalid && (
+                        <small className="cg-error">
+                          {label.trim() ? 'Duplicate label' : 'Enter a label'}
+                        </small>
+                      )}
+                    </th>
+                    {columns.map((c) => (
+                      <td key={c.id}>
+                        <CellEditor
+                          column={c}
+                          name={name + ' · ' + c.name}
+                          context={context}
+                          cell={row.cells[c.id] ?? blank}
+                          change={(cell) =>
+                            update({ ...row, cells: { ...row.cells, [c.id]: cell } })
+                          }
+                        />
                       </td>
-                    )
-                  })}
-                  <td>
-                    <button
-                      className="cg-icon cg-delete"
-                      aria-label={'Delete ' + name}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        drop(row)
-                      }}
-                    >
-                      <Trash2 />
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        {!visible.length && (
-          <div className="cg-empty">
-            {filter ? 'No cases match this filter.' : 'Add a case or paste rows to get started.'}
-          </div>
-        )}
-      </div>
+                    ))}
+                    {splits.map((s) => {
+                      const value = s.paths.find((p) => p.id === assignments[id]?.[s.id])?.id ?? ''
+                      return (
+                        <td key={s.id}>
+                          <select
+                            aria-label={name + ' · ' + s.name + ' expected path'}
+                            aria-invalid={!value && scope.has(id)}
+                            value={value}
+                            onChange={(e) =>
+                              onChange(assignCases(table, [id], s.id, e.target.value))
+                            }
+                          >
+                            <option value="">{scope.has(id) ? 'Required' : 'Unassigned'}</option>
+                            {s.paths.map((p) => (
+                              <option value={p.id} key={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      )
+                    })}
+                    <td>
+                      <button
+                        className="cg-icon cg-delete"
+                        aria-label={'Delete ' + name}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          drop(row)
+                        }}
+                      >
+                        <Trash2 />
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          {!visible.length && <div className="cg-empty">No cases match this filter.</div>}
+        </div>
+      )}
       <small>
         Include saves coverage. Select marks cases for one run or a bulk change.
         {included && ' New cases start excluded.'}

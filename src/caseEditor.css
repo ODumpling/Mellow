@@ -1,14 +1,71 @@
-﻿.case-start,.case-head,.case-nav,.case-report {flex-wrap:wrap;gap:8px}
+.case-start,.case-report {flex-wrap:wrap;gap:8px}
 .case-start,.case-editor {margin: 14px 0 24px}
-.case-editor {border:1px solid var(--border);border-radius:12px;padding:16px;background:var(--surface)}
-.case-start select,.case-head input {width:200px;max-width:100%}
-.case-start span,.case-head span,.case-nav span,.case-report span {font-size:12px;color:var(--ink-muted)}
-.case-nav {padding:14px 0;border-top:1px solid var(--border);margin-top:14px}
-.case-nav button[aria-pressed=true]{background:var(--surface-active);box-shadow:inset 0 0 0 1px var(--border-strong)}
-.case-issue,.case-review {padding:12px;background:var(--badge-amber-bg);color:var(--badge-amber-ink);border-radius:8px;overflow-wrap:anywhere}
+.case-editor {border:1px solid var(--border);border-radius:var(--radius-xl);padding:14px 16px 16px;background:var(--surface);min-width:0}
+.case-start select {width:200px;max-width:100%}
+.case-start span,.case-report span {font-size:12px;color:var(--ink-muted)}
+
+/* Summary bar: what is being run, which view, and how to run it */
+.case-head {display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;min-width:0}
+.case-summary {display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1 1 320px;min-width:0}
+.case-dot {width:9px;height:9px;border-radius:50%;flex:none;background:var(--badge-amber-ink);box-shadow:0 0 0 3px var(--badge-amber-bg)}
+.case-dot.ready {background:var(--focus-ring);box-shadow:0 0 0 3px var(--focus-glow)}
+.case-sentence {font-size:14px;color:var(--ink-secondary);white-space:nowrap}
+.case-sentence strong {color:var(--ink-strong);font-weight:650}
+.case-summary .case-name {width:180px;max-width:100%;flex:0 1 180px;padding:3px 8px;font-size:13px;font-weight:550;box-shadow:none;border-color:transparent;background:var(--surface-subtle)}
+.case-summary .case-name:hover:not(:disabled) {border-color:var(--border)}
+.case-summary .case-name:focus {border-color:var(--focus-ring)}
+.case-pill {font-size:11.5px;font-weight:600;line-height:18px;padding:1px 8px;border-radius:999px;background:var(--badge-neutral-bg);color:var(--badge-neutral-ink);white-space:nowrap}
+
+.case-switch {display:inline-flex;padding:2px;gap:2px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface-subtle)}
+.case-switch button {border-color:transparent;box-shadow:none;background:transparent;padding:4px 10px;font-size:13px;color:var(--ink-muted)}
+.case-switch button[aria-pressed=true] {background:var(--surface);color:var(--ink-strong);border-color:var(--border);box-shadow:var(--shadow-xs)}
+
+.case-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto;min-width:0}
+.case-review-toggle {background:var(--badge-amber-bg);color:var(--badge-amber-ink);border-color:transparent}
+.case-review-toggle:hover:not(:disabled) {background:var(--badge-amber-bg);border-color:var(--badge-amber-ink)}
+
+/* List menu */
+.case-menu-wrap {position:relative}
+.case-menu-toggle svg {width:14px;height:14px;transition:transform .12s ease}
+.case-menu-toggle[aria-expanded=true] svg {transform:rotate(180deg)}
+.case-menu {position:absolute;z-index:30;top:calc(100% + 6px);right:0;width:max-content;min-width:220px;max-width:min(320px,calc(100vw - 32px));
+ display:flex;flex-direction:column;padding:6px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-dialog)}
+.case-menu-meta {margin:0 0 4px;padding:6px 8px 8px;border-bottom:1px solid var(--border-subtle);font-size:12px;color:var(--ink-muted);overflow-wrap:anywhere;white-space:normal}
+.case-menu button {justify-content:flex-start;border-color:transparent;box-shadow:none;background:transparent;padding:6px 8px;font-weight:500;white-space:normal;text-align:left}
+.case-menu button:hover:not(:disabled) {background:var(--surface-hover);border-color:transparent}
+.case-menu .case-menu-danger {margin-top:4px;color:var(--badge-rose-ink)}
+.case-menu .case-menu-danger:hover:not(:disabled) {background:var(--badge-rose-bg)}
+
+/* Readiness callout */
+.case-callout {display:flex;gap:10px;align-items:flex-start;margin-top:12px;padding:10px 12px;border-radius:var(--radius-md);background:var(--badge-amber-bg);color:var(--badge-amber-ink);overflow-wrap:anywhere}
+.case-callout.tip {background:var(--surface-subtle);color:var(--ink-secondary);border:1px solid var(--border-subtle)}
+.case-callout > svg {margin-top:3px}
+.case-callout ul {list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;flex:1;min-width:0}
+.case-callout li {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:13px;line-height:20px}
+.case-callout li span {flex:1 1 240px;min-width:0}
+.case-callout li button {padding:2px 9px;font-size:12.5px;background:var(--surface);color:var(--ink-strong)}
+
+.case-review {margin-top:12px;padding:12px;background:var(--badge-amber-bg);color:var(--badge-amber-ink);border-radius:8px;overflow-wrap:anywhere}
 .case-review ul {max-height:180px;overflow:auto}
+.case-body {margin-top:14px;padding-top:14px;border-top:1px solid var(--border);min-width:0}
 .case-group {border-bottom:1px solid var(--border);padding:10px 0}
 .case-group summary {cursor:pointer;font-weight:600;padding:8px}
 .case-report {margin:12px 0;overflow-wrap:anywhere}
 .case-report select {width:auto;max-width:260px}
 .case-group .tr {padding-left:28px}
+
+/* Cases view: grid beside a live preview of the active case */
+.case-workspace {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(300px,.9fr);gap:16px;align-items:start;min-width:0}
+.case-workspace > * {min-width:0}
+.case-workspace > .case-preview {position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}
+@media (max-width:960px){
+ .case-workspace {grid-template-columns:minmax(0,1fr)}
+ .case-workspace > .case-preview {position:static;max-height:none;overflow:visible}
+}
+
+/* Case badges on the Test steps list */
+.step .sentence .chip.case-chip-bind {background:var(--badge-blue-bg);color:var(--badge-blue-ink)}
+.step .sentence .chip.case-chip-path {background:var(--badge-emerald-bg);color:var(--badge-emerald-ink)}
+.step .sentence .chip.case-chip-warn {background:var(--badge-amber-bg);color:var(--badge-amber-ink)}
+.step .sentence .chip.case-chip-offroute {background:var(--badge-neutral-bg);color:var(--ink-muted);opacity:.75}
+.step .sentence .chip[class*='case-chip'] {flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

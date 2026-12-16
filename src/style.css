@@ -1822,7 +1822,7 @@ p.targetWarning {
   color: var(--ink-muted);
 }
 
-.step.off .sentence > span:last-child {
+.step.off .sentence > span:not(.chip) {
   text-decoration: line-through;
   text-decoration-color: var(--ink-faint);
 }

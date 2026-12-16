@@ -40,7 +40,7 @@ export function CaseFlow({
   table,
   steps,
   onChange,
-  active,
+  active: requested,
   onActive,
   onEdit,
   onCases,
@@ -51,6 +51,8 @@ export function CaseFlow({
     assignments,
     dataset: { rows, columns },
   } = table
+  // Always preview a real case when the table has rows, even if the requested one was removed.
+  const active = rows.some((r) => r.id === requested) ? requested : (rows[0]?.id ?? '')
   const [expanded, setExpanded] = useState<string | null>(null)
   const focusSplit = useRef('')
   const selected = expanded === null ? splits[0]?.id : expanded
@@ -97,10 +99,9 @@ export function CaseFlow({
     const column = columns.find((c) => c.id === binding?.columnId)
     const formats = column ? formatsFor(column) : []
     const url = step.action === 'Open' || step.action === 'Check URL'
+    const targetBind = ['Click', 'Check visible', 'Hover', 'Drag'].includes(step.action)
     const label = 'step ' + number(step)
-    const bindable = !['Click', 'Check visible', 'Hover', 'Upload file', 'Drag'].includes(
-      step.action,
-    )
+    const bindable = step.action !== 'Upload file'
     const check = isCheck(step.action)
     const summary = binding
       ? step.action + (url ? '' : ' · ' + describeStepTarget(step))
@@ -119,7 +120,7 @@ export function CaseFlow({
       if (step.disabled) return 'Skipped'
       if (
         column.type === 'reference' &&
-        (url || step.action === 'Check count' || step.action === 'Check request')
+        (url || targetBind || step.action === 'Check count' || step.action === 'Check request')
       )
         return 'Incompatible reference'
       const cell = row.cells[column.id]
@@ -161,7 +162,10 @@ export function CaseFlow({
           {(bindable || binding) && (
             <select
               aria-label={
-                'Bind ' + (url ? 'URL' : check ? 'expected value' : 'input') + ' for ' + label
+                'Bind ' +
+                (url ? 'URL' : targetBind ? 'target' : check ? 'expected value' : 'input') +
+                ' for ' +
+                label
               }
               value={binding?.columnId ?? ''}
               onChange={(e) => bind(e.target.value)}
@@ -171,9 +175,11 @@ export function CaseFlow({
                   ? 'Use recorded value'
                   : url
                     ? 'Bind URL…'
-                    : check
-                      ? 'Bind expectation…'
-                      : 'Bind input…'}
+                    : targetBind
+                      ? 'Bind target…'
+                      : check
+                        ? 'Bind expectation…'
+                        : 'Bind input…'}
               </option>
               {binding && !column && (
                 <option disabled value={binding.columnId}>
@@ -422,8 +428,24 @@ export function CaseFlow({
                   >
                     <ListFilter />
                     {cases.length} {cases.length === 1 ? 'case' : 'cases'}
-                    <span>{cases.map((r) => r.label).join(', ')}</span>
+                    {cases.length > 8 && <span>{cases.map((r) => r.label).join(', ')}</span>}
                   </button>
+                  {cases.length > 0 && cases.length <= 8 && (
+                    <div className="cf-cases" role="group" aria-label={'Cases for ' + path.name}>
+                      {cases.map((r) => (
+                        <button
+                          type="button"
+                          key={r.id}
+                          className={'cf-case' + (r.id === active ? ' cf-case-on' : '')}
+                          aria-pressed={r.id === active}
+                          title={'Preview ' + r.label + '’s route'}
+                          onClick={() => onActive(r.id)}
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {local.map((s) => card(s, path, split))}
                   {!local.length && path.stepIds.length > 0 && <span>No steps here</span>}
                   {!continued && (
