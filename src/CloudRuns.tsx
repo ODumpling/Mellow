@@ -39,7 +39,16 @@ import { CaseDetails, itemLabel } from './CloudCases'
 import { Destination, ZoneField } from './CloudEnvironments'
 import { CloudReport } from './CloudReport'
 import { ChangedInputs, CloudCompare, RerunPanel } from './CloudCompare'
-import { MAX_CONCURRENCY } from './model'
+import { MAX_CONCURRENCY, excerptLine, type BodyExcerpts } from './model'
+import {
+  ExcerptFields,
+  excerptDraft,
+  excerptProblem,
+  noExcerpts,
+  parseExcerpts,
+  validExcerpts,
+  type ExcerptDraft,
+} from './ExcerptApproval'
 import { date } from './ui'
 
 type Api = <T = any>(url: string, data?: unknown, method?: string) => Promise<T>
@@ -158,10 +167,20 @@ type Form = {
   environment: string
   url: string
   concurrency?: number
+  excerpts: ExcerptDraft
+  /** Failures of an earlier run: its approval, kept unless the tester changes it. */
+  inherited?: BodyExcerpts | null
 }
 
 function request(f: Form): RunRequest | undefined {
-  const where: Pick<RunRequest, 'environment' | 'target' | 'concurrency'> = {
+  const approval = parseExcerpts(f.excerpts)
+  if (excerptProblem(approval)) return undefined
+  const changed =
+    f.kind !== 'failures' || JSON.stringify(approval) !== JSON.stringify(f.inherited ?? null)
+  const where: Pick<RunRequest, 'environment' | 'target' | 'concurrency' | 'bodyExcerpts'> = {
+    ...(changed && (approval || f.kind === 'failures')
+      ? { bodyExcerpts: validExcerpts(approval) }
+      : {}),
     ...(f.environment === 'url'
       ? { target: { baseUrl: f.url, timeZone: f.timeZone.trim() } }
       : f.environment === 'same'
@@ -305,6 +324,7 @@ export function CloudRuns({
     timeZone: 'UTC',
     environment: '',
     url: '',
+    excerpts: noExcerpts,
   })
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
@@ -377,6 +397,8 @@ export function CloudRuns({
         setForm((f) => ({
           ...f,
           items: r.items.filter((i) => failedStates.includes(i.status)).map((i) => i.id),
+          excerpts: excerptDraft(r.bodyExcerpts),
+          inherited: r.bodyExcerpts,
         }))
       },
       (e) => !stale && setProblem((e as Error).message),
@@ -649,6 +671,7 @@ export function CloudRuns({
                 ))}
             </fieldset>
           )}
+          <ExcerptFields value={form.excerpts} onChange={(excerpts) => set({ excerpts })} />
           {preview && (
             <div className="preview" aria-label="Run preview">
               <div className="row facts">
@@ -705,6 +728,13 @@ export function CloudRuns({
                   </p>
                 </div>
               </div>
+              <div className="row env">
+                <div className="grow">
+                  Response excerpts:{' '}
+                  {preview.bodyExcerpts ? excerptLine(preview.bodyExcerpts) : 'none'}
+                  <label>Redacted JSON and plain text responses under these prefixes</label>
+                </div>
+              </div>
               {preview.environment ? (
                 <Destination d={preview.environment} />
               ) : (
@@ -755,6 +785,9 @@ export function CloudRuns({
                     · {run.target.baseUrl} · {run.target.timeZone ?? 'UTC'} ·{' '}
                     {poolLabel(run.workerPool)} · {date(run.created)} · {countLine(run.counts)}
                   </label>
+                  {run.bodyExcerpts && (
+                    <label>Response excerpts approved for {excerptLine(run.bodyExcerpts)}</label>
+                  )}
                 </div>
                 {['queued', 'running'].includes(run.status) && (
                   <button className="stop" onClick={() => cancel(run.id)}>

@@ -17,6 +17,13 @@ import { Destination } from './CloudEnvironments'
 import { StateBadge } from './CloudRuns'
 import { BrowserMismatch } from './LocalBrowser'
 import { date } from './ui'
+import {
+  ExcerptFields,
+  excerptDraft,
+  excerptProblem,
+  parseExcerpts,
+  validExcerpts,
+} from './ExcerptApproval'
 
 // Reruns pinned to their original inputs, and two attempts side by side (#24).
 
@@ -31,6 +38,7 @@ const inputLabels: Record<InputChange['input'], string> = {
   pool: 'Workers',
   baseUrl: 'Base URL',
   allowedHosts: 'Allowed hosts',
+  bodyExcerpts: 'Response excerpts',
   variable: 'Variable',
   secretRef: 'Secret reference',
   secret: 'Secret',
@@ -102,9 +110,15 @@ export function RerunPanel({
   const [env, setEnv] = useState(run.environmentId ?? envs[0]?.id ?? '')
   const [preview, setPreview] = useState<RunPreview>()
   const [problem, setProblem] = useState('')
+  // Starts as the original approval; sent only when the tester changes it.
+  const [excerpts, setExcerpts] = useState(() => excerptDraft(run.bodyExcerpts))
+  const approval = parseExcerpts(excerpts)
+  const invalid = excerptProblem(approval)
+  const changed = !invalid && JSON.stringify(approval) !== JSON.stringify(run.bodyExcerpts ?? null)
   const body: RunRequest = {
     rerun: { runId: run.id, ...(itemIds ? { itemIds } : {}), version, ...(today && { today }) },
     ...(other && env ? { environment: { id: env } } : {}),
+    ...(changed ? { bodyExcerpts: validExcerpts(approval) } : {}),
   }
   const key = JSON.stringify(body)
   useEffect(() => {
@@ -131,7 +145,7 @@ export function RerunPanel({
       aria-label="Rerun"
       onSubmit={(e) => {
         e.preventDefault()
-        if (!preview) return
+        if (!preview || invalid) return
         guard(async () => onStarted(await api<CloudRun>('cloud/runs', body)))
       }}
     >
@@ -139,7 +153,8 @@ export function RerunPanel({
         <div className="grow">
           <b>Rerun {names.join(', ')}</b>
           <label>
-            By default a rerun uses the original test versions, runner and environment revision.
+            By default a rerun uses the original test versions, runner, environment revision and
+            response excerpts.
           </label>
         </div>
         <button type="button" className="flat" onClick={onClose} aria-label="Close rerun">
@@ -183,6 +198,7 @@ export function RerunPanel({
           </label>
         )}
       </div>
+      <ExcerptFields value={excerpts} onChange={setExcerpts} />
       {preview && (
         <div className="preview" aria-label="Rerun preview">
           <div className="row facts">
@@ -239,7 +255,7 @@ export function RerunPanel({
       {problem && <p className="stop">{problem}</p>}
       <div className="row">
         <div className="grow" />
-        <button className="primary" disabled={!preview}>
+        <button className="primary" disabled={!preview || !!invalid}>
           <Play />{' '}
           {selected.some((i) => i.caseInfo) && version === 'original' && !today && !other
             ? 'Rerun original'

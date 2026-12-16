@@ -19,6 +19,7 @@ import {
   type Definition,
   type Step,
 } from '../src/definition.ts'
+import type { BodyExcerpts } from '../src/model.ts'
 import type { Queryable } from './db.ts'
 import { effectiveHosts, loadRevision, resolveDestination } from './environments.ts'
 import { HttpError, notFound } from './errors.ts'
@@ -45,6 +46,8 @@ export type ScopeInput = {
   environment?: { id: string; revision?: number }
   target?: RunTarget
   concurrency?: number
+  /** Null approves none; absent keeps an earlier run's approval (failures and reruns). */
+  bodyExcerpts?: BodyExcerpts | null
 }
 
 type ResolvedItem = EnqueueItem & { name: string; latest: number; pinned: boolean }
@@ -59,6 +62,8 @@ export type ResolvedScope = {
   environmentRevision: number | null
   /** The environment revision's worker pool; null (hosted workers) for an ad-hoc target. */
   workerPool: string | null
+  /** Response body excerpts approved for the run: as requested, else the earlier run's. */
+  bodyExcerpts: BodyExcerpts | null
 }
 
 type Latest = { test: string; name: string; latest: number }
@@ -94,6 +99,7 @@ export async function resolveScope(
   let scope: RunScope
   let items: ResolvedItem[]
   let sourceRun: string | null = null
+  let inherited: BodyExcerpts | null = null
   let destination: Pick<ScopeInput, 'environment' | 'target'> = body
   if (body.testId) {
     const latest = (await latestVersions(db, project, [body.testId])).get(body.testId)
@@ -160,6 +166,7 @@ export async function resolveScope(
     }))
     scope = { kind: 'failures', runId: source.id }
     sourceRun = source.id
+    inherited = source.bodyExcerpts
     if (!body.environment && !body.target) destination = await sameDestination(db, project, source)
   } else if (body.rerun) {
     // Pinned to the original inputs: each attempt's version, its runner (requested; workers run
@@ -201,6 +208,7 @@ export async function resolveScope(
       environment: other ? 'other' : 'original',
     }
     sourceRun = source.id
+    inherited = source.bodyExcerpts
     if (!other) destination = await sameDestination(db, project, source)
   } else throw new HttpError(400, 'Choose a test, a suite or failed tests of a run')
 
@@ -239,6 +247,7 @@ export async function resolveScope(
     environmentId: destination.environment?.id ?? null,
     environmentRevision,
     workerPool,
+    bodyExcerpts: body.bodyExcerpts === undefined ? inherited : body.bodyExcerpts,
   }
 }
 
@@ -409,6 +418,7 @@ export async function previewRun(
       allowedHosts: effectiveHosts(r.target.baseUrl, r.target.allowedHosts ?? []),
       variables: Object.keys(r.target.variables ?? {}).sort(),
     },
+    bodyExcerpts: r.bodyExcerpts,
     queue: {
       ahead: q.ahead,
       running: q.running,
@@ -447,6 +457,7 @@ async function previewChanges(
       variables: r.target.variables ?? {},
       secretRefs: Object.fromEntries(environment?.secrets.map((s) => [s.name, s.ref]) ?? []),
       fingerprints: null,
+      bodyExcerpts: r.bodyExcerpts,
     })
     // Workers run their own runner, never the requested one: a different runner comes first.
     const runnerFirst = (c: (typeof changes)[number]) => (c.input === 'runner' ? 0 : 1)
@@ -470,12 +481,14 @@ type RunRow = {
   workerPool: string | null
   target: RunTarget
   diagnostic: boolean
+  bodyExcerpts: BodyExcerpts | null
   created: number
   source: CloudRunSource | null
 }
 const runColumns = `r.id::text, r.scope, r.source_run_id::text AS "sourceRunId",
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
- er.name AS "environmentName", r.worker_pool AS "workerPool", r.target, r.diagnostic, ${ms('r.created_at')} AS created,
+ er.name AS "environmentName", r.worker_pool AS "workerPool", r.target, r.diagnostic,
+ r.body_excerpts AS "bodyExcerpts", ${ms('r.created_at')} AS created,
  CASE WHEN rs.run_id IS NULL THEN NULL ELSE json_build_object('integrationId', rs.integration_id::text,
  'provider', rs.provider, 'repo', rs.repo, 'branch', rs.branch, 'commitSha', rs.commit_sha,
  'prNumber', rs.pr_number, 'actor', rs.actor, 'commitMessage', rs.commit_message,

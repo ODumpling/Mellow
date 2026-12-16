@@ -13,6 +13,7 @@ import { describeBrowser, openBrowser, runArgs } from './browser.ts'
 import {
   address,
   type Candidate,
+  type BodyExcerpts,
   type Dropped,
   type Frame,
   type PickerState,
@@ -35,6 +36,7 @@ import {
 import {
   redactCaseInfo,
   excerpt,
+  excerptable,
   minSecretLength,
   redactText,
   redactUrl,
@@ -332,7 +334,7 @@ export type Control = {
   /** Response body excerpts, off by default: only requests whose URL (origin and path, relative
    * to the environment URL or absolute) starts with one of `urls`, approved explicitly for this
    * run, keep a redacted text excerpt of at most `maxChars` (default 1000, at most 4000). */
-  bodyExcerpts?: { urls: string[]; maxChars?: number }
+  bodyExcerpts?: BodyExcerpts
 }
 
 /**
@@ -483,6 +485,14 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       item.status = res.status()
       const len = Number(res.headers()['content-length'])
       if (len >= 0) item.bytes = len
+      if (approved.some((a) => item.url.startsWith(a))) {
+        const type = res.headers()['content-type'] ?? ''
+        // The media type alone, so the report can say why an excerpt is missing. Only approved
+        // requests carry it, so it is not part of recordCost.
+        item.contentType = type.split(';')[0].trim().toLowerCase().slice(0, 100) || undefined
+        bytes += (item.contentType?.length ?? 0) + 60
+        if (!excerptable(type)) item.excerptWithheld = 'type'
+      }
     })
     function finish(req: Request, failure?: string) {
       const item = pending.get(req)
@@ -501,24 +511,26 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
     async function bodyExcerpt(req: Request, item: RequestInfo) {
       const res = await req.response()
       if (!res) return
+      const type = res.headers()['content-type'] ?? ''
+      if (!excerptable(type)) return
       const body = (await res.body()).subarray(0, 64 * 1024).toString('utf8')
-      const text = excerpt(
-        body,
-        res.headers()['content-type'] ?? '',
-        secrets,
-        ctrl.bodyExcerpts?.maxChars,
-      )
+      const text = excerpt(body, type, secrets, ctrl.bodyExcerpts?.maxChars)
       if (text === undefined) return
       // Optional: the first evidence dropped as the attempt nears its cap.
       const size = Buffer.byteLength(JSON.stringify(text))
-      if (bytes + size > optional * 0.8) return drop('excerpts', item.origin)
+      if (bytes + size > optional * 0.8) {
+        item.excerptWithheld = 'size'
+        return drop('excerpts', item.origin)
+      }
       bytes += size
       item.excerpt = text
     }
+    // The body is read once the request finished; Chromium never reports that for a body the page
+    // leaves unread, and reading it before would wait forever.
     p.on('requestfinished', (req) => {
       const item = pending.get(req)
       finish(req)
-      if (item && approved.some((a) => item.url.startsWith(a)))
+      if (item && approved.some((a) => item.url.startsWith(a)) && !item.excerptWithheld)
         excerpts.push(bodyExcerpt(req, item).catch(() => {}))
     })
     p.on('requestfailed', (req) => finish(req, req.failure()?.errorText || 'Failed'))

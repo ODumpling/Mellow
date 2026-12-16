@@ -7,6 +7,35 @@ export const ms = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 
 type Lazy = { count: number; list?: RequestInfo[] }
 const size = (n: number) => (n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B')
 
+/** JSON excerpts are indented when complete; a cut excerpt (ending in …) is shown as kept. */
+function pretty(text: string) {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
+}
+
+/** An approved response body excerpt under its request, or why it was not kept. */
+export function Excerpt({ q }: { q: RequestInfo }) {
+  if (q.excerpt !== undefined)
+    return (
+      <figure className="excerpt">
+        <figcaption>Response excerpt · redacted</figcaption>
+        <pre>{pretty(q.excerpt) || '(empty body)'}</pre>
+      </figure>
+    )
+  if (!q.excerptWithheld) return null
+  return (
+    <span className="meta excerpt-withheld">
+      Response excerpt withheld:{' '}
+      {q.excerptWithheld === 'type'
+        ? (q.contentType ?? 'this content type') + ' is not JSON or plain text'
+        : 'left out to keep the attempt under its evidence size limit'}
+    </span>
+  )
+}
+
 /** Network panel for one report step. `requests` is the result of stepRequests() for that step. */
 export function RequestPanel({
   step,
@@ -78,6 +107,7 @@ export function RequestPanel({
               ))}
             {meta.length ? ' · ' + meta.join(' · ') : ''}
           </span>
+          <Excerpt q={q} />
         </div>
         <span className={slow(q) || state === 'Interrupted' ? 'stop' : ''}>
           {q.end === undefined ? state : ms(q.end - q.start)}

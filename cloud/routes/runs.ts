@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
 import { timeZone } from '../../src/cloud.ts'
-import { MAX_CONCURRENCY, environment } from '../../src/model.ts'
+import { MAX_CONCURRENCY, bodyExcerpts, environment } from '../../src/model.ts'
 import type { CloudDeps } from '../app.ts'
 import { allow, requireRole } from '../auth.ts'
 import { HttpError, notFound } from '../errors.ts'
@@ -55,6 +55,9 @@ const start = z
       .optional(),
     /** Upload detailed evidence even when the run passes. */
     diagnostic: z.boolean().optional(),
+    /** Approve redacted response body excerpts for URL prefixes relative to the base URL. Reruns
+     * and failures of an earlier run keep its approval unless this is given; null approves none. */
+    bodyExcerpts: bodyExcerpts.nullable().optional(),
     /** Maximum attempts of this run's environment allowed to run in parallel. */
     concurrency: z.number().int().min(1).max(MAX_CONCURRENCY).optional(),
   })
@@ -98,6 +101,7 @@ export const runRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db, queue 
       workerPool: r.workerPool,
       concurrency: body.concurrency,
       diagnostic: body.diagnostic,
+      bodyExcerpts: r.bodyExcerpts,
     })
     return reply.code(201).send(await loadRun(db, project, id))
   })

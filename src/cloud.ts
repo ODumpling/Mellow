@@ -3,6 +3,7 @@ import type { CaseInfo } from './caseTypes.ts'
 import { z } from 'zod'
 import { definition, variableName } from './definition.ts'
 import { changeSummary, type VersionInfo } from './publishing.ts'
+import type { BodyExcerpts } from './model.ts'
 
 // Wire format between the desktop app and the cloud API (cloud/). Browser-safe: no Node imports.
 // Only published versions sync. Drafts stay in the local workspace.
@@ -289,6 +290,9 @@ export type RunRequest = {
   }
   /** Maximum attempts of this run's environment allowed to run in parallel. */
   concurrency?: number
+  /** Approve redacted response body excerpts. Reruns and failures keep the earlier run's approval
+   * unless this is given; null approves none. */
+  bodyExcerpts?: BodyExcerpts | null
 }
 
 /** Live step progress of a running attempt: one entry per step reached so far. */
@@ -369,6 +373,8 @@ export type CloudRunSummary = {
   baseUrl: string
   /** Detailed evidence is uploaded even when the run passes. */
   diagnostic: boolean
+  /** Response body excerpts approved for the run; null: none. */
+  bodyExcerpts: BodyExcerpts | null
   created: number
   status: RunState
   /** Items per status. */
@@ -409,6 +415,8 @@ export type RunPreview = {
   /** The worker pool that would run it; null for hosted workers. */
   workerPool: string | null
   target: { timeZone?: string; baseUrl: string; allowedHosts: string[]; variables: string[] }
+  /** Response body excerpts the run would approve: as requested, else the earlier run's. */
+  bodyExcerpts: BodyExcerpts | null
   queue: {
     /** Queued attempts of this project and environment that would start first. */
     ahead: number
@@ -426,7 +434,15 @@ export type RunPreview = {
  */
 export type InputChange =
   | {
-      input: 'version' | 'runner' | 'environment' | 'revision' | 'pool' | 'baseUrl' | 'allowedHosts'
+      input:
+        | 'version'
+        | 'runner'
+        | 'environment'
+        | 'revision'
+        | 'pool'
+        | 'baseUrl'
+        | 'allowedHosts'
+        | 'bodyExcerpts'
       from: string
       to: string
     }

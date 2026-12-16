@@ -45,11 +45,13 @@ import {
   Sun,
   Moon,
   ListChecks,
+  FileText,
 } from 'lucide-react'
 import {
   DEFAULT_CONCURRENCY,
   MAX_CONCURRENCY,
   active,
+  excerptLine,
   type Run,
   type Env,
   type InspectorState,
@@ -113,6 +115,14 @@ import {
   type ReplayFailure,
 } from './editor'
 import { useUndo } from './useUndo'
+import {
+  ExcerptFields,
+  excerptProblem,
+  noExcerpts,
+  parseExcerpts,
+  validExcerpts,
+  type ExcerptDraft,
+} from './ExcerptApproval'
 import './style.css'
 type State = {
   tests: Listed[]
@@ -371,6 +381,10 @@ function App() {
   const activeSteps=(t:Test)=>expandCases(t,{ids:t.cases?[activeId]:undefined,timeZone:selected?.timeZone})[0].test.steps
   const selected =
     state.envs.find((e) => e.id === env) ?? state.envs.find((e) => e.id === 'demo') ?? state.envs[0]
+  // Response excerpts approved per environment for new runs in this session (never saved).
+  const [excerpts, setExcerpts] = useState<Record<string, ExcerptDraft>>({})
+  const approval = parseExcerpts(excerpts[selected?.id ?? ''] ?? noExcerpts)
+  const approved = validExcerpts(approval)
   const running = state.runs.some(active)
   const picking = !!state.picker
   // Target problems from the latest finished run of the open test. Step IDs are stable, so they
@@ -529,10 +543,14 @@ function App() {
     options?: RunOptions & { draft?: boolean },
   ) {
     if (!original && !selected) throw Error('Create an environment first')
+    const problem = excerptProblem(approval)
+    if (!parent && problem) throw Error('Response excerpts: ' + problem)
     const result = await api<Run>('runs', {
       test,
       parent,
       env: original ? undefined : selected.id,
+      // A rerun keeps its original approval (the service copies it); new runs use this one.
+      ...(!parent && approved ? { bodyExcerpts: approved } : {}),
       ...options,
     })
     edit(undefined)
@@ -831,6 +849,26 @@ function App() {
               </select>
               <ChevronDown />
             </div>
+            {selected && (
+              <details className="excerpts">
+                <summary
+                  title="Response excerpts approved for new runs on this environment"
+                >
+                  <FileText />
+                  {approved ? 'Excerpts · ' + approved.urls.join(', ') : 'Excerpts off'}
+                </summary>
+                <div className="excerpts-panel">
+                  <ExcerptFields
+                    value={excerpts[selected.id] ?? noExcerpts}
+                    onChange={(next) => setExcerpts((all) => ({ ...all, [selected.id]: next }))}
+                  />
+                  <small>
+                    Applies to new runs and Run to here on {selected.name} until Vesper closes.
+                    Reruns keep the approval of the run they repeat.
+                  </small>
+                </div>
+              </details>
+            )}
           </header>
           <main>
             <BrowserNotice api={api} />
@@ -2248,6 +2286,11 @@ function Report({
         {r.parent ? ' · Rerun' : ''}
         {r.debug ? ' · Debug session' : ''}
       </p>
+      {r.bodyExcerpts && (
+        <p className="excerpt-approval">
+          Response excerpts approved for {excerptLine(r.bodyExcerpts)}
+        </p>
+      )}
       {r.caseInfo && <div className="row case-report">
         {siblings.length>1 && <select aria-label="Case report" value={r.id} onChange={e=>switchRun(e.target.value)}>
           {siblings.map(item=><option key={item.id} value={item.id}>{item.caseInfo?.label} · {item.status}</option>)}

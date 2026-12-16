@@ -10,6 +10,7 @@ import {
   environment,
   active,
   address,
+  bodyExcerpts,
   workspaceSettings,
   type Env,
   type InspectorState,
@@ -269,9 +270,14 @@ export async function start(
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
   app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
   // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
+  // Its JSON error carries a credential-named field, so an approved excerpt shows it redacted.
   app.post('/basket/demo/', async (_, res) => {
     await new Promise((resolve) => setTimeout(resolve, 1500))
-    return res.code(500).send({ ok: false })
+    return res.code(500).send({
+      ok: false,
+      error: 'Basket service unavailable: stock lookup timed out',
+      sessionToken: 'demo-' + id(),
+    })
   })
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.post('/basket/changed/', async () => ({ ok: true }))
@@ -536,6 +542,9 @@ export async function start(
   /** The runs a request starts, not yet saved: one per case of the test, or one rerun. */
   async function prepare(body: z.infer<typeof runRequest>): Promise<Entry[]> {
     const { parent, rows, env, published, draft } = target(body)
+    // A rerun keeps the original approval unless the request sets one (null: none).
+    const approval =
+      body.bodyExcerpts === undefined ? parent?.bodyExcerpts : (body.bodyExcerpts ?? undefined)
     const groupId = rows[0].caseInfo ? id() : undefined
     if (groupId) {
       // Validate the selection before saving anything. Read values afresh at execution time.
@@ -574,8 +583,12 @@ export async function start(
         frames: [],
         requests: [],
         ...(debugging ? { debug: debugging.debug } : {}),
+        ...(approval ? { bodyExcerpts: approval } : {}),
       }
-      const ctrl: Control = { ...debugging?.control }
+      const ctrl: Control = {
+        ...debugging?.control,
+        ...(approval ? { bodyExcerpts: approval } : {}),
+      }
       // Saved without URL queries or literal Fill values; execute rescrubs known secrets as they
       // become known and shows literals typed into fields that are not sensitive.
       const saved = savedTest(run.test, [])
@@ -608,7 +621,9 @@ export async function start(
     queueMicrotask(drain)
     return entries[0].queued
   }
-  const runRequest = runTarget.extend(debugOptions.shape)
+  const runRequest = runTarget
+    .extend(debugOptions.shape)
+    .extend({ bodyExcerpts: bodyExcerpts.nullable().optional() })
   app.post('/api/runs', async (req) => enqueue(await prepare(runRequest.parse(req.body))))
   // A suite run: each member's latest published version, every included case, in suite order.
   // Nothing is queued unless every member can run.

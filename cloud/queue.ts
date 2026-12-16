@@ -1,6 +1,6 @@
 import type { CaseInfo } from '../src/caseTypes.ts'
 import type { Definition } from '../src/definition.ts'
-import { address } from '../src/model.ts'
+import { address, type BodyExcerpts } from '../src/model.ts'
 import { transition, type AttemptState } from './attempts.ts'
 import type { Db, Queryable } from './db.ts'
 
@@ -46,6 +46,8 @@ export type Job = {
   dispatch: number
   /** Upload detailed evidence even when the attempt passes. */
   diagnostic: boolean
+  /** Response body excerpts approved for the run; null (or absent, from older servers): none. */
+  bodyExcerpts?: BodyExcerpts | null
 }
 
 /** One test execution of a run: a pinned published version. */
@@ -81,6 +83,8 @@ export type EnqueueInput = {
   concurrency?: number
   /** Upload detailed evidence even when attempts pass. */
   diagnostic?: boolean
+  /** Response body excerpts approved for the run. */
+  bodyExcerpts?: BodyExcerpts | null
 }
 
 export type QueueOptions = {
@@ -107,7 +111,7 @@ const jobColumns = `j.id::text, j.attempt_id::text AS "attemptId", a.run_id::tex
  r.environment_id AS "environmentId", r.environment_revision AS "environmentRevision",
  j.environment_key AS "environmentKey", j.worker_pool AS "workerPool", r.target,
  a.number AS attempt, a.dispatch,
- r.diagnostic`
+ r.diagnostic, r.body_excerpts AS "bodyExcerpts"`
 const jobFrom = `jobs j JOIN attempts a ON a.id = j.attempt_id JOIN runs r ON r.id = a.run_id
  JOIN run_items i ON i.id = a.item_id`
 
@@ -206,8 +210,9 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
       const insert = async (q: Queryable) => {
         const [run] = await q.query<{ id: string }>(
           `INSERT INTO runs (project_id, environment_id, environment_revision, target, scope,
- source_run_id, diagnostic, worker_pool)
- VALUES ($1, $2, $3, $4::text::jsonb, $5::text::jsonb, $6, $7, $8) RETURNING id::text`,
+ source_run_id, diagnostic, worker_pool, body_excerpts)
+ VALUES ($1, $2, $3, $4::text::jsonb, $5::text::jsonb, $6, $7, $8, $9::text::jsonb)
+ RETURNING id::text`,
           [
             input.project,
             input.environmentId ?? null,
@@ -217,6 +222,7 @@ export function createQueue(db: Db, options: QueueOptions = {}) {
             input.sourceRun ?? null,
             input.diagnostic ?? false,
             input.workerPool ?? null,
+            input.bodyExcerpts ? JSON.stringify(input.bodyExcerpts) : null,
           ],
         )
         const job = {
