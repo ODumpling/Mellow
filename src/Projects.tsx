@@ -164,7 +164,8 @@ export function ProjectSettings({
           <div>
             <strong>Delete project</strong>
             <span>
-              Only an empty project can be deleted. Vesper then opens the default project.
+              Only a project without tests, environments, suites or runs can be deleted. Its data
+              sets are deleted with it, and Vesper opens the default project.
             </span>
           </div>
           <button

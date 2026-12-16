@@ -129,6 +129,8 @@ test('projects keep tests, environments, suites, runs and datasets apart', async
   )
   assert.match((await call('projects/default/delete', {})).body.message, /cannot be deleted/)
   await api('projects/current', { id: yahoo.project.id })
+  // A data set does not keep a project from being deleted; it goes with it.
+  await api('datasets/yahoo-list', { ...list, id: 'yahoo-list' }, 'PUT')
   const deleted = await api('projects/' + yahoo.project.id + '/delete', {})
   assert.equal(deleted.project.id, 'default')
   assert.deepEqual(names(deleted.projects), ['Default project', 'google.com'])

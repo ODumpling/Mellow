@@ -350,13 +350,14 @@ export async function start(
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
+    // Read the project's lists before awaiting secret names, so a switch meanwhile cannot mix them.
     ...workspaces.state(),
     tests: tests().map(versions.describe),
-    envs: await environments(),
     migrations: migrationCandidates(all<Env>('env'), kept(), builtIn),
-    secretStore: { label: vault.label, secure: vault.secure },
     runs: summaries(),
     suites: suites(store),
+    envs: await environments(),
+    secretStore: { label: vault.label, secure: vault.secure },
     settings,
     recording: !!recording || starting,
     paused: !!recording && !!recorder.paused,
@@ -435,6 +436,7 @@ export async function start(
   // Save an environment. `secretValues` sets (text) or clears (null) secret values. They go to
   // the secret store before the environment is saved, and never into the workspace.
   app.post('/api/envs', async (req) => {
+    const owner = project
     const body = req.body as Env & { secretValues?: unknown }
     if (builtIn.includes(body.id)) throw Error('Built-in environments are read only')
     const old = body.id ? get<Env>('env', body.id) : undefined
@@ -452,7 +454,11 @@ export async function start(
     if (stray) throw Error(stray + ' is not a secret variable')
     const key = old?.id ?? id()
     if (values || old?.secrets?.length) await vault.update(key, values ?? {}, names)
-    const saved = put<Env>('env', { ...env, secrets: names.length ? names : undefined, id: key })
+    const saved = put<Env>(
+      'env',
+      { ...env, secrets: names.length ? names : undefined, id: key },
+      owner,
+    )
     return names.length ? { ...saved, secretsSet: await vault.names(key) } : saved
   })
   // Move plain variables with secret-like names to the secret store, or keep them plain.
@@ -683,12 +689,13 @@ export async function start(
   }
   /** Save the runs together, then queue them. Each case is its own queued run, so cases share the
    * parallel run limit. */
-  function enqueue(entries: Entry[]) {
+  /** `owner` is the project the request started in: preparing may await secret values. */
+  function enqueue(entries: Entry[], owner: string) {
     if (jobs.size + entries.length > 100)
       throw Error('Queue full. Wait for existing runs to finish.')
     db.exec('BEGIN')
     try {
-      for (const { queued } of entries) put('run', queued)
+      for (const { queued } of entries) put('run', queued, owner)
       db.exec('COMMIT')
     } catch (e) {
       db.exec('ROLLBACK')
@@ -704,10 +711,14 @@ export async function start(
   const runRequest = runTarget
     .extend(debugOptions.shape)
     .extend({ bodyExcerpts: bodyExcerpts.nullable().optional() })
-  app.post('/api/runs', async (req) => enqueue(await prepare(runRequest.parse(req.body))))
+  app.post('/api/runs', async (req) => {
+    const owner = project
+    return enqueue(await prepare(runRequest.parse(req.body)), owner)
+  })
   // A suite run: each member's latest published version, every included case, in suite order.
   // Nothing is queued unless every member can run.
   suiteRoutes(app, store, async (tests, env, suite) => {
+    const owner = project
     const entries: Entry[] = []
     for (const [position, test] of tests.entries())
       for (const entry of await prepare({ test, env }).catch((e: Error) => {
@@ -721,7 +732,7 @@ export async function start(
           queued: { ...entry.queued, ...ref },
         })
       }
-    return enqueue(entries)
+    return enqueue(entries, owner)
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),

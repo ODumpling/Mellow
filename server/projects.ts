@@ -77,24 +77,30 @@ export function projects(
     store.put<Project>('project', { ...p, name })
     return state()
   })
-  // Only an empty project can be deleted, so deleting never loses tests or reports.
+  // Only a project without tests, environments, suites or runs can be deleted, so deleting never
+  // loses tests or reports. Its data sets, which the app cannot delete one by one, go with it.
   app.post<P>('/api/projects/:id/delete', async (req) => {
     const p = find(req.params.id)
     if (p.id === DEFAULT_PROJECT) throw Error('The default project cannot be deleted')
-    const held = Number(
-      db
-        .prepare(
-          `SELECT (SELECT COUNT(*) FROM items WHERE project=? AND kind IN ('test','env','suite','run'))
- + (SELECT COUNT(*) FROM datasets WHERE project=?) AS n`,
-        )
-        .get(p.id, p.id)?.n,
-    )
+    const held = db
+      .prepare(
+        "SELECT 1 FROM items WHERE project=? AND kind IN ('test','env','suite','run') LIMIT 1",
+      )
+      .get(p.id)
     if (held)
       throw Error(
         'Only an empty project can be deleted. Delete its tests, environments, suites and runs first.',
       )
     if (p.id === current()) choose(DEFAULT_PROJECT)
-    db.prepare("DELETE FROM items WHERE kind='project' AND id=?").run(p.id)
+    db.exec('BEGIN')
+    try {
+      db.prepare('DELETE FROM datasets WHERE project=?').run(p.id)
+      db.prepare("DELETE FROM items WHERE kind='project' AND id=?").run(p.id)
+      db.exec('COMMIT')
+    } catch (e) {
+      db.exec('ROLLBACK')
+      throw e
+    }
     return state()
   })
   return { state }
