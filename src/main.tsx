@@ -64,6 +64,7 @@ import {
   SCHEMA_VERSION,
   actions,
   createStep,
+  describeFrame,
   describeTarget,
   isPageAction,
   isPageStep,
@@ -1372,6 +1373,21 @@ function App() {
                                   )
                                 }
                               />
+                              {s.target.frame && (
+                                <span className="chip frameChip" title="The element is inside this frame">
+                                  in {describeFrame(s.target.frame)}
+                                  <button
+                                    title="Find the element in the main frame instead"
+                                    aria-label="Use the main frame"
+                                    onClick={() => {
+                                      const { frame: _, ...rest } = s.target
+                                      patch({ target: rest })
+                                    }}
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </span>
+                              )}
                             </>
                           )}
                           {valueHints[s.action] && (

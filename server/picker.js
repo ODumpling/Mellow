@@ -3,9 +3,9 @@
 // letting the page act on the click. A pick sends candidate targets plus the element's text and
 // field value, which prefill a new check. Sensitive fields (same list as capture.js) never send
 // their value. The service previews the chosen target by calling mellowPicker.highlight with its
-// matches.
+// matches. Runs in every frame, so elements inside child frames can be picked too.
 ;(() => {
-  if (window.mellowPicker || window.top !== window) return
+  if (window.mellowPicker) return
   const sensitive =
     'input[type=password],[autocomplete*=password],[autocomplete^=cc-],[autocomplete=one-time-code],[data-private],[data-sensitive]'
   const overlay = window.mellowHighlight
@@ -15,7 +15,7 @@
   hover.className = 'hover'
   hover.hidden = true
   overlay.root.append(style, hover)
-  overlay.message('Vesper · Click an element to pick it')
+  if (window.top === window) overlay.message('Vesper · Click an element to pick it')
   let hovered
   const drawHover = () => {
     hover.hidden = !hovered

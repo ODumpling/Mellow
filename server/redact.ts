@@ -102,7 +102,12 @@ export function excerpt(
   return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '…' : text
 }
 
-type SavedStep = { id?: string; action: string; target: string | { value: string }; value: string }
+type SavedStep = {
+  id?: string
+  action: string
+  target: string | { value: string; frame?: { value: string }[] }
+  value: string
+}
 
 /** A numeric or date input may itself be a sensitive Fill. Apply the same
  * disclosure rule to case metadata as to the corresponding step snapshot. */
@@ -156,7 +161,13 @@ export function redactTest<T extends { steps: SavedStep[] }>(
       target:
         typeof s.target === 'string'
           ? path(s.target)
-          : { ...s.target, value: scrub(s.target.value, known) },
+          : {
+              ...s.target,
+              value: scrub(s.target.value, known),
+              ...(s.target.frame && {
+                frame: s.target.frame.map((f) => ({ ...f, value: scrub(f.value, known) })),
+              }),
+            },
       // Counts and statuses are numbers, never secrets, and must stay valid.
       value: ['Check count', 'Check request'].includes(s.action)
         ? s.value
