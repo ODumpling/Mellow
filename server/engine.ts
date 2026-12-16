@@ -181,6 +181,27 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const sensitive =
   'input[type=password],[autocomplete*=password],[autocomplete^=cc-],[autocomplete=one-time-code],[data-private],[data-sensitive]'
 
+/**
+ * The text of an uploaded file, whole and by line (lines long enough to redact, at most 50), or
+ * nothing for a binary file.
+ */
+function fileText(bytes: Buffer): string[] {
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return []
+  }
+  if (text.includes('\0')) return []
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= minSecretLength)
+  return [...new Set([text.trim(), ...lines.slice(0, 50)])].filter(
+    (v) => v.length >= minSecretLength,
+  )
+}
+
 /** Waits until the target matches exactly `n` elements. Uses Playwright waits, never sleeps. */
 async function reachCount(el: Locator, n: number, left: () => number) {
   for (;;) {
@@ -351,6 +372,8 @@ export async function perform(
         const c = e instanceof HTMLLabelElement ? e.control : e
         return c instanceof HTMLInputElement && c.type === 'file'
       })
+      // A page may show the file back (a preview): its text is redacted from evidence from now.
+      if (secrets) for (const v of fileText(file.buffer)) secrets.add(v)
       if (input) await el.setInputFiles(file, { timeout: left() })
       else {
         const chooser = p.waitForEvent('filechooser', { timeout: left() })

@@ -98,7 +98,9 @@ export function CaseFlow({
     const formats = column ? formatsFor(column) : []
     const url = step.action === 'Open' || step.action === 'Check URL'
     const label = 'step ' + number(step)
-    const bindable = step.action !== 'Click' && step.action !== 'Check visible'
+    const bindable = !['Click', 'Check visible', 'Hover', 'Upload file', 'Drag'].includes(
+      step.action,
+    )
     const check = isCheck(step.action)
     const summary = binding
       ? step.action + (url ? '' : ' · ' + describeStepTarget(step))

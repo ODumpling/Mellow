@@ -63,23 +63,29 @@
   }
   // Hovering inside content cannot be what revealed it.
   const inside = (el, revealed) => revealed.some((r) => r.contains(el))
-  /** Adds what hovering `el` revealed, kept by `key`: the CSS trigger, or the element itself. */
-  const remember = (key, el, revealed) => {
+  /**
+   * Adds what hovering `h.el` revealed, kept by `key`: the CSS trigger, or the element itself.
+   * `h.target` was taken as the pointer entered, before revealed content could change it.
+   */
+  const remember = (key, h, revealed) => {
     if (!revealed.length) return
-    const entry = hovers.find((h) => h.key === key)
+    const entry = hovers.find((x) => x.key === key)
     if (!entry) {
-      if (!inside(el, revealed)) hovers = [...hovers.slice(-9), { key, el, revealed }]
+      if (!inside(h.el, revealed))
+        hovers = [...hovers.slice(-9), { key, el: h.el, target: h.target, revealed }]
       return
     }
     entry.revealed = [...new Set([...entry.revealed, ...revealed])]
-    if (!inside(el, entry.revealed)) entry.el = el
+    if (!inside(h.el, entry.revealed)) Object.assign(entry, { el: h.el, target: h.target })
   }
   document.addEventListener(
     'mouseover',
     (e) => {
       if (!e.isTrusted || !(e.target instanceof Element)) return
       const el = window.mellowLocator.resolve(e.target)
-      over = { el, at: Date.now() }
+      // Its target now: page handlers that reveal content (e.g. inside it) run after this one.
+      over =
+        el === over?.el ? { ...over, at: Date.now() } : { el, at: Date.now(), target: targetOf(el) }
       for (const [trigger, shown] of hoverRules()) {
         let t
         try {
@@ -91,7 +97,7 @@
         const revealed = [...document.querySelectorAll(shown)].filter(
           (x) => x !== t && (t.contains(x) || t.parentElement?.contains(x)) && !x.contains(t),
         )
-        remember(t, el, revealed)
+        remember(t, over, revealed)
       }
     },
     true,
@@ -109,7 +115,8 @@
   }
   new MutationObserver((records) => {
     if (!over || Date.now() - over.at > 1000) return
-    const { el } = over
+    const h = over
+    const { el } = h
     const changed = new Set()
     for (const r of records)
       if (r.type === 'childList')
@@ -127,7 +134,7 @@
     requestAnimationFrame(() =>
       remember(
         el,
-        el,
+        h,
         [...changed].filter((x) => x !== el && visible(x) && near(x, el)),
       ),
     )
@@ -148,7 +155,7 @@
     }
     for (const h of hovers.filter((h) => needed.has(h)))
       if (h.el.isConnected && visible(h.el))
-        window.mellowStep({ action: 'Hover', target: targetOf(h.el), value: '' })
+        window.mellowStep({ action: 'Hover', target: h.target, value: '' })
     hovers = hovers.filter((h) => !needed.has(h))
   }
 
@@ -188,6 +195,8 @@
     if (el.files?.length !== 1) return
     const via = opener?.input === el ? opener.target : undefined
     opener = undefined
+    // The opener's click already recorded the hovers that revealed it.
+    if (!via) hoverFor(el)
     const target = via ?? targetOf(el)
     const file = await read(el.files[0])
     if (file) window.mellowStep({ action: 'Upload file', target, value: '', file, opened: !!via })
@@ -243,11 +252,7 @@
       const from = dragged
       dragged = undefined
       if (!from || !e.isTrusted || !(e.target instanceof Element)) return
-      // A labelled drop zone close above the drop point, else the element dropped on.
-      const zone = e.target.closest('[aria-label],[aria-dropeffect],[data-testid]')
-      let depth = 0
-      for (let x = e.target; zone && x !== zone; x = x.parentElement) depth++
-      const to = zone && depth <= 3 ? zone : window.mellowLocator.resolve(e.target)
+      const to = window.mellowLocator.resolve(e.target)
       if (to === from.el || from.el.contains(to)) return
       window.mellowStep({ action: 'Drag', target: from.target, value: '', to: targetOf(to) })
     },

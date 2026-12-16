@@ -1445,7 +1445,16 @@ function App() {
                               {s.action === 'Upload file' && (
                                 <FileChoice
                                   file={s.file}
-                                  onChange={(file) => patch({ file } as Partial<Step>)}
+                                  // Read asynchronously: applied to the draft as it is now.
+                                  onChange={(file) =>
+                                    changes.change((c) => ({
+                                      steps: c.steps.map((v) =>
+                                        v.id === s.id && v.action === 'Upload file'
+                                          ? { ...v, file }
+                                          : v,
+                                      ),
+                                    }))
+                                  }
                                   onError={warn}
                                 />
                               )}

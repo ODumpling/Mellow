@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Page } from 'playwright'
-import { perform, record } from '../server/engine.ts'
+import { execute, perform, record } from '../server/engine.ts'
 import { start } from '../server/index.ts'
 import { restoreSteps, snapshot } from '../server/redact.ts'
 import { bootCloud } from '../cloud/testing.ts'
@@ -24,7 +24,8 @@ import {
 } from '../src/definition.ts'
 import { describeStep } from '../src/editor.ts'
 import { risks } from '../src/debugger.ts'
-import type { Frame } from '../src/model.ts'
+import type { Frame, Run } from '../src/model.ts'
+import { expandCases } from '../src/cases.ts'
 
 // #62: Hover, Upload file and Drag steps record, run (locally and on cloud workers), report and
 // diff, in frames too. Uploaded files show by name and size only.
@@ -62,15 +63,18 @@ async function serve(t: { after(fn: () => unknown): void }, pages: Record<string
   return 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/'
 }
 
-// A page with a menu opened from script, a file input reached through a styled button, and a
+// A page with a menu opened from script (inside its trigger: its name must be taken before),
+// a file input that appears on hover, a file input reached through a styled button, and a
 // drag list; the same widgets inside a named frame.
 const widgets = `<div id="menu"><button id="more">More</button></div>
+<div id="attach"><button id="tools">Tools</button></div>
 <label>Avatar <input type="file" id="avatar"></label><p id="avatarOut"></p>
 <input type="file" id="hidden" hidden><button id="pick">Choose photo</button><p id="pickOut"></p>
 <ul><li draggable="true" id="a">Apple</li><li draggable="true" id="b">Pear</li></ul>
 <div id="bin" aria-label="Fruit bowl" role="region" style="min-height:60px;border:1px solid">Bowl</div><p id="bowl"></p>
 <script>
 more.onmouseenter=()=>{if(!document.getElementById('sub'))menu.insertAdjacentHTML('beforeend','<a id="sub" href="#" onclick="event.preventDefault();said.textContent=\\'Archived\\'">Archive</a>')}
+tools.onmouseenter=()=>{if(!document.getElementById('extra'))tools.insertAdjacentHTML('beforeend','<span> menu</span>');if(!document.getElementById('extra'))attach.insertAdjacentHTML('beforeend','<label id="extra">Extra <input type="file" id="ex"></label>')}
 const read=(input,out)=>input.onchange=async()=>{const f=input.files[0];out.textContent=f.name+' '+f.size+' '+(await f.text())}
 read(avatar,avatarOut);read(hidden,pickOut)
 pick.onclick=()=>hidden.click()
@@ -250,6 +254,89 @@ test('hover, upload and drag run in the page and inside frames', async (t) => {
   )
 })
 
+test('a page that shows an uploaded file back never puts its text in evidence', async (t) => {
+  const url = await serve(t, {
+    '/': `<style>body{font:bold 60px system-ui;color:#000}</style>
+<label>Notes <input type="file" id="f"></label><pre id="out"></pre>
+<script>f.onchange=async()=>out.textContent=await f.files[0].text()</script>`,
+  })
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-gestures-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const notes = fileOf('first line ' + MARK + '\nsecond line of notes', 'notes.txt')
+  const run: Run = {
+    id: 'r1',
+    test: {
+      schema: SCHEMA_VERSION,
+      id: 't1',
+      name: 'Preview',
+      steps: [
+        createStep({ action: 'Open', target: '.', value: '' }),
+        createStep({
+          action: 'Upload file',
+          target: { by: 'label', value: 'Notes' },
+          value: '',
+          file: notes,
+        }),
+        createStep({
+          action: 'Check text',
+          target: { by: 'css', value: '#out' },
+          value: 'nothing',
+        }),
+      ],
+      version: 1,
+      updated: Date.now(),
+    },
+    env: { id: 'e1', name: 'Local', url },
+    status: 'Queued',
+    created: Date.now(),
+    duration: 0,
+    frames: [],
+    requests: [],
+  }
+  const saved: string[] = []
+  await execute(run, {}, dir, () => saved.push(JSON.stringify(run)))
+  assert.equal(run.status, 'Failed')
+  assert.match(run.frames[2].actual!, /\[redacted\]/)
+  for (const s of saved) {
+    assert.ok(!s.includes(MARK), 'no saved run shows the file text')
+    assert.ok(!s.includes('second line of notes'))
+  }
+  // The screenshot masks the preview or is withheld.
+  assert.ok(run.frames[2].image || run.frames[2].imageWithheld)
+})
+
+test('Hover, Upload file and Drag steps take no case value', () => {
+  const steps = [
+    createStep({ action: 'Open', target: '.', value: '' }),
+    createStep({ action: 'Hover', target: { by: 'text', value: 'More' }, value: '' }),
+  ]
+  const cases = {
+    dataset: {
+      id: 'd1',
+      name: 'Menus',
+      revision: 1,
+      columns: [{ id: 'c1', name: 'Menu', type: 'text' }],
+      rows: [{ id: 'r1', label: 'One', cells: { c1: { value: 'x' } } }],
+    },
+    bindings: { [steps[1].id]: { columnId: 'c1' } },
+    splits: [],
+    assignments: {},
+  }
+  assert.throws(
+    () =>
+      expandCases({
+        schema: SCHEMA_VERSION,
+        id: 't',
+        name: 'T',
+        version: 1,
+        updated: 0,
+        steps,
+        cases,
+      } as never),
+    /Hover steps take no value/,
+  )
+})
+
 /** Waits until the element shows `text` (pages read chosen files asynchronously). */
 async function shows(l: import('playwright').Locator, text: string) {
   await l.filter({ hasText: text }).waitFor({ timeout: 2000 })
@@ -271,6 +358,12 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
     await page.getByText('Apple').first().hover()
     await page.getByRole('button', { name: 'More' }).first().hover()
     await page.getByRole('link', { name: 'Archive' }).click()
+    // Hovering Tools adds to its own name and reveals a file input.
+    await page.getByRole('button', { name: 'Tools' }).first().hover()
+    await page
+      .getByLabel('Extra')
+      .first()
+      .setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
     await page
       .getByLabel('Avatar')
       .first()
@@ -300,7 +393,7 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       mimeType: 'text/plain',
       buffer: Buffer.from('inner'),
     })
-    await until(page, steps, 8)
+    await until(page, steps, 10)
   } finally {
     await recorder.close()
   }
@@ -312,15 +405,17 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
     [
       ['Hover', role('button', 'More'), ''],
       ['Click', role('link', 'Archive'), ''],
+      ['Hover', role('button', 'Tools'), ''],
+      ['Upload file', { by: 'label', value: 'Extra' }, 'x.txt'],
       ['Upload file', { by: 'label', value: 'Avatar' }, 'design.txt'],
       ['Upload file', role('button', 'Choose photo'), 'photo.png'],
       ['Drag', { by: 'text', value: 'Pear' }, role('region', 'Fruit bowl')],
-      // Dropped on the bowl's text: the labelled zone around it is the destination.
+      // The element dropped on is the destination.
       ['Drag', { by: 'text', value: 'Apple', frame: shop }, role('region', 'Fruit bowl', shop)],
       ['Upload file', { by: 'label', value: 'Avatar', frame: shop }, 'inner.txt'],
     ],
   )
-  const uploaded = steps[3] as Extract<Step, { action: 'Upload file' }>
+  const uploaded = steps[5] as Extract<Step, { action: 'Upload file' }>
   assert.deepEqual(uploaded.file, design)
   // The recorded steps are valid and replay in a fresh page.
   const d = parseDefinition({ schema: SCHEMA_VERSION, name: 'Recorded', steps })

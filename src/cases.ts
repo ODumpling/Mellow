@@ -58,6 +58,7 @@ function validateStructure(t:CaseTable,steps:Step[]){
  if(!ids.length || ids.some(id=>!t.dataset.rows.some(r=>r.id===id))) throw Error('Choose at least one existing case')
 }
 function bind(s:Step,c:Column,v:string|null):Step[] {
+ if(['Hover','Upload file','Drag'].includes(s.action)) throw Error(s.action+' steps take no value')
  if(v===null){
    if(!['Fill','Select','Press'].includes(s.action)) throw Error('Only an input step can be omitted')
    return []
