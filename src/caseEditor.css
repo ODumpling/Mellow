@@ -59,7 +59,7 @@
 .case-workspace > * {min-width:0}
 .case-workspace > .case-preview {position:sticky;top:calc(var(--topbar-height) + 12px);max-height:calc(100vh - var(--topbar-height) - 24px);overflow:hidden}
 /* Only the body scrolls, so the active case's Run and Debug stay in view */
-.case-workspace > .case-preview .cp-body {min-height:0;overflow-y:auto;margin:-2px -14px;padding:2px 14px}
+.case-workspace > .case-preview .cp-body {min-height:0;overflow-y:auto;margin:-4px -14px;padding:4px 14px;scroll-padding-block:4px}
 @media (max-width:960px){
  .case-workspace {grid-template-columns:minmax(0,1fr)}
  .case-workspace > .case-preview .cp-body {overflow:visible;margin:0;padding:0}
