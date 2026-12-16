@@ -7,6 +7,7 @@ const { app, dialog, ipcMain, BrowserWindow, Menu } = require('electron')
 const { autoUpdater } = require('electron-updater')
 
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
+const INSTALL_TIMEOUT_MS = 20 * 1000
 
 // What Settings shows: disabled (no updates in this build), idle, checking, latest, downloading
 // (version), ready (version, installs on restart) or error (message).
@@ -39,8 +40,6 @@ function setupUpdates({ stop, smoke }) {
   let offered
   // The dialog and Settings both restart; only the first request stops the service and installs.
   let installing = false
-  // Set once quitAndInstall runs: an error after it is the install failing.
-  let installStarted = false
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
   autoUpdater.on('checking-for-update', () => {
@@ -60,16 +59,10 @@ function setupUpdates({ stop, smoke }) {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
-    // The local service stopped for an install that failed: relaunch so it runs again. An error
-    // while the service stops is housekeeping (below), and the install goes ahead.
-    if (installStarted) {
-      app.relaunch()
-      app.exit(0)
-      return
-    }
     // Once ready (staged, on macOS) no check runs, so a later error is housekeeping, such as cache
-    // cleanup: the update still installs, so Restart stays. Other errors: Settings shows the first
-    // line; the console has the rest.
+    // cleanup, even during a restart: the update still installs, so Restart stays. A failed
+    // install is caught by install()'s fallback. Other errors: Settings shows the first line; the
+    // console has the rest.
     if (status.state === 'ready') return
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
@@ -80,14 +73,18 @@ function setupUpdates({ stop, smoke }) {
     if (installing || status.state !== 'ready') return
     installing = true
     await stop()
-    installStarted = true
-    try {
-      autoUpdater.quitAndInstall()
-    } catch (e) {
-      // Same recovery as a reported install error: the service is stopped, so relaunch.
-      console.error('Install failed: ' + (e?.stack || e))
+    // The local service is stopped: should the app still be running after a while, the install
+    // failed, so relaunch to bring the service back.
+    const relaunch = () => {
       app.relaunch()
       app.exit(0)
+    }
+    try {
+      autoUpdater.quitAndInstall()
+      setTimeout(relaunch, INSTALL_TIMEOUT_MS)
+    } catch (e) {
+      console.error('Install failed: ' + (e?.stack || e))
+      relaunch()
     }
   }
   const ready = async (info) => {
