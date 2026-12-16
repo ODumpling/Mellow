@@ -119,7 +119,18 @@ export type Run = {
   debug?: Debug
   /** The browser that executed it (server/browser.ts), e.g. Google Chrome 159.0.8154.59. */
   browser?: { name: string; version: string; profile?: string }
+  /** The suite run this belongs to: every member test (and case) started together. */
+  suite?: SuiteRun
 }
+/** A suite run's members share `run`; `position` is the member test's place in the suite. */
+export type SuiteRun = { id: string; name: string; run: string; position: number; size: number }
+/** A local suite: a named, ordered list of published tests. Each runs its latest published
+ * version, with all its included data-driven cases, when the suite runs. */
+export const suiteInput = z.object({
+  name: z.string().trim().min(1, 'Enter a suite name').max(150),
+  tests: z.array(z.string().min(1)).max(500),
+})
+export type Suite = z.infer<typeof suiteInput> & { id: string; created: number; updated: number }
 /** Counts of evidence the runner left out to stay under the attempt's size cap. */
 export type Dropped = { images: number; excerpts: number; requests: number }
 export type Summary = Omit<Run, 'frames' | 'requests' | 'test'> & { test: Omit<Test, 'steps'> }

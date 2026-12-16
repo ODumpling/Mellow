@@ -44,6 +44,7 @@ import {
   Settings,
   Sun,
   Moon,
+  ListChecks,
 } from 'lucide-react'
 import {
   DEFAULT_CONCURRENCY,
@@ -53,6 +54,7 @@ import {
   type Env,
   type InspectorState,
   type PickerState,
+  type Suite,
   type Summary,
   type WorkspaceSettings,
 } from './model'
@@ -90,6 +92,7 @@ import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { ms } from './RequestPanel'
 import { ReportPanes } from './ReportView'
 import { Library } from './Library'
+import { Suites, suiteCounts } from './Suites'
 import { CaseEditor } from './CaseEditor'
 import { expandCases, includedIds } from './cases'
 import { groupRuns, latestRun } from './filters'
@@ -115,6 +118,7 @@ type State = {
   tests: Listed[]
   envs: Env[]
   runs: Summary[]
+  suites: Suite[]
   settings: WorkspaceSettings
   recording: boolean
   paused: boolean
@@ -300,6 +304,7 @@ function App() {
     tests: [],
     envs: [],
     runs: [],
+    suites: [],
     settings: { concurrency: DEFAULT_CONCURRENCY },
     recording: false,
     paused: false,
@@ -321,7 +326,8 @@ function App() {
     [search, filter] = useState(''),
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false),
-    [sidebar, showSidebar] = useState(true)
+    [sidebar, showSidebar] = useState(true),
+    [creating, createSuite] = useState(false)
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState(''),
     [secretEdits, editSecrets] = useState<SecretEdits>({})
@@ -582,7 +588,7 @@ function App() {
   const query = search.toLowerCase()
   const library = new Set(state.tests.filter((t) => !t.archived).map((t) => t.id))
   const runs = state.runs.filter((r) =>
-    [r.test.name,r.env.name,r.status,r.caseInfo?.label,...(r.caseInfo?.paths??[])].join(' ').toLowerCase().includes(query),
+    [r.test.name,r.env.name,r.status,r.caseInfo?.label,r.suite?.name,...(r.caseInfo?.paths??[])].join(' ').toLowerCase().includes(query),
   )
   const latest = new Map<string, Summary>()
   for (const item of state.runs) {
@@ -761,8 +767,8 @@ function App() {
         <div className="sidebar-body">
           <small>Workspace</small>
           <div className="nav-group">
-            {(['Tests', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
-              const Icon = [FlaskConical, History, Globe2, Cloud, Settings][i]
+            {(['Tests', 'Suites', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
+              const Icon = [FlaskConical, ListChecks, History, Globe2, Cloud, Settings][i]
               return (
                 <button
                   disabled={lock}
@@ -1536,7 +1542,9 @@ function App() {
                     <h1>
                       {page === 'Tests'
                         ? 'Test library'
-                        : page === 'Runs'
+                        : page === 'Suites'
+                          ? 'Suites'
+                          : page === 'Runs'
                           ? 'Test runs'
                           : page === 'Cloud'
                             ? 'Cloud'
@@ -1547,7 +1555,9 @@ function App() {
                     <p>
                       {page === 'Tests'
                         ? 'Create, organise and run your browser tests.'
-                        : page === 'Runs'
+                        : page === 'Suites'
+                          ? 'Run published tests together, in order, on the selected environment.'
+                          : page === 'Runs'
                           ? 'Review results and replay each step.'
                           : page === 'Cloud'
                             ? 'Share published versions through the cloud API.'
@@ -1560,6 +1570,10 @@ function App() {
                   {page === 'Tests' ? (
                     <button className="primary" onClick={() => openTest()}>
                       <Plus /> New test
+                    </button>
+                  ) : page === 'Suites' ? (
+                    <button className="primary" onClick={() => createSuite(true)}>
+                      <Plus /> New suite
                     </button>
                   ) : page === 'Environments' ? (
                     <button
@@ -1732,6 +1746,23 @@ function App() {
                       await refresh()
                     }}
                   />
+                ) : page === 'Suites' ? (
+                  <Suites
+                    api={api}
+                    suites={state.suites}
+                    tests={state.tests}
+                    runs={state.runs}
+                    env={selected}
+                    guard={guard}
+                    refresh={async () => void (await refresh())}
+                    run={async (s) => {
+                      await api('suites/' + s.id + '/run', { env: selected.id })
+                      navigate('Runs')
+                      await refresh()
+                    }}
+                    create={creating}
+                    onCreate={() => createSuite(false)}
+                  />
                 ) : page === 'Cloud' ? (
                   <CloudPage
                     api={api}
@@ -1881,14 +1912,14 @@ function App() {
                         </div>
                         {Array.from(groupRuns(runs),([id,items])=>{
                           const first=items[0]
-                          const rows=items.map((r) => (
+                          const row=(r:Summary)=>(
                           <button
                             key={r.id}
                             className="tr"
                             onClick={() => guard(async () => view(await openReport(r.id)))}
                           >
                             <div>
-                              {r.caseInfo?.label??r.test.name}
+                              {r.caseInfo ? (first.suite ? r.test.name + ' · ' : '') + r.caseInfo.label : r.test.name}
                               {r.caseInfo?.paths.length ? ' · '+r.caseInfo.paths.join(' → ') : ''}
                               <label>
                                 {r.env.name} · {ranLabel(r)}
@@ -1900,16 +1931,20 @@ function App() {
                               {ms(r.duration)} <ChevronRight />
                             </span>
                           </button>
-                        ))
-                        if(!first.caseInfo)return rows
+                        )
+                        if(!first.caseInfo && !first.suite)return row(first)
                         const pending=items.filter(active)
                         const retry=items.filter(r=>failed.includes(r))
+                        // A suite run lists its tests in suite order; their cases follow each test.
+                        const ordered=first.suite?[...items].sort((a,b)=>a.suite!.position-b.suite!.position):items
                         return <details key={id} className="case-group" open>
-                          <summary>{first.test.name} · {items.length} of {first.caseInfo.total??first.groupSize} cases · {items.filter(r=>r.status==='Passed').length} passed · {items.filter(r=>r.status==='Failed').length} failed
+                          <summary>{first.suite
+                            ? <>Suite {first.suite.name} · {first.env.name} · {first.suite.size} test{first.suite.size===1?'':'s'}{items.length!==first.suite.size && ' · '+items.length+' runs'} · {suiteCounts(items)}</>
+                            : <>{first.test.name} · {items.length} of {first.caseInfo!.total??first.groupSize} cases · {items.filter(r=>r.status==='Passed').length} passed · {items.filter(r=>r.status==='Failed').length} failed
                           {pending.length>0 && ' · '+pending.length+' pending'}
-                          {items.some(r=>r.status==='Cancelled') && ' · '+items.filter(r=>r.status==='Cancelled').length+' cancelled'}
+                          {items.some(r=>r.status==='Cancelled') && ' · '+items.filter(r=>r.status==='Cancelled').length+' cancelled'}</>}
                           </summary>
-                          {rows}
+                          {ordered.map(row)}
                           {pending.length>0 && <button onClick={()=>guard(async()=>{
                             await Promise.all(pending.map(r=>api('runs/'+r.id+'/stop',{})))
                             await refresh()
@@ -1917,7 +1952,7 @@ function App() {
                           {retry.length>0 && <button onClick={()=>guard(async()=>{
                             for(const r of retry)await api('runs',{parent:r.id})
                             await refresh()
-                          })}>Retry failed cases ({retry.length})</button>}
+                          })}>Retry failed {first.suite?'tests':'cases'} ({retry.length})</button>}
                         </details>
                         })}
                         {!runs.length && (

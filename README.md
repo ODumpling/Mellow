@@ -103,6 +103,7 @@ Edits in the editor autosave as a draft shortly after each change. There is no S
 | ------------------------------- | ---------------------------------------------------------------------------------- |
 | **Run** in the library          | The latest published version. A test that has never been published runs its draft. |
 | **Run all**, **Retry failures** | As **Run**. Retries repeat the version of the failed run.                          |
+| **Run suite**                   | Each member's latest published version, with all its included cases.               |
 | **Run draft** in the editor     | The current draft, after saving it.                                                |
 | **Rerun original**              | Exactly what the original run executed.                                            |
 
@@ -142,7 +143,15 @@ Each row shows the step count and publishing state: `v3`, `v3 · draft changes` 
 | Archive                       | Hide the test from the library, **Run all** and **Retry failures**. Queued runs are cancelled. Open **Archived** to restore it.              |
 | Delete permanently (archived) | Type the test name to confirm. The test can no longer run or be rerun from a report, and queued runs are cancelled. Existing reports remain. |
 
-Suites do not exist yet. Deleted tests are excluded from every future run.
+Deleted tests are excluded from every future run.
+
+### Suites
+
+A suite is a named, ordered list of published tests in the local workspace, like a cloud suite. On the **Suites** page, **New suite** creates one; add published tests from its menu, order them with the arrows, remove them, rename or delete the suite. Each member runs its latest published version with every included data-driven case. Unpublished drafts and archived tests cannot be added.
+
+**Run suite** queues every member on the selected environment as one suite run, in suite order, all or none: when a member cannot run (for example a case needs a missing variable), nothing is queued. The **Runs** page groups the suite run's results under one heading, such as `Suite Shop smoke · Demo · Fixed · 2 tests · 1 passed · 1 failed`, with **Cancel remaining** and **Retry failed tests**.
+
+Archiving or deleting a test removes it from every suite, and restoring it does not add it back. Deleting a suite or a member test keeps earlier suite results. Local suites stay in the workspace; they are not pushed to the cloud.
 
 ## Edit steps
 

@@ -1,0 +1,46 @@
+.suites {
+  display: grid;
+  gap: 16px;
+}
+.suite-head {
+  padding: 14px 16px;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.suite-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.suite-head label,
+.suite-tests label {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.suite-tests {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.suite-tests li {
+  padding: 8px 16px;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.suite-tests li.empty {
+  display: block;
+}
+.suite-position {
+  width: 22px;
+  text-align: right;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.suite-add {
+  padding: 10px 16px;
+}
+.suite-add select {
+  width: auto;
+  max-width: 100%;
+}

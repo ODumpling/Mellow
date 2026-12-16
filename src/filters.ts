@@ -30,7 +30,8 @@ export const current = (t: Test, r: Summary) =>
 export function groupRuns(runs:Summary[]){
  const groups=new Map<string,Summary[]>()
  for(const r of runs){
-   const key=r.groupId??r.id
+   // A suite run groups all its tests and their cases; a test's cases group on their own.
+   const key=r.suite?'suite:'+r.suite.run:r.groupId??r.id
    if(!groups.has(key))groups.set(key,[])
    groups.get(key)!.push(r)
  }

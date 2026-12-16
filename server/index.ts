@@ -50,6 +50,7 @@ import {
 import { examples, demo, changed } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
+import { suiteRoutes, suites } from './suites.ts'
 import { redactCaseInfo, needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks, warning } from '../src/debugger.ts'
@@ -280,6 +281,7 @@ export async function start(
     migrations: migrationCandidates(all<Env>('env'), kept(), builtIn),
     secretStore: { label: vault.label, secure: vault.secure },
     runs: summaries(),
+    suites: suites(store),
     settings,
     recording: !!recording || starting,
     paused: !!recording && !!recorder.paused,
@@ -530,10 +532,10 @@ export async function start(
     const [{ test, caseInfo }] = rows
     return { risks: risks(test.steps, body.through, previous(test.id, env.id, caseInfo?.id)) }
   })
-  app.post('/api/runs', async (req) => {
-    const body = runTarget.extend(debugOptions.shape).parse(req.body)
+  type Entry = { run: Run; ctrl: Control; queued: Run }
+  /** The runs a request starts, not yet saved: one per case of the test, or one rerun. */
+  async function prepare(body: z.infer<typeof runRequest>): Promise<Entry[]> {
     const { parent, rows, env, published, draft } = target(body)
-    if (jobs.size + rows.length > 100) throw Error('Queue full. Wait for existing runs to finish.')
     const groupId = rows[0].caseInfo ? id() : undefined
     if (groupId) {
       // Validate the selection before saving anything. Read values afresh at execution time.
@@ -551,7 +553,7 @@ export async function start(
     }
     const { variables: _, ...snapshot } = env
     const created = Date.now()
-    const entries = rows.map(({ test, caseInfo }) => {
+    return rows.map(({ test, caseInfo }) => {
       const debugging = session(
         test,
         body,
@@ -585,6 +587,12 @@ export async function start(
       }
       return { run, ctrl, queued }
     })
+  }
+  /** Save the runs together, then queue them. Each case is its own queued run, so cases share the
+   * parallel run limit. */
+  function enqueue(entries: Entry[]) {
+    if (jobs.size + entries.length > 100)
+      throw Error('Queue full. Wait for existing runs to finish.')
     db.exec('BEGIN')
     try {
       for (const { queued } of entries) put('run', queued)
@@ -593,13 +601,32 @@ export async function start(
       db.exec('ROLLBACK')
       throw e
     }
-    // Each case is its own queued run, so cases share the parallel run limit.
     for (const { run, ctrl } of entries) {
       jobs.set(run.id, ctrl)
-      runQueue.push({ run, ctrl, envId: snapshot.id })
+      runQueue.push({ run, ctrl, envId: run.env.id })
     }
     queueMicrotask(drain)
     return entries[0].queued
+  }
+  const runRequest = runTarget.extend(debugOptions.shape)
+  app.post('/api/runs', async (req) => enqueue(await prepare(runRequest.parse(req.body))))
+  // A suite run: each member's latest published version, every included case, in suite order.
+  // Nothing is queued unless every member can run.
+  suiteRoutes(app, store, async (tests, env, suite) => {
+    const entries: Entry[] = []
+    for (const [position, test] of tests.entries())
+      for (const entry of await prepare({ test, env }).catch((e: Error) => {
+        const name = all<Test>('test').find((t) => t.id === test)?.name
+        throw Error((name ? name + ': ' : '') + e.message)
+      })) {
+        const ref = { suite: { ...suite, position } }
+        entries.push({
+          ...entry,
+          run: Object.assign(entry.run, ref),
+          queued: { ...entry.queued, ...ref },
+        })
+      }
+    return enqueue(entries)
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
