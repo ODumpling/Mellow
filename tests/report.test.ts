@@ -99,7 +99,7 @@ test('three-pane report: failure on load, filters and keyboard timeline', async 
     ],
   }
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
-  db.prepare('INSERT INTO items VALUES(?,?,?)').run('run', seeded.id, JSON.stringify(seeded))
+  db.prepare('INSERT INTO items(kind,id,data) VALUES(?,?,?)').run('run', seeded.id, JSON.stringify(seeded))
   db.close()
 
   const p = await browser.newPage({ viewport: { width: 1440, height: 900 } })

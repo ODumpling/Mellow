@@ -62,7 +62,9 @@ import {
   type Suite,
   type Summary,
   type WorkspaceSettings,
+  type Project,
 } from './model'
+import { ProjectSettings, ProjectSwitcher } from './Projects'
 import {
   SCHEMA_VERSION,
   actions,
@@ -133,6 +135,9 @@ import {
 } from './ExcerptApproval'
 import './style.css'
 type State = {
+  /** The project shown, and every project to switch to (server/projects.ts). */
+  project?: Project
+  projects?: Project[]
   tests: Listed[]
   envs: Env[]
   runs: Summary[]
@@ -604,6 +609,18 @@ function App() {
       clearTimeout(timer)
     }
   }, [run?.id, running, rec, picking, inspecting, page])
+  /** Switch, create or delete a project, then show the new project's workspace from its lists. */
+  async function enterProject(change: () => Promise<unknown>) {
+    if (rec || busy) return
+    if (draft && !(await autosave.leave())) return
+    await change()
+    edit(undefined)
+    view(undefined)
+    choose('')
+    filter('')
+    warn('')
+    await refresh()
+  }
   async function navigate(name: string) {
     if (rec || busy) return
     // Drafts autosave. Leaving saves pending edits first.
@@ -892,6 +909,13 @@ function App() {
           </div>
         </div>
         <div className="sidebar-body">
+          <ProjectSwitcher
+            project={state.project}
+            projects={state.projects ?? []}
+            disabled={lock}
+            onSwitch={(id) => void guard(() => enterProject(() => api('projects/current', { id })))}
+            onCreate={(name) => enterProject(() => api('projects', { name }))}
+          />
           <small>Workspace</small>
           <div className="nav-group">
             {(['Tests', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
@@ -939,7 +963,7 @@ function App() {
             >
               <PanelLeft />
             </button>
-            Workspace <ChevronRight />
+            {state.project?.name ?? 'Workspace'} <ChevronRight />
             <span className="crumb-current">{head}</span>
             <div className="grow" />
             <div className="select">
@@ -979,7 +1003,7 @@ function App() {
               </details>
             )}
           </header>
-          <main>
+          <main key={state.project?.id}>
             <BrowserNotice api={api} />
             <SecretMigration
               migrations={state.migrations ?? []}
@@ -1902,6 +1926,30 @@ function App() {
                   />
                 ) : page === 'Settings' ? (
                   <div className="settings">
+                    <hr />
+                    <section className="settings-section">
+                      <div className="settings-info">
+                        <h2>Project</h2>
+                        <p>
+                          Each project keeps its own tests, environments, suites, runs and data
+                          sets. Switch projects in the sidebar.
+                        </p>
+                      </div>
+                      <div className="settings-control">
+                        <ProjectSettings
+                          project={state.project}
+                          deletable={!!state.project && state.project.id !== 'default'}
+                          disabled={lock}
+                          onRename={async (name) => {
+                            await api('projects/' + state.project!.id + '/rename', { name })
+                            await refresh()
+                          }}
+                          onDelete={() =>
+                            enterProject(() => api('projects/' + state.project!.id + '/delete', {}))
+                          }
+                        />
+                      </div>
+                    </section>
                     <hr />
                     <section className="settings-section">
                       <div className="settings-info">

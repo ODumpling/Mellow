@@ -2625,6 +2625,14 @@ kbd {
     padding: 0;
     overflow: visible;
   }
+  .project-switcher {
+    flex: none;
+    margin: 0 8px 0 0;
+  }
+  .project-switcher .select select {
+    width: auto;
+    max-width: 200px;
+  }
   .nav-group {
     flex-direction: row;
     flex-wrap: wrap;
@@ -2889,4 +2897,38 @@ kbd {
 .excerpts-panel small,
 .excerpt-fields small {
   padding: 0;
+}
+
+/* Project switcher (src/Projects.tsx) */
+.project-switcher {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 16px;
+}
+
+.project-switcher .select select {
+  width: 100%;
+  max-width: none;
+}
+
+.project-new {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.project-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.project-problem {
+  font-size: 12.5px;
+  color: var(--badge-rose-ink);
+}
+
+.settings-row .field input {
+  width: 100%;
 }
