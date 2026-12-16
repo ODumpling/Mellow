@@ -112,6 +112,9 @@ test('local runs: approved excerpts on the demo shop, withheld HTML, reruns keep
     { urls: ['/api'], maxChars: 4001 },
     { urls: [] },
     { urls: ['javascript:alert(1)'] },
+    // A query or fragment would be dropped before matching and widen the approval.
+    { urls: ['?id=123'] },
+    { urls: ['/api#x'] },
   ])
     assert.equal(
       (await call('runs', { env: 'demo', test: basket.id, bodyExcerpts })).status,
@@ -129,10 +132,13 @@ test('cloud runs: bodyExcerpts is stored, previewed, executed and kept by reruns
         .end(JSON.stringify({ error: 'Out of stock', access_token: 'tok-cloud-secret-1' }))
     if (req.url === '/api/basket/help')
       return void res.writeHead(200, { 'content-type': 'text/html' }).end('<p>help</p>')
+    // A JSON body that never finishes: no excerpt can be kept, and the report says so.
+    if (req.url === '/api/basket/stream')
+      return void res.writeHead(200, { 'content-type': 'application/json' }).write('{"a":')
     res
       .writeHead(200, { 'content-type': 'text/html' })
       .end(
-        `<h1>Shop</h1><script>fetch('/api/basket');fetch('/api/basket/help').then(()=>document.body.insertAdjacentHTML('beforeend','<p>Loaded</p>'))</script>`,
+        `<h1>Shop</h1><script>fetch('/api/basket');fetch('/api/basket/stream');fetch('/api/basket/help').then(()=>document.body.insertAdjacentHTML('beforeend','<p>Loaded</p>'))</script>`,
       )
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
@@ -142,6 +148,7 @@ test('cloud runs: bodyExcerpts is stored, previewed, executed and kept by reruns
   t.after(async () => {
     await Promise.all(workers.map((w) => w.stop()))
     await cloud.close()
+    server.closeAllConnections()
     server.close()
     rmSync(root, { recursive: true, force: true })
   })
@@ -218,6 +225,8 @@ test('cloud runs: bodyExcerpts is stored, previewed, executed and kept by reruns
     [help.excerpt, help.excerptWithheld, help.contentType],
     [undefined, 'type', 'text/html'],
   )
+  const stream = excerpted.find((q) => q.url.endsWith('/api/basket/stream'))!
+  assert.deepEqual([stream.excerpt, stream.excerptWithheld], [undefined, 'unavailable'])
 
   // A rerun keeps the approval and lists no change; changing it is a changed input.
   const same = await cloud.call('/v1/runs/preview', { body: { rerun: { runId: run.id } } })

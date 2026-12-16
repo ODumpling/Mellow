@@ -99,7 +99,7 @@ export function excerpt(
   const limit = Math.max(0, Math.min(max, maxExcerpt))
   // Redact more than is kept, so a secret cut at the limit cannot survive in part.
   const text = redactText(body.slice(0, limit * 2 + 200), secrets)
-  return text.length > limit ? text.slice(0, limit) + '…' : text
+  return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '…' : text
 }
 
 type SavedStep = { id?: string; action: string; target: string | { value: string }; value: string }

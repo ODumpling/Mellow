@@ -430,6 +430,8 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
     persist()
   }
   const excerpts: Promise<void>[] = []
+  // Approved responses; those left without an excerpt or a reason get one when the run ends.
+  const approvedSeen = new Set<RequestInfo>()
   const start = performance.now(),
     now = () => Math.round(performance.now() - start)
   try {
@@ -487,10 +489,12 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       if (len >= 0) item.bytes = len
       if (approved.some((a) => item.url.startsWith(a))) {
         const type = res.headers()['content-type'] ?? ''
-        // The media type alone, so the report can say why an excerpt is missing. Only approved
-        // requests carry it, so it is not part of recordCost.
-        item.contentType = type.split(';')[0].trim().toLowerCase().slice(0, 100) || undefined
+        // The media type alone (a valid token only), so the report can say why an excerpt is
+        // missing. Only approved requests carry it, so it is not part of recordCost.
+        const media = type.split(';')[0].trim().toLowerCase()
+        if (/^[\w.+-]{1,50}\/[\w.+-]{1,50}$/.test(media)) item.contentType = media
         bytes += (item.contentType?.length ?? 0) + 60
+        approvedSeen.add(item)
         if (!excerptable(type)) item.excerptWithheld = 'type'
       }
     })
@@ -637,6 +641,9 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
     await ctrl.context?.close().catch(() => {})
     if (!ctrl.shared) await ctrl.browser?.close().catch(() => {})
     for (const item of pending.values()) if (item.end === undefined) item.interrupted = true
+    // E.g. a body the page never read: Chromium never reports it finished, so it was not kept.
+    for (const item of approvedSeen)
+      if (item.excerpt === undefined && !item.excerptWithheld) item.excerptWithheld = 'unavailable'
     if (ctrl.cancel) {
       r.status = 'Cancelled'
       delete r.error

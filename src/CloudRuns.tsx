@@ -388,6 +388,11 @@ export function CloudRuns({
   // Failed items of the chosen earlier run, all selected by default.
   useEffect(() => {
     setSource(undefined)
+    // An earlier run's approval applies to its failures only, never to a fresh run.
+    if (form.kind !== 'failures')
+      setForm((f) =>
+        f.inherited === undefined ? f : { ...f, excerpts: noExcerpts, inherited: undefined },
+      )
     if (form.kind !== 'failures' || !form.run) return
     let stale = false
     api<CloudRun>('cloud/runs/' + form.run).then(

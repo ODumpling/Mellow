@@ -31,7 +31,9 @@ export function Excerpt({ q }: { q: RequestInfo }) {
       Response excerpt withheld:{' '}
       {q.excerptWithheld === 'type'
         ? (q.contentType ?? 'this content type') + ' is not JSON or plain text'
-        : 'left out to keep the attempt under its evidence size limit'}
+        : q.excerptWithheld === 'size'
+          ? 'left out to keep the attempt under its evidence size limit'
+          : 'the body never finished loading, for example because the page did not read it'}
     </span>
   )
 }

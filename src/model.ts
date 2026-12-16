@@ -50,6 +50,7 @@ export const bodyExcerpts = z.object({
         .trim()
         .min(1)
         .max(500)
+        .refine((u) => !/[?#]/.test(u), 'Use a URL prefix without a query or fragment')
         .refine((u) => {
           try {
             address('https://app.test/', u)
@@ -88,8 +89,9 @@ export type RequestInfo = {
    * server/redact.ts). Bodies are never recorded otherwise. */
   excerpt?: string
   /** An approved response whose excerpt was not kept: `type`, content other than JSON or plain
-   * text (its media type in `contentType`); `size`, left out to stay under the evidence cap. */
-  excerptWithheld?: 'type' | 'size'
+   * text (its media type in `contentType`); `size`, left out to stay under the evidence cap;
+   * `unavailable`, the body never finished loading (e.g. the page did not read it). */
+  excerptWithheld?: 'type' | 'size' | 'unavailable'
   /** Media type of an approved response, e.g. text/html. Not recorded for other requests. */
   contentType?: string
   /** Background polling: a GET or HEAD to a URL the attempt requested repeatedly. Set by stepRequests(). */
