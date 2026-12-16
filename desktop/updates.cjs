@@ -28,7 +28,7 @@ ipcMain.handle('mellow:update-install', () => installNow())
  */
 function setupUpdates({ stop, smoke }) {
   if (!app.isPackaged || smoke || process.env.MELLOW_NO_UPDATES === '1') return false
-  // e.g. a Linux package other than an AppImage: checks would resolve to null without any event.
+  // Defensive: an inactive updater resolves checks to null without any event, stuck on Checking.
   if (!autoUpdater.isUpdaterActive()) return false
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
@@ -37,6 +37,9 @@ function setupUpdates({ stop, smoke }) {
   // Set while a check started from the menu runs, so its outcome is reported either way.
   let manual = false
   let offered
+  // The dialog and Settings both restart; only the first request stops the service and installs.
+  // Reset by an error, so a retry after a failed install works.
+  let installing = false
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
   autoUpdater.on('checking-for-update', () => {
@@ -56,13 +59,12 @@ function setupUpdates({ stop, smoke }) {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
+    installing = false
     // Also after `ready`: on macOS a failed native install surfaces here, so Restart must not stay
     // on offer. Settings shows the first line; the console has the rest.
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
-  // The dialog and Settings both restart; only the first request stops the service and installs.
-  let installing = false
   const install = async () => {
     if (installing) return
     installing = true
@@ -106,7 +108,8 @@ function setupUpdates({ stop, smoke }) {
     check()
   })
   check()
-  setInterval(check, CHECK_EVERY_MS).unref()
+  // A downloaded update stays ready; a later check failing offline must not hide Restart.
+  setInterval(() => status.state !== 'ready' && check(), CHECK_EVERY_MS).unref()
   return true
 }
 
