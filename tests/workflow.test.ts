@@ -435,7 +435,7 @@ test('Mellow workspace', async (t) => {
   })
   await t.test('breakpoints pause before a step; step, resume and stop while paused', async () => {
     const { tests } = await api('state')
-    const search = tests.find((x: { name: string }) => x.name === 'Search the stationery shop')
+    const search = tests.find((x: { name: string }) => x.name === 'Demo · Search the stationery shop')
     const [open, fill, click, check] = search.steps.map((s: Step) => s.id)
     const run = await api('runs', { test: search.id, env: 'fixed', breakpoints: [click] })
     assert.deepEqual(run.debug, { breakpoints: [click] })
@@ -476,7 +476,7 @@ test('Mellow workspace', async (t) => {
   })
   await t.test('run to here warns about data changes and starts a fresh session', async () => {
     const { tests } = await api('state')
-    const basket = tests.find((x: { name: string }) => x.name === 'Add a notebook to the basket')
+    const basket = tests.find((x: { name: string }) => x.name === 'Demo · Add a notebook to the basket')
     const [open, click, check] = basket.steps.map((s: Step) => s.id)
     // Open alone changes nothing: no warning, and it pauses after the chosen step.
     assert.deepEqual(
@@ -529,7 +529,7 @@ test('Mellow workspace', async (t) => {
   })
   await t.test('debug from the editor and report', async () => {
     await p.goto(origin)
-    await p.getByText('Add a notebook to the basket').click()
+    await p.getByText('Demo · Add a notebook to the basket').click()
     await p.getByTitle('Pause before step 3').click()
     assert.equal(await p.getByTitle('Pause before step 3').getAttribute('aria-pressed'), 'true')
     await p.getByText('Pauses before step 3.').waitFor()
@@ -564,11 +564,11 @@ test('Mellow workspace', async (t) => {
     await p.locator('.reportTitle').getByText('Cancelled', { exact: true }).waitFor()
     // Breakpoints are editor state, never saved in the test definition.
     const stored = (await api('state')).tests.find(
-      (x: { name: string }) => x.name === 'Add a notebook to the basket',
+      (x: { name: string }) => x.name === 'Demo · Add a notebook to the basket',
     )
     assert.ok(!JSON.stringify(stored).includes('breakpoint'))
     await p.goto(origin)
-    await p.getByText('Add a notebook to the basket').click()
+    await p.getByText('Demo · Add a notebook to the basket').click()
     await p.getByTitle('Pause before step 3').click()
     await btn('Run draft').waitFor()
     await btn('Save & debug').waitFor({ state: 'detached' })

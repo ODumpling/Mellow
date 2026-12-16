@@ -46,7 +46,7 @@ test('local runs: approved excerpts on the demo shop, withheld HTML, reruns keep
     throw Error('Run did not finish')
   }
   const basket = (await api('state')).tests.find(
-    (x: { name: string }) => x.name === 'Add a notebook to the basket',
+    (x: { name: string }) => x.name === 'Demo · Add a notebook to the basket',
   )
   const find = (r: Run, path: string) => r.requests.find((q) => q.url === origin + path)!
 

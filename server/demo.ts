@@ -3,7 +3,7 @@ import type { Action } from '../src/definition.ts'
 // legacy tests.
 export const examples: [string, { action: Action; target: string; value: string }[]][] = [
   [
-    'Add a notebook to the basket',
+    'Demo · Add a notebook to the basket',
     [
       { action: 'Click', target: 'Add to basket', value: '' },
       // One line in the basket list. Staging rejects the basket request, so it fails with
@@ -12,14 +12,14 @@ export const examples: [string, { action: Action; target: string; value: string 
     ],
   ],
   [
-    'Search the stationery shop',
+    'Demo · Search the stationery shop',
     [
       { action: 'Fill', target: 'Search products', value: 'Notebook' },
       { action: 'Click', target: 'Search', value: '' },
       { action: 'Check visible', target: 'Linen notebook', value: '' },
     ],
   ],
-  ['Check the empty basket', [{ action: 'Check text', target: '#count', value: '0' }]],
+  ['Demo · Check the empty basket', [{ action: 'Check text', target: '#count', value: '0' }]],
 ]
 export const demo = `<!doctype html><meta charset="utf-8"><title>Paper & Pine</title>
 <style>*{box-sizing:border-box}body{background:#faf7f0;color:#224539;font:20px system-ui;margin:0}header,main,form{display:flex;align-items:center;justify-content:space-between;gap:14px}header{padding:24px 7%;border-bottom:1px solid #d9d6cf}main{margin:5% 8%;gap:8%}article{flex:1}h1{font:54px Georgia;margin:16px 0}b{font: bold 28px Georgia}button,input{font:inherit;border:0;border-radius:8px;padding:12px 18px}button{background:#224539;color:white}input{width:220px}section{width:46%;height:410px;background:#eddac0;display:grid;place-items:center;border-radius:16px}aside{background:repeating-linear-gradient(90deg,#be532f,#c25834 3px);border-left:10px solid #993c25;border-radius:6px 16px 16px 6px;width:210px;height:282px;transform:rotate(-12deg);box-shadow:4px 6px #fff5dd,10px 18px 25px #55372466;color:#ffe5ac;text-align:center;padding-top:56px;font:22px Georgia}small{letter-spacing:3px}#msg{color:#ae392a}ul{padding-left:20px;font-size:16px}</style>

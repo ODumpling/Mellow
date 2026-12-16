@@ -243,7 +243,7 @@ test('checks in the service, report and picker', async (t) => {
   p.setDefaultTimeout(7500)
 
   await t.test('basket demo count check fails with Expected 1 · Saw 0', async () => {
-    const basket = await named('Add a notebook to the basket')
+    const basket = await named('Demo · Add a notebook to the basket')
     assert.equal(basket.steps[2].action, 'Check count')
     const failed = await finished((await api('runs', { env: 'demo', test: basket.id })).id)
     assert.equal(failed.status, 'Failed')
