@@ -166,8 +166,9 @@ export type Run = {
 }
 /** A suite run's members share `run`; `position` is the member test's place in the suite. */
 export type SuiteRun = { id: string; name: string; run: string; position: number; size: number }
-/** A local suite: a named, ordered list of published tests. Each runs its latest published
- * version, with all its included data-driven cases, when the suite runs. */
+/** A local suite: a named, ordered list of active tests (a test may be in several suites). Each runs
+ * its latest published version, or its draft until first published, with all its included
+ * data-driven cases, when the suite runs. */
 export const suiteInput = z.object({
   name: z.string().trim().min(1, 'Enter a suite name').max(150),
   tests: z.array(z.string().min(1)).max(500),

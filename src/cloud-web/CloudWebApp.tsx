@@ -296,6 +296,7 @@ export function CloudWebApp() {
               api={api}
               role={session.role}
               onNavigateRuns={() => navigate('runs')}
+              onOpenRun={(id) => navigate('runs', id)}
             />
           )}
 

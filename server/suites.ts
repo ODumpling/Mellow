@@ -22,8 +22,10 @@ export function dropFromSuites(store: Store, test: string) {
       store.put<Suite>('suite', { ...s, tests: s.tests.filter((t) => t !== test) })
 }
 
-// Local suites: named, ordered lists of published tests in this workspace. Running one queues
-// every member (and each of its included cases) on one environment as a single grouped suite run.
+// Local suites: named, ordered lists of active tests in this workspace, like folders of references
+// (a test may be in several). Running one queues every member (and each of its included cases) on
+// one environment as a single grouped suite run: published members run their latest published
+// version, unpublished drafts run their current draft.
 // `start` queues the runs of one suite run (server/index.ts), all or none.
 export function suiteRoutes(
   app: FastifyInstance,
@@ -31,7 +33,7 @@ export function suiteRoutes(
   start: (tests: string[], env: string, suite: Omit<SuiteRun, 'position'>) => Promise<Run>,
 ) {
   type P = { Params: { id: string } }
-  /** Members must be distinct, active, published tests of this workspace. */
+  /** Members must be distinct, active (not archived) tests of this workspace. Drafts may join. */
   function members(tests: string[]) {
     if (new Set(tests).size !== tests.length) throw Error('A suite lists each test once')
     for (const key of tests) {
@@ -42,7 +44,6 @@ export function suiteRoutes(
         throw Error('That test no longer exists')
       }
       if (t.archived) throw Error('Restore ' + t.name + ' before adding it to a suite')
-      if (!t.published) throw Error('Publish ' + t.name + ' before adding it to a suite')
     }
     return tests
   }

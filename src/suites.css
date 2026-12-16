@@ -1,46 +1,361 @@
-.suites {
-  display: grid;
-  gap: 16px;
+/* Test library tree: suites are folders, tests are files (Finder list view). */
+.heading-actions {
+  gap: 8px;
 }
-.suite-head {
-  padding: 14px 16px;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-subtle);
+
+.crumbs {
+  gap: 6px;
+  margin: -4px 0 14px;
+  font-size: 13.5px;
+  color: var(--ink-muted);
 }
-.suite-head h2 {
-  margin: 0;
-  font-size: 15px;
+.crumbs > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-faint);
 }
-.suite-head label,
-.suite-tests label {
+.crumbs button {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 2px 4px;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+.crumbs button:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+.crumbs span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.crumbs span svg {
+  width: 15px;
+  height: 15px;
+  color: var(--diff-added-border);
+}
+
+.library.tree .tr {
+  /* Fixed columns so folder and file rows line up like a Finder list. */
+  grid-template-columns: minmax(0, 1fr) 128px 132px 244px;
+  padding-block: 10px;
+}
+.tree-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  align-self: stretch;
+}
+.tree-name > div {
+  min-width: 0;
+}
+.tree-name label,
+.suite-title + label {
   display: block;
   color: var(--ink-muted);
   font-size: 12.5px;
   font-weight: 400;
 }
-.suite-tests {
+
+/* Folder rows */
+.tree .folder-row {
+  background: var(--surface-subtle);
+}
+.tree .folder-row:not(.th):hover {
+  background: var(--surface-hover);
+}
+.tree .folder-row.focused {
+  background: transparent;
+  border-bottom-color: var(--border);
+}
+.disclosure {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 3px;
+  color: var(--ink-muted);
+  border-radius: var(--radius-sm);
+}
+.disclosure:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-active);
+}
+.disclosure svg {
+  width: 15px;
+  height: 15px;
+}
+.folder-tile {
+  background: var(--badge-emerald-bg);
+  color: var(--badge-emerald-ink);
+  border-color: transparent;
+}
+.file-tile {
+  width: 30px;
+  height: 30px;
+}
+.tile svg {
+  width: 17px;
+  height: 17px;
+}
+.suite-name {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  font-weight: 650;
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+}
+.suite-name:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.suite-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+/* Suite health on the selected environment */
+.tr > .health {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.tr > .health.passing {
+  color: var(--badge-emerald-ink);
+}
+.tr > .health.failing {
+  color: var(--badge-rose-ink);
+}
+.health-bar {
+  display: flex;
+  width: 44px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--surface-muted);
+  flex: none;
+}
+.health-bar i {
+  flex-basis: 0;
+}
+.health-bar .pass {
+  background: var(--diff-added-border);
+}
+.health-bar .fail {
+  background: var(--diff-removed-border);
+}
+.health-bar .pending {
+  background: var(--badge-sky-ink);
+}
+.health-bar .none {
+  background: var(--border-strong);
+}
+
+/* File rows nested in an open folder */
+.tree .nested .tree-name {
+  padding-left: 18px;
+  position: relative;
+}
+.guide {
+  position: absolute;
+  left: 9px;
+  top: -10px;
+  bottom: -10px;
+  border-left: 1px solid var(--border);
+}
+.tree-add .guide,
+.tree-empty .guide {
+  left: 21px;
+  top: 0;
+  bottom: 0;
+}
+.grip {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 2px 0;
+  color: var(--ink-faint);
+  cursor: grab;
+}
+.grip:hover:not(:disabled),
+.grip:focus-visible {
+  color: var(--ink);
+  background: none;
+}
+.grip svg {
+  width: 14px;
+  height: 14px;
+}
+.grip:disabled {
+  visibility: hidden;
+}
+.order {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  width: 18px;
+  flex: none;
+}
+.test-row[draggable='true'] {
+  cursor: default;
+}
+.test-row.dragging {
+  opacity: 0.45;
+}
+.tree .drop-target,
+.tree .drop-target:not(.th):hover {
+  background: var(--badge-emerald-bg);
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+
+/* Version, draft and sharing pills */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+  background: var(--badge-neutral-bg);
+  color: var(--badge-neutral-ink);
+  vertical-align: 1px;
+}
+.pill svg {
+  width: 11px;
+  height: 11px;
+}
+.pill.version {
+  background: var(--badge-emerald-bg);
+  color: var(--badge-emerald-ink);
+}
+.pill.draft {
+  background: var(--badge-amber-bg);
+  color: var(--badge-amber-ink);
+}
+.pill.edits {
+  background: var(--badge-sky-bg);
+  color: var(--badge-sky-ink);
+}
+.pill.shared {
+  background: var(--badge-blue-bg);
+  color: var(--badge-blue-ink);
+}
+.tree-name .meta {
+  margin-right: 0;
+}
+
+/* Inline add row and empty folders */
+.tree-divider {
+  padding: 18px 12px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tree-add,
+.tree-empty {
+  position: relative;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tree-add.nested,
+.tree-empty.nested {
+  padding-left: 30px;
+}
+.tree-empty {
+  font-size: 13px;
+  color: var(--ink-muted);
+  padding-block: 10px;
+}
+.add-link {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 4px 6px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.add-link:hover:not(:disabled) {
+  color: var(--badge-emerald-ink);
+  background: var(--surface-hover);
+}
+.add-link svg {
+  width: 14px;
+  height: 14px;
+}
+.add-panel {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0;
+}
+.add-panel .search {
+  max-width: none;
+}
+.add-panel .search input {
+  flex: 1;
+  width: 100%;
+}
+.add-options {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: grid;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
 }
-.suite-tests li {
-  padding: 8px 16px;
-  gap: 12px;
-  border-bottom: 1px solid var(--border-subtle);
+.add-options button {
+  width: 100%;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 500;
 }
-.suite-tests li.empty {
-  display: block;
+.add-options button:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
-.suite-position {
-  width: 22px;
-  text-align: right;
+.add-options button > svg {
+  width: 15px;
+  height: 15px;
   color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
 }
-.suite-add {
-  padding: 10px 16px;
+.add-options .none {
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--ink-muted);
 }
-.suite-add select {
-  width: auto;
-  max-width: 100%;
+
+@media (max-width: 1200px) {
+  .library.tree .tr {
+    grid-template-columns: minmax(0, 1fr) 112px 120px 236px;
+  }
+}
+@media (max-width: 850px) {
+  .library.tree .tr {
+    grid-template-columns: minmax(0, 1fr) 100px auto;
+  }
+  .library.tree .tr > .health {
+    font-size: 0;
+  }
 }
