@@ -184,6 +184,7 @@ test('desktop parallel runner: setting increase/decrease, dynamic drain, persist
   page.setDefaultTimeout(7500)
   await page.goto(instance.origin)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('tab', { name: 'System' }).click()
   const stepper = page.getByRole('group', { name: 'Parallel runs' })
   await stepper.getByText('2', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Increase parallel runs' }).click()
@@ -198,6 +199,7 @@ test('desktop parallel runner: setting increase/decrease, dynamic drain, persist
   )
   await page.reload()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('tab', { name: 'System' }).click()
   await stepper.getByText('1', { exact: true }).waitFor()
 })
 

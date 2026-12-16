@@ -361,7 +361,6 @@ aside {
 
 .brand,
 .nav,
-.local,
 header,
 .select,
 .row,
@@ -483,21 +482,6 @@ small {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
-}
-
-.local {
-  margin-top: auto;
-  padding: 16px 20px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.local svg {
-  color: var(--ink-muted);
-  width: 18px;
-  height: 18px;
 }
 
 label,
@@ -2444,6 +2428,34 @@ kbd {
   max-width: 896px;
 }
 
+/* Project | System, above the sections. */
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  padding-bottom: 12px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tabs button {
+  padding: 5px 12px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-muted);
+}
+
+.settings-tabs button:hover {
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+
+.settings-tabs button.active {
+  color: var(--ink);
+  background: var(--surface-subtle);
+  border-color: var(--border);
+}
+
 .settings hr {
   border: 0;
   border-top: 1px solid var(--border);
@@ -2541,6 +2553,12 @@ kbd {
   background: var(--surface-subtle);
 }
 
+/* A long unbroken word, e.g. a URL in an update error, wraps instead of pushing the control out. */
+.settings-row > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .settings-row strong {
   display: block;
   font-size: 13.5px;
@@ -2599,6 +2617,7 @@ kbd {
 }
 
 /* A long description wraps instead of squeezing the control beside it. */
+.settings-row > button,
 .settings-row > select {
   flex: none;
   max-width: 50%;
@@ -2686,7 +2705,6 @@ kbd {
     border: none;
     box-shadow: none;
   }
-  .local,
   small,
   .nav-count,
   .tr > span:nth-child(3) {

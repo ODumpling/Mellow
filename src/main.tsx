@@ -115,6 +115,7 @@ import { DraftBar, Versions, useAutosave } from './Publish'
 import { CloudPage } from './CloudPanel'
 import { parseStepLink } from './cloud'
 import { BrowserNotice, BrowserSettings, LocalBrowser, browserName } from './LocalBrowser'
+import { AppUpdates } from './AppUpdates'
 import { ranLabel, type Listed } from './publishing'
 import { SplitButton, Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
@@ -501,6 +502,7 @@ function App() {
     return () => removeEventListener('hashchange', follow)
   }, [])
   const [page, go] = useState(link ? 'Cloud' : 'Tests'),
+    [settingsTab, setSettingsTab] = useState<'Project' | 'System'>('Project'),
     [env, choose] = useState(''),
     [draft, edit] = useState<Listed>(),
     [run, view] = useState<ReportIndex>(),
@@ -992,15 +994,6 @@ function App() {
                 </button>
               )
             })}
-          </div>
-        </div>
-        <div className="local">
-          <Monitor />
-          <div>
-            Local workspace
-            <label>
-              {running ? 'Run in progress' : <LocalBrowser api={api} fallback="Chromium runner" />}
-            </label>
           </div>
         </div>
       </aside>
@@ -1834,7 +1827,9 @@ function App() {
                           : page === 'Cloud'
                             ? 'Share published versions through the cloud API.'
                             : page === 'Settings'
-                              ? 'Manage appearance and workspace preferences.'
+                              ? settingsTab === 'Project'
+                                ? 'Preferences for ' + (state.project?.name ?? 'this project') + '.'
+                                : 'Preferences for Vesper on this machine.'
                               : 'Choose where your tests run.'}
                     </p>
                   </div>
@@ -2041,163 +2036,236 @@ function App() {
                   />
                 ) : page === 'Settings' ? (
                   <div className="settings">
-                    <hr />
-                    <section className="settings-section">
-                      <div className="settings-info">
-                        <h2>Project</h2>
-                        <p>
-                          Each project keeps its own tests, environments, suites, runs and data
-                          sets. Switch projects in the sidebar.
-                        </p>
-                      </div>
-                      <div className="settings-control">
-                        <ProjectSettings
-                          project={state.project}
-                          contents={{
-                            tests: state.tests.length,
-                            envs: state.envs.length,
-                            suites: state.suites.length,
-                            runs: state.runs.length,
+                    <div className="settings-tabs" role="tablist" aria-label="Settings">
+                      {(['Project', 'System'] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          role="tab"
+                          id={'settings-tab-' + tab}
+                          aria-selected={settingsTab === tab}
+                          aria-controls={settingsTab === tab ? 'settings-panel' : undefined}
+                          tabIndex={settingsTab === tab ? 0 : -1}
+                          className={settingsTab === tab ? 'active' : undefined}
+                          onClick={() => setSettingsTab(tab)}
+                          onKeyDown={(e) => {
+                            // Two tabs: every arrow, Home and End moves to the other one.
+                            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                            e.preventDefault()
+                            const next =
+                              e.key === 'Home'
+                                ? 'Project'
+                                : e.key === 'End'
+                                  ? 'System'
+                                  : tab === 'Project'
+                                    ? 'System'
+                                    : 'Project'
+                            setSettingsTab(next)
+                            document.getElementById('settings-tab-' + next)?.focus()
                           }}
-                          deletable={(state.projects?.length ?? 0) > 1}
-                          disabled={lock}
-                          onRename={async (name) => {
-                            await api('projects/' + state.project!.id + '/rename', { name })
-                            await refresh()
-                          }}
-                          onDelete={() =>
-                            enterProject(() => api('projects/' + state.project!.id + '/delete', {}))
-                          }
-                        />
-                      </div>
-                    </section>
-                    <hr />
-                    <section className="settings-section">
-                      <div className="settings-info">
-                        <h2>Appearance</h2>
-                        <p>
-                          Choose how Vesper looks. System automatically matches your device light or
-                          dark mode.
-                        </p>
-                      </div>
-                      <div className="settings-control">
-                        <div className="theme-picker" role="radiogroup" aria-label="Color theme">
-                          {(
-                            [
-                              ['system', 'System', 'Match OS setting', Monitor],
-                              ['light', 'Light', 'Always light', Sun],
-                              ['dark', 'Dark', 'Always dark', Moon],
-                            ] as const
-                          ).map(([value, title, desc, Icon]) => (
-                            <button
-                              key={value}
-                              type="button"
-                              role="radio"
-                              aria-checked={theme === value}
-                              className={'theme-option' + (theme === value ? ' selected' : '')}
-                              onClick={() => setTheme(value)}
-                            >
-                              <Icon />
-                              <strong>{title}</strong>
-                              <span>{desc}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </section>
-                    <hr />
-                    <section className="settings-section">
-                      <div className="settings-info">
-                        <h2>Workspace</h2>
-                        <p>Active target environment and local browser runner status.</p>
-                      </div>
-                      <div className="settings-control">
-                        <div className="settings-row">
-                          <div>
-                            <strong>Active environment</strong>
-                            <span>{selected?.url || 'No environment configured'}</span>
-                          </div>
-                          <select
-                            aria-label="Default environment"
-                            disabled={lock}
-                            value={selected?.id || ''}
-                            onChange={(e) => choose(e.target.value)}
-                          >
-                            {state.envs.map((e) => (
-                              <option key={e.id} value={e.id}>
-                                {e.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="settings-row">
-                          <div>
-                            <strong>Parallel runs</strong>
-                            <span>
-                              Run up to {state.settings.concurrency} test
-                              {state.settings.concurrency === 1 ? '' : 's'} at the same time on this
-                              machine.
-                            </span>
-                          </div>
-                          <div className="stepper" role="group" aria-label="Parallel runs">
-                            <button
-                              type="button"
-                              aria-label="Decrease parallel runs"
-                              disabled={state.settings.concurrency <= 1}
-                              onClick={() => setConcurrency(state.settings.concurrency - 1)}
-                            >
-                              <Minus />
-                            </button>
-                            <span className="stepper-value" aria-live="polite">
-                              {state.settings.concurrency}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label="Increase parallel runs"
-                              disabled={state.settings.concurrency >= MAX_CONCURRENCY}
-                              onClick={() => setConcurrency(state.settings.concurrency + 1)}
-                            >
-                              <Plus />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="settings-row">
-                          <div>
-                            <strong>Browser runner</strong>
-                            <span>
-                              <LocalBrowser api={api} fallback="Chromium runner" />
-                            </span>
-                          </div>
-                          <span className={running ? 'badge sky' : 'badge lime'}>
-                            {running ? 'Running' : 'Ready'}
-                          </span>
-                        </div>
-                        <BrowserSettings api={api} />
-                        {Object.keys(breaks).length > 0 && (
-                          <div className="settings-row">
-                            <div>
-                              <strong>Saved breakpoints</strong>
-                              <span>
-                                {Object.values(breaks).reduce((n, list) => n + list.length, 0)}{' '}
-                                across {Object.keys(breaks).length} test
-                                {Object.keys(breaks).length === 1 ? '' : 's'}
-                              </span>
+                        >
+                          {tab}
+                        </button>
+                      ))}
+                    </div>
+                    <div
+                      role="tabpanel"
+                      id="settings-panel"
+                      aria-labelledby={'settings-tab-' + settingsTab}
+                    >
+                      {settingsTab === 'Project' ? (
+                        <>
+                          <section className="settings-section">
+                            <div className="settings-info">
+                              <h2>Project</h2>
+                              <p>
+                                Each project keeps its own tests, environments, suites, runs and
+                                data sets. Switch projects in the sidebar.
+                              </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setBreaks({})
-                                try {
-                                  localStorage.removeItem(BREAKPOINTS)
-                                } catch {}
-                              }}
-                            >
-                              Clear all
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </section>
+                            <div className="settings-control">
+                              <ProjectSettings
+                                project={state.project}
+                                contents={{
+                                  tests: state.tests.length,
+                                  envs: state.envs.length,
+                                  suites: state.suites.length,
+                                  runs: state.runs.length,
+                                }}
+                                deletable={(state.projects?.length ?? 0) > 1}
+                                disabled={lock}
+                                onRename={async (name) => {
+                                  await api('projects/' + state.project!.id + '/rename', { name })
+                                  await refresh()
+                                }}
+                                onDelete={() =>
+                                  enterProject(() =>
+                                    api('projects/' + state.project!.id + '/delete', {}),
+                                  )
+                                }
+                              />
+                            </div>
+                          </section>
+                          <hr />
+                          <section className="settings-section">
+                            <div className="settings-info">
+                              <h2>Environment</h2>
+                              <p>Where this project's tests run unless you choose another.</p>
+                            </div>
+                            <div className="settings-control">
+                              <div className="settings-row">
+                                <div>
+                                  <strong>Active environment</strong>
+                                  <span>{selected?.url || 'No environment configured'}</span>
+                                </div>
+                                <select
+                                  aria-label="Default environment"
+                                  disabled={lock}
+                                  value={selected?.id || ''}
+                                  onChange={(e) => choose(e.target.value)}
+                                >
+                                  {state.envs.map((e) => (
+                                    <option key={e.id} value={e.id}>
+                                      {e.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </section>
+                        </>
+                      ) : (
+                        <>
+                          <section className="settings-section">
+                            <div className="settings-info">
+                              <h2>Appearance</h2>
+                              <p>
+                                Choose how Vesper looks. System automatically matches your device
+                                light or dark mode.
+                              </p>
+                            </div>
+                            <div className="settings-control">
+                              <div
+                                className="theme-picker"
+                                role="radiogroup"
+                                aria-label="Color theme"
+                              >
+                                {(
+                                  [
+                                    ['system', 'System', 'Match OS setting', Monitor],
+                                    ['light', 'Light', 'Always light', Sun],
+                                    ['dark', 'Dark', 'Always dark', Moon],
+                                  ] as const
+                                ).map(([value, title, desc, Icon]) => (
+                                  <button
+                                    key={value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={theme === value}
+                                    className={
+                                      'theme-option' + (theme === value ? ' selected' : '')
+                                    }
+                                    onClick={() => setTheme(value)}
+                                  >
+                                    <Icon />
+                                    <strong>{title}</strong>
+                                    <span>{desc}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </section>
+                          <hr />
+                          <section className="settings-section">
+                            <div className="settings-info">
+                              <h2>Updates</h2>
+                              <p>Vesper downloads new versions in the background.</p>
+                            </div>
+                            <div className="settings-control">
+                              <AppUpdates />
+                            </div>
+                          </section>
+                          <hr />
+                          <section className="settings-section">
+                            <div className="settings-info">
+                              <h2>Local runs</h2>
+                              <p>How tests run on this machine, and the browser they open.</p>
+                            </div>
+                            <div className="settings-control">
+                              <div className="settings-row">
+                                <div>
+                                  <strong>Parallel runs</strong>
+                                  <span>
+                                    Run up to {state.settings.concurrency} test
+                                    {state.settings.concurrency === 1 ? '' : 's'} at the same time
+                                    on this machine.
+                                  </span>
+                                </div>
+                                <div className="stepper" role="group" aria-label="Parallel runs">
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease parallel runs"
+                                    disabled={state.settings.concurrency <= 1}
+                                    onClick={() => setConcurrency(state.settings.concurrency - 1)}
+                                  >
+                                    <Minus />
+                                  </button>
+                                  <span className="stepper-value" aria-live="polite">
+                                    {state.settings.concurrency}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label="Increase parallel runs"
+                                    disabled={state.settings.concurrency >= MAX_CONCURRENCY}
+                                    onClick={() => setConcurrency(state.settings.concurrency + 1)}
+                                  >
+                                    <Plus />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="settings-row">
+                                <div>
+                                  <strong>Browser runner</strong>
+                                  <span>
+                                    <LocalBrowser api={api} fallback="Chromium runner" />
+                                  </span>
+                                </div>
+                                <span className={running ? 'badge sky' : 'badge lime'}>
+                                  {running ? 'Running' : 'Ready'}
+                                </span>
+                              </div>
+                              <BrowserSettings api={api} />
+                              {Object.keys(breaks).length > 0 && (
+                                <div className="settings-row">
+                                  <div>
+                                    <strong>Saved breakpoints</strong>
+                                    <span>
+                                      {Object.values(breaks).reduce(
+                                        (n, list) => n + list.length,
+                                        0,
+                                      )}{' '}
+                                      across {Object.keys(breaks).length} test
+                                      {Object.keys(breaks).length === 1 ? '' : 's'}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBreaks({})
+                                      try {
+                                        localStorage.removeItem(BREAKPOINTS)
+                                      } catch {}
+                                    }}
+                                  >
+                                    Clear all
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </section>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="table">
