@@ -72,7 +72,7 @@ test('Mellow workspace', async (t) => {
     })
   await t.test('author, update and delete', async () => {
     await p.goto(origin)
-    await btn('New test').click()
+    await btn('New Test').click()
     await p.getByLabel('Test name').fill('Scratch')
     await btn('Add step').click()
     await p.getByLabel('Action').last().selectOption('Check visible')

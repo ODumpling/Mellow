@@ -104,7 +104,7 @@ export function Library({
   runAll: (ids: string[]) => Promise<void>
   /** Start a suite run on the selected environment. */
   runSuite: (suite: Suite) => Promise<void>
-  /** The heading's New suite button was pressed. */
+  /** The heading's New Suite menu item was pressed. */
   creatingSuite: boolean
   onCreateSuite: () => void
 }) {
@@ -668,7 +668,7 @@ export function Library({
               title={'Create a new draft test in ' + s.name}
               onClick={() => createIn(s, query)}
             >
-              <Plus /> New test{query ? ' “' + query + '”' : ''}
+              <Plus /> New Test{query ? ' “' + query + '”' : ''}
             </button>
             <button type="button" title="Close" aria-label="Close" onClick={() => setAdding(undefined)}>
               <X />

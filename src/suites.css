@@ -1,6 +1,52 @@
 /* Test library tree: suites are folders, tests are files (Finder list view). */
-.heading-actions {
-  gap: 8px;
+/* New Test, with a chevron menu for New Suite. */
+.split-button {
+  position: relative;
+  display: inline-flex;
+}
+.split-button > .primary:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.split-button > .split-toggle {
+  padding-inline: 8px;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-color: color-mix(in srgb, var(--btn-primary-ink) 25%, transparent);
+}
+.split-button > .split-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.split-toggle svg {
+  transition: transform 0.12s ease;
+}
+.split-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+}
+.split-menu > button {
+  justify-content: flex-start;
+  border: 0;
+  box-shadow: none;
+  background: none;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+.split-menu > button:hover:not(:disabled),
+.split-menu > button:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
 }
 
 .crumbs {
