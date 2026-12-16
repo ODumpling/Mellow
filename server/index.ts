@@ -211,10 +211,14 @@ export async function start(
   function pruneImages(candidates: Set<string>) {
     if (!candidates.size) return
     for (const row of db.prepare("select data from items where kind='run'").all())
-      for (const frame of (JSON.parse(String(row.data)) as Run).frames ?? [])
+      for (const frame of (JSON.parse(String(row.data)) as Run).frames ?? []) {
         if (frame.image) candidates.delete(frame.image)
+        if (frame.baselineImage) candidates.delete(frame.baselineImage)
+        if (frame.diffImage) candidates.delete(frame.diffImage)
+      }
     for (const filename of candidates)
-      if (/^[a-f0-9]{64}\.jpg$/.test(filename)) rmSync(join(images, filename), { force: true })
+      if (/^[a-f0-9]{64}\.(?:jpg|png)$/.test(filename))
+        rmSync(join(images, filename), { force: true })
   }
   // A new workspace, before the demo is added: its default project is the demo project.
   const fresh = !db.prepare('SELECT 1 FROM items LIMIT 1').get()

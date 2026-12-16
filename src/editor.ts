@@ -12,6 +12,8 @@ export function describeStep(s: Step): string {
     if (s.action === 'Check URL') return 'Check the address is ' + s.target
     if (s.action === 'Check request')
       return 'Check request ' + expectedRequest(s).replace(' → ', ' returned ')
+    if (s.action === 'Check screenshot')
+      return 'Check page screenshot (≤ ' + s.value + '% diff)'
     return s.action + ' ' + s.target
   }
   const t = describeTarget(s.target)
@@ -38,6 +40,8 @@ export function describeStep(s: Step): string {
       return 'Check ' + t + ' has value ' + quote(s.value)
     case 'Check count':
       return 'Check ' + t + ' matches ' + s.value + (s.value === '1' ? ' element' : ' elements')
+    case 'Check screenshot':
+      return 'Check screenshot of ' + t + ' (≤ ' + s.value + '% diff)'
     default:
       return s.action + ' ' + t + (s.value ? ' ' + quote(s.value) : '')
   }

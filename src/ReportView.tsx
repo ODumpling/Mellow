@@ -78,6 +78,8 @@ export function ReportPanes({
   index,
   seek,
   image,
+  baselineImage,
+  diffImage,
   placeholder,
   note,
   network,
@@ -94,6 +96,10 @@ export function ReportPanes({
   seek: (n: number) => void
   /** Image URL of the selected step, if one is available. */
   image?: string
+  /** Check screenshot baseline image URL, if available. */
+  baselineImage?: string
+  /** Check screenshot pixel-diff image URL, if available. */
+  diffImage?: string
   /** Shown in the browser view when there is no image. */
   placeholder: string
   /** Extra text after the historical review label. */
@@ -109,12 +115,14 @@ export function ReportPanes({
 }) {
   const [playing, play] = useState(false),
     [speed, setSpeed] = useState(1),
-    [filter, setFilter] = useState<ReportFilter>(noFilter)
+    [filter, setFilter] = useState<ReportFilter>(noFilter),
+    [diffView, setDiffView] = useState<'diff' | 'split' | 'baseline' | 'actual'>('diff')
   const panes = useRef<HTMLDivElement>(null)
   // Seeks made by playback keep it running; any other seek (step list, links, keys) pauses it.
   const auto = useRef(false)
   const last = frames.length - 1
   const frame = frames[index]
+  const hasComparison = !!(image && baselineImage && diffImage)
   const go = (n: number) => {
     auto.current = false
     play(false)
@@ -288,8 +296,63 @@ export function ReportPanes({
             </span>
           </p>
           {frame && <Outcome frame={frame} />}
-          <div className="screen">
-            {image ? (
+          {hasComparison && (
+            <div className="diff-modes" role="tablist" aria-label="Screenshot comparison view">
+              {(
+                [
+                  ['diff', 'Diff'],
+                  ['split', 'Side by side'],
+                  ['baseline', 'Baseline'],
+                  ['actual', 'Actual'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={diffView === mode}
+                  className={diffView === mode ? 'active' : undefined}
+                  onClick={() => setDiffView(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={'screen' + (hasComparison && diffView === 'split' ? ' split' : '')}>
+            {hasComparison ? (
+              diffView === 'split' ? (
+                <>
+                  <figure>
+                    <figcaption>Baseline</figcaption>
+                    <img src={baselineImage} alt={'Baseline for step ' + (index + 1)} />
+                  </figure>
+                  <figure>
+                    <figcaption>Actual</figcaption>
+                    <img src={image} alt={'Actual for step ' + (index + 1)} />
+                  </figure>
+                </>
+              ) : (
+                <img
+                  src={
+                    diffView === 'diff'
+                      ? diffImage
+                      : diffView === 'baseline'
+                        ? baselineImage
+                        : image
+                  }
+                  alt={
+                    (diffView === 'diff'
+                      ? 'Diff'
+                      : diffView === 'baseline'
+                        ? 'Baseline'
+                        : 'Actual') +
+                    ' for step ' +
+                    (index + 1)
+                  }
+                />
+              )
+            ) : image ? (
               <img src={image} alt={'After step ' + (index + 1)} />
             ) : (
               <span>

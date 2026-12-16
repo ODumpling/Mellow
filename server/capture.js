@@ -430,6 +430,17 @@
           showToast('Added: Check count (1)')
         },
       })
+      items.push({
+        label: 'Check screenshot',
+        sub: 'element',
+        run: () => {
+          hoverFor(el)
+          toastEl.hidden = true
+          Promise.resolve(
+            window.mellowStep({ action: 'Check screenshot', target: targetOf(el), value: '0.5' }),
+          ).then(() => showToast('Added: Check screenshot'))
+        },
+      })
     }
     const urlPath = location.pathname + location.search
     const pageItems = [
@@ -439,6 +450,16 @@
         run: () => {
           window.mellowStep({ action: 'Check URL', target: location.href, value: '' })
           showToast('Added: Check URL')
+        },
+      },
+      {
+        label: 'Check page screenshot',
+        sub: 'viewport',
+        run: () => {
+          toastEl.hidden = true
+          Promise.resolve(
+            window.mellowStep({ action: 'Check screenshot', target: 'page', value: '0.5' }),
+          ).then(() => showToast('Added: Check page screenshot'))
         },
       },
     ]

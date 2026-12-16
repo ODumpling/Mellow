@@ -29,6 +29,7 @@ import {
   describeTarget,
   frameRef,
   isPageStep,
+  maxScreenshotBytes,
   parseDefinition,
   resolve,
   stepDraft,
@@ -38,6 +39,7 @@ import {
   type Step,
   type Target,
 } from '../src/definition.ts'
+import { compareScreenshots, pngDimensions } from './screenshot.ts'
 import {
   redactCaseInfo,
   excerpt,
@@ -241,9 +243,58 @@ export async function perform(
   vars?: Record<string, string>,
   requests?: () => readonly (RequestInfo & { raw?: string })[],
   secrets?: Set<string>,
+  saveImage?: (buf: Buffer) => string | undefined,
 ): Promise<{ sensitive: boolean } | undefined> {
   const deadline = Date.now() + timeouts.step
   const left = () => Math.max(1, deadline - Date.now())
+  if (s.action === 'Check screenshot') {
+    const expected = '≤ ' + s.value + '% diff'
+    if (!s.baseline?.data) {
+      report(frame, expected, 'no baseline screenshot', false)
+      return
+    }
+    const mask = await masks(p, secrets ?? new Set())
+    if (!mask) {
+      if (frame) frame.imageWithheld = true
+      report(frame, expected, 'screenshot withheld', false)
+      return
+    }
+    let actualPng: Buffer
+    if (s.target === 'page') {
+      actualPng = await p.screenshot({ type: 'png', timeout: left(), mask, maskColor: '#c9cdd9' })
+    } else {
+      let el: Locator
+      try {
+        el = await find(p, s.target, left, frame)
+      } catch (e) {
+        if (frame)
+          Object.assign(frame, {
+            expected,
+            actual: frame.matches ? frame.matches + ' elements' : 'no element',
+          })
+        throw e
+      }
+      actualPng = await el.screenshot({ type: 'png', timeout: left(), mask, maskColor: '#c9cdd9' })
+    }
+    const baselineBuf = Buffer.from(s.baseline.data, 'base64')
+    const cmp = compareScreenshots(baselineBuf, actualPng, Number(s.value))
+    if (frame && saveImage) {
+      frame.image = saveImage(actualPng)
+      frame.baselineImage = saveImage(baselineBuf)
+      frame.diffImage = saveImage(cmp.diffPng)
+    }
+    const sameSize =
+      cmp.baselineSize.width === cmp.actualSize.width &&
+      cmp.baselineSize.height === cmp.actualSize.height
+    const actual =
+      cmp.diffPercent +
+      '% diff' +
+      (sameSize
+        ? ''
+        : ` (${cmp.actualSize.width}×${cmp.actualSize.height} vs ${cmp.baselineSize.width}×${cmp.baselineSize.height})`)
+    report(frame, expected, actual, cmp.passed)
+    return
+  }
   if (s.action === 'Check request') {
     if (!requests) throw Error('Request checks need request capture')
     for (;;) {
@@ -720,7 +771,31 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       save()
       try {
         const requests = () => r.requests.map((q) => ({ ...q, raw: rawUrls.get(q) }))
-        const field = await perform(p, s, r.env.url, frame, ctrl.variables, requests, secrets)
+        const savePng =
+          ctrl.capture === false
+            ? undefined
+            : (buf: Buffer) => {
+                const hash = createHash('sha256').update(buf).digest('hex') + '.png'
+                if (seen.has(hash)) return hash
+                if (bytes + buf.length <= budget.cap) {
+                  writeFileSync(join(dir, hash), buf)
+                  seen.add(hash)
+                  bytes += buf.length
+                  return hash
+                }
+                drop('images')
+                return undefined
+              }
+        const field = await perform(
+          p,
+          s,
+          r.env.url,
+          frame,
+          ctrl.variables,
+          requests,
+          secrets,
+          savePng,
+        )
         if (s.action === 'Fill' && field && !field.sensitive) shown.add(s.id)
       } catch (e) {
         if (!ctrl.cancel) frame.error = clean((e as Error).message.split('\n')[0]).slice(0, 300)
@@ -734,7 +809,9 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
       }
       // Near the cap, screenshots after passing steps are taken every other step. The failed
       // step's screenshot may use the reserve, retried at a lower quality if it does not fit.
-      if (
+      if (frame.image || frame.imageWithheld) {
+        // Check screenshot already saved its actual, baseline and diff PNGs.
+      } else if (
         ctrl.capture !== false &&
         !frame.error &&
         bytes > optional * 0.9 &&
@@ -841,7 +918,10 @@ export async function record(
   timezoneId?: string,
   from?: RecordFrom,
 ) {
-  const { browser, page } = await openBrowser({ headless }, { timezoneId })
+  const { browser, page } = await openBrowser(
+    { headless },
+    { timezoneId, viewport: { width: 1100, height: 680 } },
+  )
   try {
     let p: Page
     if (from)
@@ -901,12 +981,31 @@ export async function record(
               target: relative(p.mainFrame().url(), ctrl.base),
               value: '',
             }
+          } else if (draft.action === 'Check screenshot' && draft.target === 'page') {
+            // Page screenshot always targets the top viewport, even when invoked from a child frame.
           } else if (frame !== p.mainFrame()) {
             const path = await framePath(frame).catch(() => undefined)
-            if (!path || isPageStep(draft)) return
+            if (!path || isPageStep(draft) || typeof draft.target === 'string') return
             draft = { ...draft, target: { ...draft.target, frame: path } }
             // A drag recorded in a frame drops in that same frame.
             if (draft.action === 'Drag') draft = { ...draft, to: { ...draft.to, frame: path } }
+          }
+          // Capture the baseline PNG live when a Check screenshot step is recorded without one.
+          if (draft.action === 'Check screenshot' && !draft.baseline) {
+            const mask = await masks(p, new Set())
+            if (!mask) return
+            const buf =
+              draft.target === 'page'
+                ? await p.screenshot({ type: 'png', timeout: 5000, mask, maskColor: '#c9cdd9' })
+                : await locate(p, draft.target)
+                    .first()
+                    .screenshot({ type: 'png', timeout: 5000, mask, maskColor: '#c9cdd9' })
+            if (buf.length > maxScreenshotBytes) return
+            const { width, height } = pngDimensions(buf)
+            draft = {
+              ...draft,
+              baseline: { width, height, size: buf.length, data: buf.toString('base64') },
+            }
           }
           // An upload whose chooser a click opened replaces that click's recorded step.
           const last = steps.at(-1)
