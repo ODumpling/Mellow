@@ -6,6 +6,7 @@ import { buildCloud } from './app.ts'
 import { openDb, type Db } from './db.ts'
 import { dbBackend } from './dbbackend.ts'
 import { channel } from './events.ts'
+import { reencryptIntegrationSecrets } from './integrationKey.ts'
 import { notifyRunCompleted, type FetchLike } from './integrations.ts'
 import { migrate } from './migrate.ts'
 import { createQueue, type QueueOptions } from './queue.ts'
@@ -48,8 +49,12 @@ export type CloudOptions = {
   publicUrl?: string
   /** Built frontend directory containing `cloud.html` and `assets/` to serve the Cloud Web App. */
   webDir?: string
-  /** Secret key for encrypting stored integration tokens and webhook secrets. */
+  /** Secret key (16+ characters) for encrypting stored integration tokens and webhook secrets.
+   * Without one, creating integrations, setting tokens and rotating webhook secrets fail with 503. */
   integrationKey?: string
+  /** Keys that encrypted secrets before `integrationKey`. Secrets that only one of these (or the
+   * old built-in key) decrypts are re-encrypted with `integrationKey` on start. */
+  previousIntegrationKeys?: string[]
   /** Injectable fetch implementation for outbound GitHub / Azure DevOps API calls (tests). */
   fetcher?: FetchLike
   evidence?: {
@@ -69,6 +74,20 @@ export type CloudOptions = {
 export async function startCloud(options: CloudOptions = {}) {
   const db = options.db ?? (await openDb({ url: options.databaseUrl, dataDir: options.dataDir }))
   await migrate(db)
+  if (options.integrationKey) {
+    const { reencrypted, unreadable } = await reencryptIntegrationSecrets(
+      db,
+      options.integrationKey,
+      options.previousIntegrationKeys,
+    )
+    if (reencrypted)
+      console.log('Re-encrypted ' + reencrypted + ' integration secrets with the current key')
+    if (unreadable)
+      console.warn(
+        unreadable +
+          ' integration secrets cannot be decrypted with the current key: add the old key to CLOUD_INTEGRATION_KEY_PREVIOUS, or set the tokens and rotate the webhook secrets again',
+      )
+  }
   const queue = createQueue(db, options.queue)
   const retention = {
     evidenceDays: options.evidence?.retentionDays ?? defaultRetention.evidenceDays,

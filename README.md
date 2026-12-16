@@ -195,10 +195,13 @@ npm run cloud -- token "My team" ada@example.com   # create a project and its fi
 | `MELLOW_WORKER_TMP`     | `<tmp>/mellow-worker` | Root for per-attempt temporary evidence.                           |
 | `CLOUD_STORAGE_DIR`     | `.mellow-evidence`    | Private evidence directory when `CLOUD_S3_BUCKET` is not set.      |
 | `CLOUD_SIGNING_KEY`     | random per process    | HMAC key (16+ characters) of evidence links in that directory.     |
+| `CLOUD_INTEGRATION_KEY` | generated (PGlite)    | Key encrypting integration secrets; use 16+ characters (below).    |
 | `CLOUD_PUBLIC_URL`      | request host          | API origin used in evidence links.                                 |
 | `CLOUD_S3_BUCKET`       | none                  | Store evidence in this S3 bucket (see below).                      |
 | `CLOUD_EVIDENCE_DAYS`   | `14`                  | Default days detailed evidence is kept. `0` keeps it.              |
 | `CLOUD_SUMMARY_DAYS`    | `90`                  | Default days runs and their summaries are kept. `0` keeps them.    |
+
+GitHub and Azure DevOps integration tokens and webhook secrets are stored encrypted (AES-256-GCM) with `CLOUD_INTEGRATION_KEY`, else `CLOUD_SIGNING_KEY`. With neither, `npm run cloud` generates a random key once and keeps it, mode 0600, in `CLOUD_INTEGRATION_KEY_FILE` (default `<MELLOW_CLOUD_DATA>.integration-key`, next to the PGlite directory, so a copy of the database alone cannot decrypt them). With `DATABASE_URL` no file is generated unless `CLOUD_INTEGRATION_KEY_FILE` is set; set the same `CLOUD_INTEGRATION_KEY` on every API process. Without any key the cloud starts, but creating integrations, setting tokens and rotating webhook secrets fail with 503. To rotate, set the new `CLOUD_INTEGRATION_KEY` and list the old one in `CLOUD_INTEGRATION_KEY_PREVIOUS` (comma-separated): on start, secrets that only an old key (or `CLOUD_SIGNING_KEY`) decrypts are re-encrypted with the new one, after which the old key can be removed. With several API processes on one database, stop them all and start them with the new key; one still on the old key cannot read the moved secrets. Secrets written by earlier versions with the old built-in key are re-encrypted the same way. Secrets no known key decrypts are counted in a warning; set those tokens and rotate those webhook secrets again.
 
 The first start with an empty database creates **Default project** and prints an API token of its admin once. `npm run cloud -- token "My team" ada@example.com` creates a project whose first admin is that user and prints their API token, and for a new user a generated password, once; without an email the admin can use the token only.
 

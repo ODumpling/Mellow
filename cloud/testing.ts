@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { createProject } from './auth.ts'
 import { openDb } from './db.ts'
 import { startCloud, type CloudOptions } from './server.ts'
@@ -7,10 +8,16 @@ import { startCloud, type CloudOptions } from './server.ts'
  * (PGlite), with one project and its API token.
  * Call `close()` when done. Use `project()` to create further projects, e.g. for isolation tests.
  * The background reaper is off unless `options.reapMs` is given, so tests reap when they choose.
+ * Each cloud gets a random integration key unless `options` sets one (or `integrationKey: undefined`).
  */
 export async function bootCloud(options: Omit<CloudOptions, 'db'> = {}) {
   const db = await openDb()
-  const cloud = await startCloud({ reapMs: 0, ...options, db })
+  const cloud = await startCloud({
+    reapMs: 0,
+    integrationKey: randomBytes(24).toString('base64url'),
+    ...options,
+    db,
+  })
   const project = (name = 'Test project') => createProject(db, name)
   const first = await project()
   /** Call the API with the default token, or another one. */
