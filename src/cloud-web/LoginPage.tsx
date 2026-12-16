@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import {
-  Cloud,
   GitBranch,
   KeyRound,
   Moon,
@@ -103,10 +102,16 @@ export function LoginPage({
     <div className="cw-auth-page">
       <aside className="cw-auth-hero">
         <div className="cw-brand">
-          <span className="cw-brand-mark">
-            <Cloud size={17} />
+          <span className="cw-brand-mark" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 2.5C12.9 8.7 15.3 11.1 21.5 12C15.3 12.9 12.9 15.3 12 21.5C11.1 15.3 8.7 12.9 2.5 12C8.7 11.1 11.1 8.7 12 2.5Z"
+                fill="currentColor"
+              />
+              <circle cx="12" cy="12" r="2.1" fill="var(--brand-core)" />
+            </svg>
           </span>
-          Mellow Cloud
+          Vesper Cloud
         </div>
 
         <div className="cw-hero-body">
@@ -150,7 +155,7 @@ export function LoginPage({
         </div>
 
         <div style={{ fontSize: 12, color: 'var(--ink-muted)', position: 'relative' }}>
-          Mellow Cloud · Self-hosted &amp; team-ready
+          Vesper Cloud · Self-hosted &amp; team-ready
         </div>
       </aside>
 
@@ -165,7 +170,7 @@ export function LoginPage({
         <div className="cw-auth-card">
           <h2>
             {mode === 'signin'
-              ? 'Sign in to Mellow Cloud'
+              ? 'Sign in to Vesper Cloud'
               : mode === 'signup'
                 ? 'Create your workspace'
                 : 'Sign in with API token'}

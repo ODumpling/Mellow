@@ -1,4 +1,4 @@
-/* Mellow Cloud Web App layout & component styles (extends Catalyst design system in ../style.css) */
+/* Vesper Cloud Web App layout & component styles (extends Vesper design system in ../style.css) */
 
 html,
 body,
@@ -41,8 +41,8 @@ body,
   content: '';
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.08), transparent 55%),
-    radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.08), transparent 55%);
+  background: radial-gradient(circle at 22% 18%, rgba(16, 185, 129, 0.13), transparent 55%),
+    radial-gradient(circle at 80% 82%, rgba(52, 211, 153, 0.08), transparent 55%);
   pointer-events: none;
 }
 

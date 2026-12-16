@@ -883,7 +883,7 @@ export async function openInspector(
     await p.evaluate(() =>
       (
         window as unknown as { mellowHighlight: { message(t: string): void } }
-      ).mellowHighlight.message('Mellow · Select a step in the editor to show its target here'),
+      ).mellowHighlight.message('Vesper · Select a step in the editor to show its target here'),
     )
     p.on('close', () => void browser.close())
     browser.on('disconnected', done)

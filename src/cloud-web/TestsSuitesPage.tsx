@@ -165,7 +165,7 @@ export function TestsSuitesPage({
               <FlaskConical size={24} />
               <h3>No published tests yet</h3>
               <p>
-                Connect Mellow Desktop to this cloud server and publish a test to sync its versions
+                Connect Vesper Desktop to this cloud server and publish a test to sync its versions
                 here.
               </p>
             </div>

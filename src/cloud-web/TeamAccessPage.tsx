@@ -168,7 +168,7 @@ export function TeamAccessPage({
       setOneTime({
         title: `New API token "${created.name}" (shown once)`,
         value: created.token,
-        hint: 'Use this token in GitHub Actions (MELLOW_API_TOKEN), Azure Pipelines, or Mellow Desktop.',
+        hint: 'Use this token in GitHub Actions (MELLOW_API_TOKEN), Azure Pipelines, or Vesper Desktop.',
       })
       await load()
     } catch (err) {

@@ -108,7 +108,7 @@ test('Cloud Web App serving, auth sign-up, API tokens, and GitHub & Azure DevOps
       assert.equal(r.status, 200, path)
       assert.match(r.headers.get('content-type') ?? '', /text\/html/)
       const html = await r.text()
-      assert.match(html, /Mellow Cloud/)
+      assert.match(html, /Vesper Cloud/)
     }
     const api404 = await api('/v1/does-not-exist')
     assert.equal(api404.status, 404)

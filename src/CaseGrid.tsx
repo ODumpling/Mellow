@@ -431,7 +431,7 @@ function ColumnDialog({
         </small>
       )}
       {column.type === 'reference' && (
-        <small>Enter variable names only. Mellow resolves them in the run environment.</small>
+        <small>Enter variable names only. Vesper resolves them in the run environment.</small>
       )}
       {existing && existing.type !== column.type && (
         <small className="cg-warn">

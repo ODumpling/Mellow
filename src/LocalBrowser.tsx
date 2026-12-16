@@ -46,7 +46,7 @@ export function BrowserNotice({ api }: { api: Api }) {
         <label>
           {info.installing
             ? 'Downloading Chromium (about 150 MB)…'
-            : 'Runs need a browser. Mellow can download its own Chromium (about 150 MB).'}
+            : 'Runs need a browser. Vesper can download its own Chromium (about 150 MB).'}
         </label>
         {info.error && !info.installing && <label className="stop">{info.error}</label>}
       </div>
@@ -109,10 +109,10 @@ export function BrowserSettings({ api }: { api: Api }) {
             {env
               ? 'Set by MELLOW_BROWSER'
               : chosen.browser && !browser
-                ? 'The chosen browser is no longer installed, so Mellow chooses automatically'
+                ? 'The chosen browser is no longer installed, so Vesper chooses automatically'
                 : chosen.browser
                   ? 'Runs, recording and the picker open this browser'
-                  : 'Chrome or Chromium when installed, else Mellow Chromium, else Microsoft Edge'}
+                  : 'Chrome or Chromium when installed, else Vesper Chromium, else Microsoft Edge'}
           </span>
         </div>
         <select
@@ -144,7 +144,7 @@ export function BrowserSettings({ api }: { api: Api }) {
               ? 'Choose Google Chrome or Microsoft Edge to use one of its profiles'
               : !browser.profiles.length
                 ? browser.id === 'managed'
-                  ? 'Mellow Chromium has no profiles of its own'
+                  ? 'Vesper Chromium has no profiles of its own'
                   : browser.name + ' has no profiles yet'
                 : !profile
                   ? 'Each run starts signed out, with a fresh profile'

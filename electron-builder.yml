@@ -1,7 +1,7 @@
 # Packages the desktop app: `npm run dist:mac` (local build) and `npm run release:mac` (publish).
 # Installed apps update themselves from the GitHub release this publishes (desktop/updates.cjs).
 appId: dev.mellow.app
-productName: Mellow
+productName: Vesper
 copyright: Copyright © Otis Daley
 directories:
   output: release
@@ -14,12 +14,14 @@ files:
   - tsconfig.json
   - dist/**
   - desktop/**
+  - build/icon.png
   - server/**
   - src/**/*.ts
   - '!**/*.test.ts'
   # Bundled into dist by Vite; the service never loads them.
   - '!node_modules/{react,react-dom,lucide-react}/**'
 mac:
+  icon: build/icon.icns
   target:
     # The zip is what installed apps download to update; the dmg is for first installs.
     - target: dmg

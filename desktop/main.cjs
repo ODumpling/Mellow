@@ -40,12 +40,14 @@ function titleBarOptions() {
     }
   return { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay() }
 }
+const APP_ICON = path.join(__dirname, '..', 'build', 'icon.png')
 async function openWorkspace(origin) {
   const win = new BrowserWindow({
     width: 1390,
     height: 900,
     minWidth: 980,
     minHeight: 680,
+    ...(fs.existsSync(APP_ICON) ? { icon: APP_ICON } : {}),
     ...titleBarOptions(),
     webPreferences: {
       sandbox: true,
@@ -125,7 +127,7 @@ function keep(dir, channel, { id, op, value }) {
 }
 function fail(error) {
   if (smoke) console.error(error)
-  else dialog.showErrorBox('Mellow', String(error))
+  else dialog.showErrorBox('Vesper', String(error))
   app.exit(1)
 }
 // The app's Light/Dark/System setting drives nativeTheme, so the window buttons follow it.
@@ -141,6 +143,9 @@ nativeTheme.on('updated', () => {
 app
   .whenReady()
   .then(async () => {
+    if (process.platform === 'darwin' && app.dock && fs.existsSync(APP_ICON)) {
+      app.dock.setIcon(APP_ICON)
+    }
     if (!smoke && process.env.MELLOW_PORT) {
       const port = Number(process.env.MELLOW_PORT)
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid MELLOW_PORT')
