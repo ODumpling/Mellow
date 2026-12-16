@@ -83,7 +83,7 @@ function setupUpdates({ stop, smoke }) {
       app.exit(0)
     }
   }
-  autoUpdater.on('update-downloaded', async (info) => {
+  const ready = async (info) => {
     setStatus({ state: 'ready', version: info.version })
     // Offer each version once; checks every few hours must not ask again.
     if (offered === info.version) return
@@ -97,7 +97,15 @@ function setupUpdates({ stop, smoke }) {
       cancelId: 1,
     })
     if (response === 0) await install()
-  })
+  }
+  // On macOS, electron-updater reports the download before Squirrel has staged it; restarting
+  // then would stop the service and wait on staging. Squirrel's own event marks it staged, and a
+  // staging failure reaches the error event.
+  if (process.platform === 'darwin') {
+    let downloaded
+    autoUpdater.on('update-downloaded', (info) => (downloaded = info))
+    require('electron').autoUpdater.on('update-downloaded', () => downloaded && ready(downloaded))
+  } else autoUpdater.on('update-downloaded', ready)
   // Download failures also reach the error event; catching downloadPromise keeps them handled.
   const check = () =>
     autoUpdater
