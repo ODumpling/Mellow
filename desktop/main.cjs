@@ -6,6 +6,7 @@ const {
   safeStorage,
   nativeTheme,
   ipcMain,
+  screen,
 } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -41,12 +42,43 @@ function titleBarOptions() {
   return { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay() }
 }
 const APP_ICON = path.join(__dirname, '..', 'build', 'icon.png')
+const WINDOW_SIZE = { width: 1390, height: 900 }
+const MIN_WINDOW_SIZE = { width: 980, height: 680 }
+// The layout is sized for a 1920×1080 screen. Larger screens zoom the page up to fill them (up to
+// 2×), so a 5120×1440 ultrawide shows the app at 1.33× instead of a small island of text.
+const BASE_SCREEN = { width: 1920, height: 1080 }
+function screenZoom(display) {
+  const { width, height } = display.size
+  const zoom = Math.min(width / BASE_SCREEN.width, height / BASE_SCREEN.height)
+  return Math.min(2, Math.max(1, Math.round(zoom * 100) / 100))
+}
+// Zooms the page for the screen the window is on, and scales the window limits and the macOS
+// window buttons with it. Runs again only when the window moves to another screen or that screen
+// changes size, so View › Zoom keeps working in between.
+function fitToScreen(win, force) {
+  const display = screen.getDisplayMatching(win.getBounds())
+  const key = display.id + ':' + display.size.width + 'x' + display.size.height
+  if (!force && win.fittedTo === key) return
+  win.fittedTo = key
+  const zoom = screenZoom(display)
+  win.webContents.setZoomFactor(zoom)
+  const min = [MIN_WINDOW_SIZE.width, MIN_WINDOW_SIZE.height].map((n) => Math.round(n * zoom))
+  win.setMinimumSize(...min)
+  const [width, height] = win.getSize()
+  if (width < min[0] || height < min[1])
+    win.setSize(Math.max(width, min[0]), Math.max(height, min[1]))
+  if (process.platform === 'darwin')
+    win.setWindowButtonPosition({
+      x: 16,
+      y: Math.round((TOPBAR_HEIGHT * zoom) / 2) - MACOS_WINDOW_BUTTON_RADIUS,
+    })
+  return zoom
+}
 async function openWorkspace(origin) {
   const win = new BrowserWindow({
-    width: 1390,
-    height: 900,
-    minWidth: 980,
-    minHeight: 680,
+    ...WINDOW_SIZE,
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
     ...(fs.existsSync(APP_ICON) ? { icon: APP_ICON } : {}),
     ...titleBarOptions(),
     webPreferences: {
@@ -59,6 +91,14 @@ async function openWorkspace(origin) {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   await win.loadURL(origin)
+  const zoom = fitToScreen(win, true)
+  const area = screen.getDisplayMatching(win.getBounds()).workAreaSize
+  win.setSize(
+    Math.min(area.width, Math.round(WINDOW_SIZE.width * zoom)),
+    Math.min(area.height, Math.round(WINDOW_SIZE.height * zoom)),
+  )
+  win.center()
+  win.on('moved', () => fitToScreen(win))
   if (smoke) {
     const request = async (route, body) => {
       const res = await fetch(origin + '/api/' + route, {
@@ -179,6 +219,14 @@ app
   })
   .catch(fail)
 app.on('window-all-closed', () => app.quit())
+app.whenReady().then(() => {
+  const refit = () => {
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) fitToScreen(win)
+  }
+  screen.on('display-metrics-changed', refit)
+  screen.on('display-added', refit)
+  screen.on('display-removed', refit)
+})
 let quitting = false
 // Ends the local service before the updater quits to install, so will-quit has none to wait for.
 function stopService() {
