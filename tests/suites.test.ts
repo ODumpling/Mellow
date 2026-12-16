@@ -265,6 +265,16 @@ test('test library tree: suites as folders, tests as files', async (t) => {
     await p.locator('.test-row.nested .order').allTextContents(),
     ['01', '02', '01'],
   )
+  // New Test's menu offers New Suite; the arrow keys open and move through it.
+  await btn('More create options').press('ArrowDown')
+  await p.getByRole('menuitem', { name: 'New Suite' }).waitFor()
+  await p.keyboard.press('Escape')
+  await p.getByRole('menu').waitFor({ state: 'detached' })
+  await btn('More create options').click()
+  await p.getByRole('menuitem', { name: 'New Suite' }).click()
+  await p.getByRole('dialog', { name: 'New Suite' }).getByLabel('Suite name').waitFor()
+  await p.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await p.getByRole('dialog').waitFor({ state: 'detached' })
   // The chevron collapses and expands a folder inline.
   await btn('Collapse Checkout Smoke').click()
   assert.equal(await rows('Demo · Add a notebook to the basket').count(), 0)
@@ -290,7 +300,7 @@ test('test library tree: suites as folders, tests as files', async (t) => {
   // Create a brand-new draft test inside the suite: it is added and opens in the editor.
   await btn('Add test to Checkout Smoke…').click()
   await p.getByLabel('Find or name a test for Checkout Smoke').fill('Coupon code')
-  await btn('New test “Coupon code”').click()
+  await btn('New Test “Coupon code”').click()
   await p.getByText('Unpublished draft').waitFor()
   assert.equal(await p.getByLabel('Test name').inputValue(), 'Coupon code')
   const coupon = (await state()).tests.find((x) => x.name === 'Coupon code')!

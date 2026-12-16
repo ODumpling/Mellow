@@ -113,7 +113,7 @@ import { CloudPage } from './CloudPanel'
 import { parseStepLink } from './cloud'
 import { BrowserNotice, BrowserSettings, LocalBrowser, browserName } from './LocalBrowser'
 import { ranLabel, type Listed } from './publishing'
-import { Status, date } from './ui'
+import { SplitButton, Status, date } from './ui'
 import { INTERACTIONS, succeeded, type Risk } from './debugger'
 import { Milestones, RunToHereDialog, type Confirmation } from './DebugPanel'
 import {
@@ -1730,14 +1730,19 @@ function App() {
                   </div>
                   <div className="grow" />
                   {page === 'Tests' ? (
-                    <div className="row heading-actions">
-                      <button onClick={() => createSuite(true)}>
-                        <FolderPlus /> New suite
-                      </button>
-                      <button className="primary" onClick={() => openTest()}>
-                        <Plus /> New test
-                      </button>
-                    </div>
+                    <SplitButton
+                      onClick={() => openTest()}
+                      menuLabel="More create options"
+                      items={[
+                        {
+                          label: 'New Suite',
+                          icon: <FolderPlus />,
+                          onSelect: () => createSuite(true),
+                        },
+                      ]}
+                    >
+                      <Plus /> New Test
+                    </SplitButton>
                   ) : page === 'Environments' ? (
                     <button
                       className="primary"

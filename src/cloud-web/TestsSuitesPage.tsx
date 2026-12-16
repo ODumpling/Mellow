@@ -713,7 +713,7 @@ export function TestsSuitesPage({
         <div className="cw-actions">
           {canEdit && (
             <button type="button" onClick={() => setSuiteModal({ name: '' })}>
-              <FolderPlus size={15} /> New suite
+              <FolderPlus size={15} /> New Suite
             </button>
           )}
           <button type="button" className="primary" onClick={onNavigateRuns}>
@@ -884,7 +884,7 @@ export function TestsSuitesPage({
         <div className="cw-modal-backdrop" onClick={() => setSuiteModal(null)}>
           <div className="cw-modal" onClick={(e) => e.stopPropagation()}>
             <div className="cw-modal-head">
-              <h2>{suiteModal.id ? 'Rename suite' : 'New suite'}</h2>
+              <h2>{suiteModal.id ? 'Rename suite' : 'New Suite'}</h2>
               <button type="button" aria-label="Close" onClick={() => setSuiteModal(null)}>
                 <X size={15} />
               </button>

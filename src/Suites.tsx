@@ -80,7 +80,7 @@ export function SuiteDialog({
         role="dialog"
         aria-modal="true"
         aria-label={
-          { create: 'New suite', rename: 'Rename suite', delete: 'Delete suite' }[dialog.kind]
+          { create: 'New Suite', rename: 'Rename suite', delete: 'Delete suite' }[dialog.kind]
         }
       >
         {dialog.kind === 'delete' ? (
@@ -90,7 +90,7 @@ export function SuiteDialog({
           </>
         ) : (
           <>
-            <h2>{dialog.kind === 'create' ? 'New suite' : 'Rename suite'}</h2>
+            <h2>{dialog.kind === 'create' ? 'New Suite' : 'Rename suite'}</h2>
             <p>Name</p>
             <input
               required
