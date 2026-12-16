@@ -26,7 +26,7 @@ export const demo = `<!doctype html><meta charset="utf-8"><title>Paper & Pine</t
 <header><b>Paper & Pine</b><form><input aria-label="Search products" placeholder="Find stationery"><button>Search</button></form><span>Basket · <span id="count">0</span></span></header>
 <main><section><aside>✳<br><br>FIELD NOTES</aside></section><article><small>STATIONERY / 01</small><h1>Linen notebook</h1><p>Rust · 120 lined pages</p><h2>£18.00</h2><button id="add">Add to basket</button><p id="msg"></p><ul id="basket" aria-label="Basket items"></ul></article></main>
 <script>document.querySelector('form').onsubmit=e=>{e.preventDefault();document.querySelector('main').style.display='linen notebook'.includes(document.querySelector('input').value.toLowerCase())?'flex':'none'}
-add.onclick=async()=>{const r=await fetch('/basket'+location.pathname,{method:'POST'});if(r.ok){count.textContent=+count.textContent+1;basket.insertAdjacentHTML('beforeend','<li>Linen notebook · £18.00</li>')}else msg.textContent='Could not add item. Try again.'}</script>`
+add.onclick=async()=>{const r=await fetch('/basket'+location.pathname,{method:'POST'});await r.text();if(r.ok){count.textContent=+count.textContent+1;basket.insertAdjacentHTML('beforeend','<li>Linen notebook · £18.00</li>')}else msg.textContent='Could not add item. Try again.'}</script>`
 // The same shop after a redesign: the basket button has a new name and ID, so targets recorded on
 // the original break and need repair.
 export const changed = demo

@@ -322,6 +322,8 @@ export function startWorker(options: WorkerOptions) {
       }
       Object.assign(ctrl, {
         variables: target.variables,
+        // Approved for the run by a tester (POST /v1/runs bodyExcerpts); off otherwise.
+        ...(job.bodyExcerpts ? { bodyExcerpts: job.bodyExcerpts } : {}),
         // Resolved secrets (the fingerprinted variables) are redacted from all evidence.
         secrets: Object.keys(target.secretFingerprints ?? {}).flatMap(
           (n) => target.variables?.[n] ?? [],

@@ -185,7 +185,11 @@ export function buildBundle(run: Run, dir: string, maxBytes = defaultMaxBytes) {
       if (!cut.length) continue
       candidates[i] = chunk(
         s,
-        requests.map((q) => ({ ...q, excerpt: undefined })),
+        requests.map((q) =>
+          q.excerpt === undefined
+            ? q
+            : { ...q, excerpt: undefined, excerptWithheld: 'size' as const },
+        ),
       )
       candidates[i].stripped = cut.map((q) => q.id + ' ' + q.url)
     }

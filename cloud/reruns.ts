@@ -9,6 +9,7 @@ import {
 } from '../src/cloud.ts'
 import { redactTest } from '../server/redact.ts'
 import { HttpError } from './errors.ts'
+import { excerptLine, type BodyExcerpts } from '../src/model.ts'
 import { describeTarget, type Step } from '../src/definition.ts'
 import type { Queryable } from './db.ts'
 import { effectiveHosts } from './environments.ts'
@@ -35,6 +36,8 @@ export type Inputs = {
   secretRefs: Record<string, string>
   /** Recorded by the worker once it resolved the secrets; null before. */
   fingerprints: Record<string, string> | null
+  /** Response body excerpts approved for its run; null or absent: none. */
+  bodyExcerpts?: BodyExcerpts | null
 }
 
 type Row = Omit<
@@ -47,6 +50,7 @@ type Row = Omit<
   target: RunTarget
   secretRefs: Record<string, string> | null
   fingerprints: Record<string, string> | null
+  bodyExcerpts: BodyExcerpts | null
   result: { duration?: number; steps?: ({ step?: string } & StepOutcome)[] } | null
   definition: { steps?: Step[] } | null
 }
@@ -64,6 +68,7 @@ async function loadAttempts(db: Queryable, project: string, ids: string[]) {
  r.environment_revision AS "environmentRevision", er.name AS "environmentName",
  a.worker_pool AS pool,
  er.secret_refs AS "secretRefs", r.target, a.secret_fingerprints AS fingerprints, a.result,
+ r.body_excerpts AS "bodyExcerpts",
  i.case_info AS "caseInfo", a.error, ${ms('a.created_at')} AS created, ${ms('a.finished_at')} AS finished, coalesce(i.compiled,v.definition) AS definition
  FROM attempts a JOIN run_items i ON i.id = a.item_id JOIN runs r ON r.id = a.run_id
  LEFT JOIN tests t ON t.project_id = i.project_id AND t.id = i.test_id
@@ -90,6 +95,7 @@ const inputsOf = (r: Row): Inputs => ({
   variables: r.target.variables ?? {},
   secretRefs: r.secretRefs ?? {},
   fingerprints: r.fingerprints,
+  bodyExcerpts: r.bodyExcerpts,
 })
 
 const where = (e: Inputs['environment']) =>
@@ -141,6 +147,13 @@ export function diffInputs(from: Inputs, to: Inputs): InputChange[] {
   const hosts = (h: string[]) => [...h].sort().join(', ')
   if (hosts(from.allowedHosts) !== hosts(to.allowedHosts))
     out.push({ input: 'allowedHosts', from: hosts(from.allowedHosts), to: hosts(to.allowedHosts) })
+  const excerpts = (b?: BodyExcerpts | null) => (b ? excerptLine(b) : 'None')
+  if (excerpts(from.bodyExcerpts) !== excerpts(to.bodyExcerpts))
+    out.push({
+      input: 'bodyExcerpts',
+      from: excerpts(from.bodyExcerpts),
+      to: excerpts(to.bodyExcerpts),
+    })
   out.push(...keyed('caseInput', from.caseInfo?.inputs ?? {}, to.caseInfo?.inputs ?? {}))
   out.push(...keyed('variable', from.variables, to.variables))
   out.push(...keyed('secretRef', from.secretRefs, to.secretRefs))

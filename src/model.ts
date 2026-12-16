@@ -34,6 +34,40 @@ export type Env = z.infer<typeof environment> & {
   /** Secret variables that have a value. Reported by the service; never saved. */
   secretsSet?: string[]
 }
+/** Default and maximum length of one response body excerpt, in characters. */
+export const EXCERPT_CHARS = 1000
+export const MAX_EXCERPT_CHARS = 4000
+/**
+ * Response body excerpts approved for one run (engine Control.bodyExcerpts): requests whose URL
+ * starts with one of `urls` (relative to the environment URL, or absolute) keep a redacted JSON or
+ * plain text excerpt of at most `maxChars` characters. Off unless a run sets it.
+ */
+export const bodyExcerpts = z.object({
+  urls: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(500)
+        .refine((u) => !/[?#]/.test(u), 'Use a URL prefix without a query or fragment')
+        .refine((u) => {
+          try {
+            address('https://app.test/', u)
+            return true
+          } catch {
+            return false
+          }
+        }, 'Use a path such as /api/basket or an HTTP or HTTPS address'),
+    )
+    .min(1, 'Add a URL prefix')
+    .max(20, 'Use up to 20 URL prefixes'),
+  maxChars: z.number().int().min(1).max(MAX_EXCERPT_CHARS).optional(),
+})
+export type BodyExcerpts = z.infer<typeof bodyExcerpts>
+/** One line for a run's approval, e.g. `/api/basket · 1,000 characters`. */
+export const excerptLine = (b: BodyExcerpts) =>
+  b.urls.join(', ') + ' · ' + (b.maxChars ?? EXCERPT_CHARS).toLocaleString('en') + ' characters'
 export type RequestInfo = {
   method: string
   url: string
@@ -54,6 +88,12 @@ export type RequestInfo = {
   /** Redacted text excerpt of the response body, only for URLs the run approved (redaction in
    * server/redact.ts). Bodies are never recorded otherwise. */
   excerpt?: string
+  /** An approved response whose excerpt was not kept: `type`, content other than JSON or plain
+   * text (its media type in `contentType`); `size`, left out to stay under the evidence cap;
+   * `unavailable`, the body could not be captured (e.g. the page did not read it). */
+  excerptWithheld?: 'type' | 'size' | 'unavailable'
+  /** Media type of an approved response, e.g. text/html. Not recorded for other requests. */
+  contentType?: string
   /** Background polling: a GET or HEAD to a URL the attempt requested repeatedly. Set by stepRequests(). */
   polling?: boolean
 }
@@ -121,6 +161,8 @@ export type Run = {
   browser?: { name: string; version: string; profile?: string }
   /** The suite run this belongs to: every member test (and case) started together. */
   suite?: SuiteRun
+  /** Response body excerpts approved for this run. Absent: none. */
+  bodyExcerpts?: BodyExcerpts
 }
 /** A suite run's members share `run`; `position` is the member test's place in the suite. */
 export type SuiteRun = { id: string; name: string; run: string; position: number; size: number }

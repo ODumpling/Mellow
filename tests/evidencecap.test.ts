@@ -172,8 +172,9 @@ test('bundles drop body excerpts before screenshots and never exceed the cap', (
   const read = (b: typeof thin, scope: string) =>
     JSON.parse(
       gunzipSync(b.objects.find((o) => o.name === `steps/${scope}.json.gz`)!.body).toString(),
-    ).requests as { excerpt?: string }[]
+    ).requests as { excerpt?: string; excerptWithheld?: string }[]
   assert.equal(read(thin, '0')[0].excerpt, undefined)
+  assert.equal(read(thin, '0')[0].excerptWithheld, 'size', 'the report says why it is missing')
   assert.ok(read(thin, '3')[0].excerpt, 'the failed step keeps its excerpt')
 
   // A cap below the failed step's evidence is still a hard cap: its excerpt goes, the image stays.

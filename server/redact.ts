@@ -82,6 +82,9 @@ export function redactText(text: string, secrets: Iterable<string> = []) {
 // Formats the redactor handles. Others (HTML, XML, forms, scripts) are withheld, not passed through.
 const textual = /^(text\/plain|application\/([\w.+-]*\+)?json)\s*(;|$)/i
 
+/** Whether a response of this Content-Type may be kept as an excerpt: JSON or plain text. */
+export const excerptable = (contentType: string) => textual.test(contentType.trim())
+
 /**
  * An approved response body as a redacted text excerpt of at most `max` characters (capped at
  * maxExcerpt). Undefined for content other than JSON and plain text.
@@ -92,11 +95,11 @@ export function excerpt(
   secrets: Iterable<string> = [],
   max = 1000,
 ) {
-  if (!textual.test(contentType.trim())) return undefined
+  if (!excerptable(contentType)) return undefined
   const limit = Math.max(0, Math.min(max, maxExcerpt))
   // Redact more than is kept, so a secret cut at the limit cannot survive in part.
   const text = redactText(body.slice(0, limit * 2 + 200), secrets)
-  return text.length > limit ? text.slice(0, limit) + '…' : text
+  return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '…' : text
 }
 
 type SavedStep = { id?: string; action: string; target: string | { value: string }; value: string }

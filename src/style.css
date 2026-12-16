@@ -2715,3 +2715,130 @@ kbd {
 .drag-region a {
   -webkit-app-region: no-drag;
 }
+
+/* Response excerpts: approval in the header (local runs) and in cloud run forms. */
+.excerpts {
+  position: relative;
+}
+
+.excerpts summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.excerpts summary::-webkit-details-marker {
+  display: none;
+}
+
+.excerpts-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.excerpt-fields {
+  display: grid;
+  gap: 6px;
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.excerpt-fields legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.excerpt-fields textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.excerpt-fields .excerpt-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.excerpt-fields .excerpt-limit input {
+  width: 96px;
+}
+
+.excerpt-fields small {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.excerpt-approval {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* An approved response excerpt under its request in the network panel. */
+.network .excerpt {
+  margin: 8px 0 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.network .excerpt figcaption {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.network .excerpt pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.network:has(.excerpt) {
+  align-items: flex-start;
+}
+
+.excerpts-panel small,
+.excerpt-fields small {
+  padding: 0;
+}

@@ -51,9 +51,9 @@ test('redaction helpers strip credentials, queries and secret values', () => {
   const json = excerpt(body + ' '.repeat(5000), 'application/json; charset=utf-8', [], 60)!
   assert.match(json, /"name":"Ada"/)
   assert.doesNotMatch(json, /tok-1|"p"/)
-  assert.ok(json.length <= 61)
+  assert.ok(json.length <= 60)
   assert.equal(excerpt('\x89PNG', 'image/png'), undefined)
-  assert.ok(excerpt('x'.repeat(9000), 'text/plain', [], 9000)!.length <= 4001)
+  assert.equal(excerpt('x'.repeat(9000), 'text/plain', [], 9000)!.length, 4000)
 })
 
 /** The application: signs in with the typed password and key and shows the secret around. */
