@@ -8,3 +8,4 @@ bench/results/
 .mellow-cloud/
 .mellow-evidence/
 release/
+*.fingerprint-key

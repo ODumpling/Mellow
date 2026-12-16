@@ -1,4 +1,5 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
 import type { EnvironmentSnapshot } from './environments.ts'
 
 // Secret resolution. WORKER ONLY: call this when a run starts executing, never from an API route.
@@ -48,12 +49,49 @@ export function secretProviders(...providers: SecretProvider[]) {
   }
 }
 
+const validKey = (key: string | undefined): key is string => !!key && key.length >= 16
+
 /** Key for secret fingerprints: MELLOW_FINGERPRINT_KEY, shared by every worker. */
 export function fingerprintKey(env: NodeJS.ProcessEnv = process.env) {
   const key = env.MELLOW_FINGERPRINT_KEY
-  if (!key || key.length < 16)
+  if (!validKey(key))
     throw new SecretError('Set MELLOW_FINGERPRINT_KEY (16+ characters) on the worker')
   return key
+}
+
+/** Why this worker cannot resolve secret references, or undefined when its key is usable. */
+export function fingerprintKeyWarning(env: NodeJS.ProcessEnv = process.env) {
+  if (validKey(env.MELLOW_FINGERPRINT_KEY)) return undefined
+  return (
+    'MELLOW_FINGERPRINT_KEY is not set (or shorter than 16 characters): runs against environments ' +
+    'with secret references will end as infrastructure errors. Set the same key on every worker.'
+  )
+}
+
+/**
+ * Key for in-process workers of a local cloud (`npm run cloud`) when MELLOW_FINGERPRINT_KEY is not
+ * set: random, generated once and kept in `file` (mode 0600, never in the database) so fingerprints
+ * stay stable across restarts. Standalone and remote workers never call this: workers that compare
+ * fingerprints must share one key, so they need it set explicitly.
+ */
+export function localFingerprintKey(
+  file: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { key: string; source: 'env' | 'file' | 'generated' } {
+  if (env.MELLOW_FINGERPRINT_KEY) return { key: fingerprintKey(env), source: 'env' }
+  let saved: string | undefined
+  try {
+    saved = readFileSync(file, 'utf8').trim()
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  if (saved !== undefined) {
+    if (!validKey(saved)) throw new SecretError(file + ' must hold a key of 16+ characters')
+    return { key: saved, source: 'file' }
+  }
+  const key = randomBytes(32).toString('hex')
+  writeFileSync(file, key + '\n', { mode: 0o600, flag: 'wx' })
+  return { key, source: 'generated' }
 }
 
 /**

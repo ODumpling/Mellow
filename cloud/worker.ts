@@ -16,7 +16,12 @@ import { execute, type Control } from '../server/engine.ts'
 import { redactText } from '../server/redact.ts'
 import { attemptEvidence, type Outcome } from './bundle.ts'
 import { egressProxy, guardHosts } from './hostguard.ts'
-import { envSecrets, resolveSecrets, type SecretProvider } from './secrets.ts'
+import {
+  envSecrets,
+  fingerprintKeyWarning,
+  resolveSecrets,
+  type SecretProvider,
+} from './secrets.ts'
 import type { Job, RunTarget, WorkerBackend, WorkerPool } from './workerbackend.ts'
 
 // A browser worker: polls its backend (cloud/workerbackend.ts) for jobs, claims one at a time,
@@ -452,8 +457,15 @@ export function startWorker(options: WorkerOptions) {
 
 export type Worker = ReturnType<typeof startWorker>
 
-/** Start `count` workers sharing one backend. */
+let warnedKey = false
+
+/** Start `count` workers sharing one backend. Warns once per process when secrets cannot resolve. */
 export function startWorkers(count: number, options: WorkerOptions) {
+  const warning = count > 0 && !warnedKey && fingerprintKeyWarning()
+  if (warning) {
+    warnedKey = true
+    console.warn('Warning: ' + warning)
+  }
   return Array.from({ length: count }, (_, i) =>
     startWorker({ ...options, name: options.name && options.name + '-' + (i + 1) }),
   )
