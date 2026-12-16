@@ -6,6 +6,7 @@ import { definition, parseDefinition, loadTest, organise, type Test } from '../s
 import { filters, noFilters } from '../src/filters.ts'
 import type { Run } from '../src/model.ts'
 import type { Control } from './engine.ts'
+import { dropFromSuites } from './suites.ts'
 
 type Store = {
   put: <T extends { id: string }>(kind: string, item: T) => T
@@ -28,7 +29,7 @@ export function runnable(store: Store, key: string) {
 }
 
 // Library organisation and lifecycle: folders, tags, saved filters, duplicate, rename, archive,
-// restore and confirmed permanent deletion. Run history keeps its own test snapshots throughout.
+// restore and confirmed permanent deletion. Archiving and deleting take a test out of its suites. Run history keeps its own test snapshots throughout.
 export function library(app: FastifyInstance, store: Store) {
   const { put, get, all, jobs } = store
   type P = { Params: { id: string } }
@@ -82,6 +83,7 @@ export function library(app: FastifyInstance, store: Store) {
   app.post<P>('/api/tests/:id/archive', async (req) => {
     const t = stored(req.params.id)
     unqueue(t.id, 'Test archived')
+    dropFromSuites(store, t.id)
     return put<Test>('test', { ...t, archived: t.archived ?? Date.now() })
   })
   app.post<P>('/api/tests/:id/restore', async (req) =>
@@ -93,6 +95,7 @@ export function library(app: FastifyInstance, store: Store) {
     const { confirm } = z.object({ confirm: z.string() }).parse(req.body ?? {})
     if (confirm.trim() !== t.name.trim()) throw Error('Type the test name to delete it permanently')
     unqueue(t.id, 'Test deleted')
+    dropFromSuites(store, t.id)
     store.remove('test', t.id)
     return { ok: true }
   })
