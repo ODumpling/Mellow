@@ -2768,6 +2768,7 @@ kbd {
 .drag-region input,
 .drag-region textarea,
 .drag-region select,
+.drag-region details,
 .drag-region a {
   -webkit-app-region: no-drag;
 }
