@@ -69,8 +69,9 @@ function setupUpdates({ stop, smoke }) {
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
+  // Only while ready: a dialog left open across a failed macOS staging must not stop the service.
   const install = async () => {
-    if (installing) return
+    if (installing || status.state !== 'ready') return
     installing = true
     await stop()
     try {
@@ -111,9 +112,7 @@ function setupUpdates({ stop, smoke }) {
     }
     return status
   }
-  installNow = async () => {
-    if (status.state === 'ready') await install()
-  }
+  installNow = install
   setUpdateMenu(() => {
     if (status.state === 'ready')
       return tell(
