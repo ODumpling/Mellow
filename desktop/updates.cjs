@@ -1,11 +1,26 @@
 // Updates for installed builds, from the GitHub releases `npm run release:mac` publishes
 // (electron-builder.yml). The app checks on start and every few hours, downloads a newer version
 // in the background and offers to restart; declined, it installs when the app next quits.
-// Mellow > Check for Updates… checks on demand. Development runs (`npm run desktop`) never update.
-const { app, dialog, Menu } = require('electron')
+// Mellow > Check for Updates… and Settings > System check on demand. Settings shows the updater's
+// state (mellow:update-* below). Development runs (`npm run desktop`) never update.
+const { app, dialog, ipcMain, BrowserWindow, Menu } = require('electron')
 const { autoUpdater } = require('electron-updater')
 
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
+
+// What Settings shows: disabled (no updates in this build), idle, checking, latest, downloading
+// (version), ready (version, installs on restart) or error (message).
+let status = { state: 'disabled' }
+let checkNow = async () => status
+let installNow = async () => {}
+const setStatus = (next) => {
+  status = next
+  for (const win of BrowserWindow.getAllWindows())
+    if (!win.isDestroyed()) win.webContents.send('mellow:update-status', status)
+}
+ipcMain.handle('mellow:update-status', () => status)
+ipcMain.handle('mellow:update-check', () => checkNow())
+ipcMain.handle('mellow:update-install', () => installNow())
 
 /**
  * `stop` ends the local service before the app quits to install, so it is not killed mid-write.
@@ -16,25 +31,37 @@ function setupUpdates({ stop, smoke }) {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.logger = console
+  setStatus({ state: 'idle' })
   // Set while a check started from the menu runs, so its outcome is reported either way.
   let manual = false
   let offered
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
+  autoUpdater.on('checking-for-update', () => {
+    if (status.state !== 'ready') setStatus({ state: 'checking' })
+  })
   autoUpdater.on('update-available', (info) => {
     if (manual) tell('Downloading Vesper ' + info.version, 'You can keep working meanwhile.')
     manual = false
+    if (status.state !== 'ready') setStatus({ state: 'downloading', version: info.version })
   })
   autoUpdater.on('update-not-available', () => {
     if (manual) tell('Vesper is up to date', 'Version ' + app.getVersion() + ' is the latest.')
     manual = false
+    if (status.state !== 'ready') setStatus({ state: 'latest' })
   })
   autoUpdater.on('error', (e) => {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
+    if (status.state !== 'ready') setStatus({ state: 'error', error: String(e?.message || e) })
   })
+  const install = async () => {
+    await stop()
+    autoUpdater.quitAndInstall()
+  }
   autoUpdater.on('update-downloaded', async (info) => {
+    setStatus({ state: 'ready', version: info.version })
     // Offer each version once; checks every few hours must not ask again.
     if (offered === info.version) return
     offered = info.version
@@ -46,11 +73,20 @@ function setupUpdates({ stop, smoke }) {
       defaultId: 0,
       cancelId: 1,
     })
-    if (response !== 0) return
-    await stop()
-    autoUpdater.quitAndInstall()
+    if (response === 0) await install()
   })
   const check = () => autoUpdater.checkForUpdates().catch(() => {})
+  checkNow = async () => {
+    // A downloaded update needs no new check; a running one is already on its way.
+    if (!['ready', 'checking', 'downloading'].includes(status.state)) {
+      setStatus({ state: 'checking' })
+      check()
+    }
+    return status
+  }
+  installNow = async () => {
+    if (status.state === 'ready') await install()
+  }
   setUpdateMenu(() => {
     manual = true
     check()
