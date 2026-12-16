@@ -92,13 +92,16 @@ async function openWorkspace(origin) {
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   await win.loadURL(origin)
   const zoom = fitToScreen(win, true)
-  const area = screen.getDisplayMatching(win.getBounds()).workAreaSize
-  win.setSize(
-    Math.min(area.width, Math.round(WINDOW_SIZE.width * zoom)),
-    Math.min(area.height, Math.round(WINDOW_SIZE.height * zoom)),
-  )
-  win.center()
-  win.on('moved', () => fitToScreen(win))
+  if (zoom > 1) {
+    const area = screen.getDisplayMatching(win.getBounds()).workAreaSize
+    win.setSize(
+      Math.min(area.width, Math.round(WINDOW_SIZE.width * zoom)),
+      Math.min(area.height, Math.round(WINDOW_SIZE.height * zoom)),
+    )
+    win.center()
+  }
+  // Linux has no 'moved' event.
+  win.on(process.platform === 'linux' ? 'move' : 'moved', () => fitToScreen(win))
   if (smoke) {
     const request = async (route, body) => {
       const res = await fetch(origin + '/api/' + route, {
