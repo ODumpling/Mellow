@@ -73,7 +73,14 @@ function setupUpdates({ stop, smoke }) {
     if (installing) return
     installing = true
     await stop()
-    autoUpdater.quitAndInstall()
+    try {
+      autoUpdater.quitAndInstall()
+    } catch (e) {
+      // Same recovery as a reported install error: the service is stopped, so relaunch.
+      console.error('Install failed: ' + (e?.stack || e))
+      app.relaunch()
+      app.exit(0)
+    }
   }
   autoUpdater.on('update-downloaded', async (info) => {
     setStatus({ state: 'ready', version: info.version })
