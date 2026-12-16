@@ -491,9 +491,10 @@ export async function execute(r: Run, ctrl: Control, dir: string, persist: () =>
         const type = res.headers()['content-type'] ?? ''
         // The media type alone (a valid token only), so the report can say why an excerpt is
         // missing. Only approved requests carry it, so it is not part of recordCost.
-        const media = type.split(';')[0].trim().toLowerCase()
-        if (/^[\w.+-]{1,50}\/[\w.+-]{1,50}$/.test(media) && redactText(media, secrets) === media)
-          item.contentType = media
+        const raw = type.split(';')[0].trim()
+        const media = raw.toLowerCase()
+        const clean = redactText(raw, secrets) === raw && redactText(media, secrets) === media
+        if (/^[\w.+-]{1,50}\/[\w.+-]{1,50}$/.test(media) && clean) item.contentType = media
         bytes += (item.contentType?.length ?? 0) + 60
         approvedSeen.add(item)
         if (!excerptable(type)) item.excerptWithheld = 'type'
