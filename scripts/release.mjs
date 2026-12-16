@@ -69,6 +69,14 @@ if (release === 'false') fail(tag + ' is already published; bump the version (np
 
 if (!tagged) run('git', ['tag', tag, head])
 run('git', ['push', 'origin', 'refs/tags/' + tag])
+// electron-builder uploads each target in parallel, and each creates the release when none
+// exists, which leaves the files split across two releases. Create the draft up front instead.
+if (!release)
+  run(
+    'gh',
+    ['release', 'create', tag, '--draft', '--verify-tag', '--title', version, '--notes', ''],
+    env,
+  )
 run('npm', ['run', 'build'])
 run('npx', ['electron-builder', '--mac', '--publish', 'always'], env)
 if (draft) console.log('release: ' + tag + ' uploaded as a draft; publish it on GitHub when ready')
