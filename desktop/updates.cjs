@@ -113,14 +113,18 @@ function setupUpdates({ stop, smoke }) {
     return status
   }
   installNow = install
+  // Like Settings, the menu starts no second check while one runs, downloads or is ready.
   setUpdateMenu(() => {
     if (status.state === 'ready')
       return tell(
         'Vesper ' + status.version + ' is ready to install',
         'Restart from Settings, or it installs the next time Vesper quits.',
       )
+    if (status.state === 'downloading')
+      return tell('Downloading Vesper ' + status.version, 'You can keep working meanwhile.')
     manual = true
-    check()
+    // A running check reports its outcome to the menu once it ends.
+    if (status.state !== 'checking') check()
   })
   check()
   // Scheduled checks wait while a check or download runs, and stop once an update is ready, so a
