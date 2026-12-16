@@ -112,6 +112,8 @@ type SavedStep = {
   to?: SavedTarget
   /** Upload file: kept with its name, type and size, never its contents. */
   file?: { name: string; size: number; data: string }
+  /** Check screenshot: kept with its dimensions and size, never its PNG bytes. */
+  baseline?: { width?: number; height?: number; size: number; data: string }
 }
 
 /** A numeric or date input may itself be a sensitive Fill. Apply the same
@@ -172,8 +174,9 @@ export function redactTest<T extends { steps: SavedStep[] }>(
       ...(s.to && { to: element(s.to) }),
       // Evidence shows an uploaded file's name and size only. A rerun restores the step whole.
       ...(s.file && { file: { ...s.file, name: scrub(s.file.name, known), data: '' } }),
-      // Counts and statuses are numbers, never secrets, and must stay valid.
-      value: ['Check count', 'Check request'].includes(s.action)
+      ...(s.baseline && { baseline: { ...s.baseline, data: '' } }),
+      // Counts, statuses and diff thresholds are numbers, never secrets, and must stay valid.
+      value: ['Check count', 'Check request', 'Check screenshot'].includes(s.action)
         ? s.value
         : s.action === 'Fill' && hasLiteral(s.value) && !(s.id && shown.has(s.id))
           ? redacted

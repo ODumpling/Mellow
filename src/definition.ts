@@ -19,9 +19,10 @@ import { caseSchema } from './caseSchema.ts'
 // for those elements in the main frame, so they must not read schema 5 tests.
 // 6 adds Hover, Upload file (with its file kept in the step) and Drag (with a destination `to`).
 // Older services refuse schema 6 tests instead of failing on, or skipping, steps they cannot run.
+// 7 adds Check screenshot (with an optional baseline PNG and max diff % threshold).
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -39,6 +40,7 @@ export const actions = [
   'Check count',
   'Check URL',
   'Check request',
+  'Check screenshot',
 ] as const
 export type Action = (typeof actions)[number]
 
@@ -67,6 +69,7 @@ export const checks = [
   'Check count',
   'Check URL',
   'Check request',
+  'Check screenshot',
 ] as const satisfies readonly Action[]
 export const isCheck = (a: Action) => (checks as readonly Action[]).includes(a)
 /** HTTP methods a Check request step can expect. Absent means any method. */
@@ -213,6 +216,44 @@ const dragStep = {
   value: z.literal(''),
   to: target,
 }
+/** Largest baseline PNG a Check screenshot step may keep, and total per test, in bytes. */
+export const maxScreenshotBytes = 1024 * 1024
+export const maxTestScreenshotBytes = 4 * 1024 * 1024
+/** A baseline PNG image kept with a Check screenshot step. Run snapshots strip `data`. */
+export const screenshotBaseline = z
+  .object({
+    width: z.number().int().min(1).optional(),
+    height: z.number().int().min(1).optional(),
+    size: z.number().int().min(1),
+    data: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+      message: 'The baseline image is not valid base64',
+    }),
+  })
+  .superRefine((b, ctx) => {
+    if (b.size > maxScreenshotBytes)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['size'],
+        message: 'Baseline screenshots can be at most ' + formatBytes(maxScreenshotBytes),
+      })
+    else if (base64Bytes(b.data) !== b.size)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['size'],
+        message: 'The baseline image size does not match it',
+      })
+  })
+export type ScreenshotBaseline = z.infer<typeof screenshotBaseline>
+/** Compares a viewport ('page') or element screenshot against a saved baseline PNG. */
+const screenshotStep = {
+  action: z.literal('Check screenshot'),
+  target: z.union([z.literal('page'), target]),
+  /** Maximum allowed pixel difference percentage, e.g. 0 or 0.5. */
+  value: z
+    .string()
+    .regex(/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/, 'Enter a max diff percentage from 0 to 100, e.g. 0.5'),
+  baseline: screenshotBaseline.optional(),
+}
 /** Editor state kept on every step. Optional and additive: no schema version bump. */
 const stepFlags = {
   /** Disabled steps stay in the test but the runner skips them. `false` is stored as absent. */
@@ -228,6 +269,7 @@ export const step = z.discriminatedUnion('action', [
   z.object({ id: stepId, ...requestStep, ...stepFlags }),
   z.object({ id: stepId, ...uploadStep, ...stepFlags }),
   z.object({ id: stepId, ...dragStep, ...stepFlags }),
+  z.object({ id: stepId, ...screenshotStep, ...stepFlags }),
 ])
 /** A step before it has an ID, as sent by the recorder. */
 export const stepDraft = z.discriminatedUnion('action', [
@@ -237,6 +279,7 @@ export const stepDraft = z.discriminatedUnion('action', [
   z.object(requestStep),
   z.object(uploadStep),
   z.object(dragStep),
+  z.object(screenshotStep),
 ])
 
 export const definition = z.object({
@@ -261,6 +304,17 @@ export const definition = z.object({
           code: 'custom',
           message:
             'Files to upload in one test can add up to at most ' + formatBytes(maxTestFileBytes),
+        })
+      const baselines = steps.reduce(
+        (n, s) => n + (s.action === 'Check screenshot' ? (s.baseline?.size ?? 0) : 0),
+        0,
+      )
+      if (baselines > maxTestScreenshotBytes)
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Baseline screenshots in one test can add up to at most ' +
+            formatBytes(maxTestScreenshotBytes),
         })
     }),
 })
@@ -423,6 +477,10 @@ export const describeFile = (f: Pick<Attachment, 'name' | 'size'>) =>
  * upload's file name and size.
  */
 export function describeStepTarget(s: Step): string {
+  if (s.action === 'Check screenshot') {
+    const what = s.target === 'page' ? 'page' : describeTarget(s.target)
+    return s.baseline ? what + ' (≤ ' + s.value + '% diff)' : what + ' (no baseline)'
+  }
   const t = describeTarget(s.target)
   if (s.action === 'Drag') return t + ' to ' + describeTarget(s.to)
   if (s.action === 'Upload file') return t + ' · ' + describeFile(s.file)
@@ -465,6 +523,8 @@ const migrations: Record<number, (d: Raw) => Raw> = {
   4: (d) => ({ ...d, schema: 5 }),
   // 5: Hover, Upload file and Drag steps are added. Existing steps are unchanged.
   5: (d) => ({ ...d, schema: 6 }),
+  // 6: Check screenshot is added. Existing steps are unchanged.
+  6: (d) => ({ ...d, schema: 7 }),
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
   // 1: values become templates. Escape text that would now read as a variable reference.

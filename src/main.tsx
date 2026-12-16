@@ -26,6 +26,7 @@ import {
   Check,
   X,
   Activity,
+  Camera,
   ChevronRight,
   Monitor,
   PanelLeft,
@@ -75,6 +76,7 @@ import {
   formatBytes,
   isPageAction,
   maxFileBytes,
+  maxScreenshotBytes,
   isPageStep,
   locatorKinds,
   methods,
@@ -86,6 +88,7 @@ import {
   type Action,
   type Attachment,
   type LocatorKind,
+  type ScreenshotBaseline,
   type Step,
   type StepDraft,
   type Target,
@@ -258,15 +261,17 @@ type RunOptions = { breakpoints?: string[]; through?: string; confirmed?: boolea
 const blank = (action: Action = 'Click', element: Target = { by: 'text', value: '' }): StepDraft =>
   action === 'Check request'
     ? { action, target: '', value: '200', method: 'POST' }
-    : action === 'Check count'
-      ? { action, target: element, value: '1' }
-      : action === 'Upload file'
-        ? { action, target: element, value: '', file: { name: '', size: 0, data: '' } }
-        : action === 'Drag'
-          ? { action, target: element, value: '', to: { by: 'text', value: '' } }
-          : isPageAction(action)
-            ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
-            : { action: action as 'Click', target: element, value: '' }
+    : action === 'Check screenshot'
+      ? { action, target: 'page', value: '0.5' }
+      : action === 'Check count'
+        ? { action, target: element, value: '1' }
+        : action === 'Upload file'
+          ? { action, target: element, value: '', file: { name: '', size: 0, data: '' } }
+          : action === 'Drag'
+            ? { action, target: element, value: '', to: { by: 'text', value: '' } }
+            : isPageAction(action)
+              ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+              : { action: action as 'Click', target: element, value: '' }
 /** Placeholder for a step's value, or nothing when the action takes no value. */
 const valueHints: Partial<Record<Action, string>> = {
   Fill: 'Value',
@@ -276,6 +281,7 @@ const valueHints: Partial<Record<Action, string>> = {
   'Check value': 'Expected value',
   'Check count': 'Expected count',
   'Check request': 'Status, e.g. 200 or 2xx',
+  'Check screenshot': 'Max diff %, e.g. 0.5',
 }
 /** Actions whose target is a path or URL. */
 const paths: Action[] = ['Open', 'Check URL']
@@ -408,6 +414,59 @@ function FileChoice({
             )
           try {
             onChange({ name: f.name, ...(f.type && { type: f.type }), size: f.size, data: await readFile(f) })
+          } catch (error) {
+            onError((error as Error).message)
+          }
+        }}
+      />
+    </label>
+  )
+}
+/** Chooses or replaces the baseline PNG for a Check screenshot step. */
+function BaselineChoice({
+  baseline,
+  onChange,
+  onError,
+}: {
+  baseline?: ScreenshotBaseline
+  onChange: (b: ScreenshotBaseline) => void
+  onError: (message: string) => void
+}) {
+  const label = baseline
+    ? (baseline.width && baseline.height ? baseline.width + '×' + baseline.height + ' · ' : '') +
+      formatBytes(baseline.size)
+    : 'Choose baseline PNG'
+  return (
+    <label className="fileChoice" title={'PNG up to ' + formatBytes(maxScreenshotBytes)}>
+      <Camera />
+      <span>{label}</span>
+      <input
+        type="file"
+        accept="image/png"
+        aria-label="Baseline screenshot"
+        className="sr-only"
+        onChange={async (e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (!f) return
+          if (f.size > maxScreenshotBytes)
+            return onError(
+              f.name +
+                ' is ' +
+                formatBytes(f.size) +
+                '. Baseline screenshots can be at most ' +
+                formatBytes(maxScreenshotBytes) +
+                '.',
+            )
+          try {
+            const data = await readFile(f)
+            const dims = await new Promise<{ width?: number; height?: number }>((done) => {
+              const img = new Image()
+              img.onload = () => done({ width: img.naturalWidth, height: img.naturalHeight })
+              img.onerror = () => done({})
+              img.src = 'data:image/png;base64,' + data
+            })
+            onChange({ ...dims, size: f.size, data })
           } catch (error) {
             onError((error as Error).message)
           }
@@ -1227,7 +1286,7 @@ function App() {
                     : rec && state.paused
                       ? 'Paused. Explore freely: nothing is captured until you resume.'
                       : rec
-                        ? 'Interact with the Chromium window. Finish recording to insert captured clicks, fields and selections' +
+                        ? 'Interact with the browser window, or right-click any element to add an evaluation. Finish recording to insert captured clicks, fields and selections' +
                           (placeAt === undefined
                             ? '.'
                             : placeAt
@@ -1260,7 +1319,7 @@ function App() {
                   shown.step === chosenStep.id && (
                     <p className="shown" role="status">
                       <Crosshair />
-                      {isPageStep(chosenStep)
+                      {typeof chosenStep.target === 'string'
                         ? 'Step ' + (chosen + 1) + ' has no element to highlight.'
                         : !shown.matches
                           ? 'Step ' +
@@ -1416,7 +1475,10 @@ function App() {
                               const action = e.target.value as Action
                               // Keep the target when switching between element actions, or
                               // between Open and Check URL.
-                              const next = blank(action, isPageStep(s) ? undefined : s.target)
+                              const next = blank(
+                                action,
+                                typeof s.target === 'string' ? undefined : s.target,
+                              )
                               if (paths.includes(action) && paths.includes(s.action))
                                 next.target = s.target
                               change(
@@ -1446,7 +1508,52 @@ function App() {
                               ))}
                             </select>
                           )}
-                          {isPageStep(s) ? (
+                          {s.action === 'Check screenshot' ? (
+                            <>
+                              <select
+                                aria-label="Screenshot scope"
+                                value={s.target === 'page' ? 'page' : 'element'}
+                                onChange={(e) =>
+                                  patch({
+                                    target:
+                                      e.target.value === 'page'
+                                        ? 'page'
+                                        : { by: 'text', value: '' },
+                                  })
+                                }
+                              >
+                                <option value="page">Page</option>
+                                <option value="element">Element</option>
+                              </select>
+                              {s.target !== 'page' && (
+                                <TargetInputs
+                                  target={s.target}
+                                  onChange={(target, typing) =>
+                                    patch({ target }, typing ? 'target' : undefined)
+                                  }
+                                />
+                              )}
+                              <BaselineChoice
+                                baseline={s.baseline}
+                                onChange={(baseline) =>
+                                  changes.change((c) =>
+                                    c.steps.some(
+                                      (v) => v.id === s.id && v.action === 'Check screenshot',
+                                    )
+                                      ? {
+                                          steps: c.steps.map((v) =>
+                                            v.id === s.id && v.action === 'Check screenshot'
+                                              ? { ...v, baseline }
+                                              : v,
+                                          ),
+                                        }
+                                      : undefined,
+                                  )
+                                }
+                                onError={warn}
+                              />
+                            </>
+                          ) : isPageStep(s) ? (
                             <input
                               aria-label="Target"
                               className="grow"
@@ -1496,9 +1603,11 @@ function App() {
                               className={templated.includes(s.action) ? undefined : 'short'}
                               placeholder={valueHints[s.action]}
                               inputMode={
-                                ['Check count', 'Check request'].includes(s.action)
-                                  ? 'numeric'
-                                  : undefined
+                                s.action === 'Check screenshot'
+                                  ? 'decimal'
+                                  : ['Check count', 'Check request'].includes(s.action)
+                                    ? 'numeric'
+                                    : undefined
                               }
                               value={s.value}
                               onChange={(e) => patch({ value: e.target.value }, 'value')}
@@ -2502,6 +2611,8 @@ function Report({
         index={index}
         seek={seek}
         image={frame?.image && '/images/' + frame.image}
+        baselineImage={frame?.baselineImage && '/images/' + frame.baselineImage}
+        diffImage={frame?.diffImage && '/images/' + frame.diffImage}
         placeholder={
           frame?.skipped
             ? 'Step ' + (index + 1) + ' is disabled and was skipped'

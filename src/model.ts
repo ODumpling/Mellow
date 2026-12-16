@@ -103,6 +103,9 @@ export type Frame = {
   start: number
   end: number
   image?: string
+  /** Check screenshot: saved baseline and pixel-diff PNG filenames in the run's images dir. */
+  baselineImage?: string
+  diffImage?: string
   /** No screenshot: a secret was visible and could not be masked safely. */
   imageWithheld?: boolean
   /** No screenshot: left out to keep the attempt's evidence under its size cap. */

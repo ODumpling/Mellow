@@ -100,8 +100,8 @@ test('schema 5 tests upgrade to schema 6 and the new steps validate', () => {
     name: 'Old',
     steps: [{ id: 'a', action: 'Click', target: { by: 'text', value: 'Go' }, value: '' }],
   })
-  assert.equal(old.schema, 6)
-  assert.equal(SCHEMA_VERSION, 6)
+  assert.equal(old.schema, SCHEMA_VERSION)
+  assert.ok(SCHEMA_VERSION >= 6)
   const parse = (...steps: unknown[]) =>
     parseDefinition({
       schema: SCHEMA_VERSION,
@@ -162,7 +162,10 @@ test('schema 5 tests upgrade to schema 6 and the new steps validate', () => {
     /expected object/i,
   )
   // A newer test is refused by this version, as older versions refuse schema 6.
-  assert.throws(() => upgrade({ schema: 7, name: 'x', steps: [] }), /newer version of Mellow/)
+  assert.throws(
+    () => upgrade({ schema: SCHEMA_VERSION + 1, name: 'x', steps: [] }),
+    /newer version of Mellow/,
+  )
 })
 
 test('run snapshots keep the file name and size, never its contents; reruns restore it', () => {
@@ -544,7 +547,7 @@ test('demo studio: record, publish, run locally and in the cloud; evidence never
   })
   assert.equal(version.number, 1)
   const published = await api('tests/' + draft.id + '/versions/1')
-  assert.equal(published.schema, 6)
+  assert.equal(published.schema, SCHEMA_VERSION)
   assert.deepEqual(published.steps[3].file, design, 'the file is kept with the published version')
 
   const env = await api('envs', { name: 'Studio', url: base })
