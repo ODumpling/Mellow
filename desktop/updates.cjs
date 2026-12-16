@@ -39,6 +39,8 @@ function setupUpdates({ stop, smoke }) {
   let offered
   // The dialog and Settings both restart; only the first request stops the service and installs.
   let installing = false
+  // Set once quitAndInstall runs: an error after it is the install failing.
+  let installStarted = false
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
   autoUpdater.on('checking-for-update', () => {
@@ -58,8 +60,9 @@ function setupUpdates({ stop, smoke }) {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
-    // The local service stopped for an install that failed: relaunch so it runs again.
-    if (installing) {
+    // The local service stopped for an install that failed: relaunch so it runs again. An error
+    // while the service stops is housekeeping (below), and the install goes ahead.
+    if (installStarted) {
       app.relaunch()
       app.exit(0)
       return
@@ -77,6 +80,7 @@ function setupUpdates({ stop, smoke }) {
     if (installing || status.state !== 'ready') return
     installing = true
     await stop()
+    installStarted = true
     try {
       autoUpdater.quitAndInstall()
     } catch (e) {
