@@ -122,13 +122,10 @@ test('three-pane report: failure on load, filters and keyboard timeline', async 
   await inspector.locator('summary').filter({ hasText: 'Background polling' }).waitFor()
   await viewer.getByText(/^Historical review · recorded images only/).waitFor()
   const boxes = await Promise.all([steps, viewer, inspector].map((l) => l.boundingBox()))
-  for (const [a, b] of [
-    [boxes[0]!, boxes[1]!],
-    [boxes[1]!, boxes[2]!],
-  ]) {
-    assert.ok(a.x + a.width <= b.x, 'panes side by side')
-    assert.equal(Math.round(a.y), Math.round(b.y))
-  }
+  assert.ok(boxes[0]!.x + boxes[0]!.width <= boxes[1]!.x, 'steps and browser view side by side')
+  assert.equal(Math.round(boxes[0]!.y), Math.round(boxes[1]!.y))
+  assert.ok(boxes[1]!.width > boxes[0]!.width * 2, 'browser view dominates horizontal space')
+  assert.ok(boxes[2]!.y >= boxes[1]!.y + boxes[1]!.height, 'network drawer sits below browser view')
   for (const b of boxes) assert.ok(b!.y < 900, 'every pane starts above the fold')
   const failure = await inspector.locator('.network').first().boundingBox()
   assert.ok(failure!.y + failure!.height < 900, 'request error visible without scrolling')

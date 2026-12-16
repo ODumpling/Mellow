@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Camera, History, Pause, Play, SkipBack, SkipForward, Square } from 'lucide-react'
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  HelpCircle,
+  History,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Square,
+} from 'lucide-react'
 import type { Frame } from './model'
 import { evidenceCap } from './evidence'
 import { outcome } from './checks'
@@ -116,7 +129,10 @@ export function ReportPanes({
   const [playing, play] = useState(false),
     [speed, setSpeed] = useState(1),
     [filter, setFilter] = useState<ReportFilter>(noFilter),
-    [diffView, setDiffView] = useState<'diff' | 'split' | 'baseline' | 'actual'>('diff')
+    [diffView, setDiffView] = useState<'diff' | 'split' | 'baseline' | 'actual'>('diff'),
+    [expanded, setExpanded] = useState(false),
+    [showKeys, setShowKeys] = useState(false),
+    [networkOpen, setNetworkOpen] = useState<boolean | null>(null)
   const panes = useRef<HTMLDivElement>(null)
   // Seeks made by playback keep it running; any other seek (step list, links, keys) pauses it.
   const auto = useRef(false)
@@ -161,6 +177,10 @@ export function ReportPanes({
     // Space and Enter keep activating a focused button or summary.
     const native = !!el.closest('button, summary, a')
     const act: Record<string, () => void> = {
+      Escape: () => {
+        if (expanded) setExpanded(false)
+        if (showKeys) setShowKeys(false)
+      },
       ArrowLeft: () => go(index - 1),
       ArrowRight: () => go(index + 1),
       k: toggle,
@@ -191,6 +211,17 @@ export function ReportPanes({
     omitted?.requests && plural(omitted.requests, 'request'),
     omitted?.excerpts && plural(omitted.excerpts, 'body excerpt'),
   ].filter(Boolean)
+  const stepRequests = network.requests
+  const filteredRequests = narrowed && stepRequests ? stepRequests.filter((q) => requestMatches(q, filter, live)) : undefined
+  const totalReqCount = stepRequests?.length ?? frame?.requests ?? 0
+  const hasNetworkActivity =
+    totalReqCount > 0 ||
+    (network.setup?.count ?? 0) > 0 ||
+    (network.teardown?.count ?? 0) > 0 ||
+    !!network.unavailable ||
+    !!networkNote ||
+    narrowed
+  const drawerOpen = networkOpen ?? hasNetworkActivity
   return (
     <div className="panes" ref={panes} tabIndex={-1} onKeyDown={keys} aria-label="Report">
       {(counts.length > 0 || withheld > 0 || omitted?.capture) && (
@@ -213,47 +244,7 @@ export function ReportPanes({
           <span>Steps with missing evidence are marked.</span>
         </p>
       )}
-      <div className="row filters" role="search" aria-label="Report filters">
-        <input
-          type="search"
-          aria-label="Filter requests"
-          placeholder="Filter requests: method, URL, status"
-          value={filter.request}
-          onChange={(e) => set({ request: e.target.value })}
-        />
-        <input
-          type="search"
-          aria-label="Filter steps"
-          placeholder="Filter steps"
-          value={filter.step}
-          onChange={(e) => set({ step: e.target.value })}
-        />
-        <label className="choice-line">
-          <input
-            type="checkbox"
-            checked={filter.errors}
-            onChange={(e) => set({ errors: e.target.checked })}
-          />
-          Errors only
-        </label>
-        <select
-          aria-label="Minimum duration"
-          value={filter.duration}
-          onChange={(e) => set({ duration: +e.target.value })}
-        >
-          {durations.map(([n, label]) => (
-            <option key={n} value={n}>
-              {label}
-            </option>
-          ))}
-        </select>
-        {narrowed && (
-          <button className="link" onClick={() => setFilter(noFilter)}>
-            Clear filters
-          </button>
-        )}
-      </div>
-      <div className="report three">
+      <div className="report studio">
         <div className="card steps" aria-label="Steps">
           <h3>
             Steps{' '}
@@ -263,180 +254,286 @@ export function ReportPanes({
             </span>
             {failedSteps > 0 && <span className="count bad">{failedSteps} failed</span>}
           </h3>
-          {steps.map((s, i) =>
-            narrowed && !visible.includes(s) ? null : (
-              <button
-                key={s.key}
-                disabled={!frames[i]}
-                className={'line ' + (frames[i] && i === index ? 'current' : '')}
-                aria-current={frames[i] && i === index ? 'step' : undefined}
-                onClick={() => go(i)}
-              >
-                {s.icon}
-                <div className="grow">
-                  {s.content}
-                  {gaps(i).map((m) => (
-                    <em key={m} className={'Missing ' + m} title={missingLabel[m][1]}>
-                      {missingLabel[m][0]}
-                    </em>
-                  ))}
-                </div>
-                {s.end}
-              </button>
-            ),
-          )}
-          {!visible.length && <p className="empty">No steps match the filters</p>}
-        </div>
-        <div className="card viewer" aria-label="Browser view">
-          <p className="mode history">
-            <History aria-hidden />
-            <span>
-              Historical review · recorded images only, no actions are sent to the application.
-              {note}
-            </span>
-          </p>
-          {frame && <Outcome frame={frame} />}
-          {hasComparison && (
-            <div className="diff-modes" role="tablist" aria-label="Screenshot comparison view">
-              {(
-                [
-                  ['diff', 'Diff'],
-                  ['split', 'Side by side'],
-                  ['baseline', 'Baseline'],
-                  ['actual', 'Actual'],
-                ] as const
-              ).map(([mode, label]) => (
+          <div className="steps-search">
+            <input
+              type="search"
+              aria-label="Filter steps"
+              placeholder="Filter steps…"
+              value={filter.step}
+              onChange={(e) => set({ step: e.target.value })}
+            />
+          </div>
+          <div className="steps-list">
+            {steps.map((s, i) =>
+              narrowed && !visible.includes(s) ? null : (
                 <button
-                  key={mode}
-                  type="button"
-                  role="tab"
-                  aria-selected={diffView === mode}
-                  className={diffView === mode ? 'active' : undefined}
-                  onClick={() => setDiffView(mode)}
+                  key={s.key}
+                  disabled={!frames[i]}
+                  className={'line ' + (frames[i] && i === index ? 'current' : '')}
+                  aria-current={frames[i] && i === index ? 'step' : undefined}
+                  onClick={() => go(i)}
                 >
-                  {label}
+                  {s.icon}
+                  <div className="grow">
+                    {s.content}
+                    {gaps(i).map((m) => (
+                      <em key={m} className={'Missing ' + m} title={missingLabel[m][1]}>
+                        {missingLabel[m][0]}
+                      </em>
+                    ))}
+                  </div>
+                  {s.end}
                 </button>
-              ))}
+              ),
+            )}
+            {!visible.length && <p className="empty">No steps match the filters</p>}
+          </div>
+        </div>
+        <div className={'stage-col' + (drawerOpen ? ' drawer-open' : '')}>
+          {expanded && <div className="viewer-backdrop" onClick={() => setExpanded(false)} />}
+          <div className={'card viewer' + (expanded ? ' expanded' : '')} aria-label="Browser view">
+            <div className="viewer-bar">
+              <p className="mode history">
+                <History aria-hidden />
+                <span>
+                  Historical review · recorded images only, no actions are sent to the application.
+                  {note}
+                </span>
+              </p>
+              <button
+                type="button"
+                className="expand-btn"
+                title={expanded ? 'Exit expanded view (Esc)' : 'Expand screenshot'}
+                aria-label={expanded ? 'Exit expanded view' : 'Expand screenshot'}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? <Minimize2 /> : <Maximize2 />}
+                <span>{expanded ? 'Close' : 'Expand'}</span>
+              </button>
             </div>
-          )}
-          <div className={'screen' + (hasComparison && diffView === 'split' ? ' split' : '')}>
-            {hasComparison ? (
-              diffView === 'split' ? (
-                <>
-                  <figure>
-                    <figcaption>Baseline</figcaption>
-                    <img src={baselineImage} alt={'Baseline for step ' + (index + 1)} />
-                  </figure>
-                  <figure>
-                    <figcaption>Actual</figcaption>
-                    <img src={image} alt={'Actual for step ' + (index + 1)} />
-                  </figure>
-                </>
+            {frame && <Outcome frame={frame} />}
+            {hasComparison && (
+              <div className="diff-modes" role="tablist" aria-label="Screenshot comparison view">
+                {(
+                  [
+                    ['diff', 'Diff'],
+                    ['split', 'Side by side'],
+                    ['baseline', 'Baseline'],
+                    ['actual', 'Actual'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={diffView === mode}
+                    className={diffView === mode ? 'active' : undefined}
+                    onClick={() => setDiffView(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className={'screen' + (hasComparison && diffView === 'split' ? ' split' : '')}>
+              {hasComparison ? (
+                diffView === 'split' ? (
+                  <>
+                    <figure>
+                      <figcaption>Baseline</figcaption>
+                      <img src={baselineImage} alt={'Baseline for step ' + (index + 1)} />
+                    </figure>
+                    <figure>
+                      <figcaption>Actual</figcaption>
+                      <img src={image} alt={'Actual for step ' + (index + 1)} />
+                    </figure>
+                  </>
+                ) : (
+                  <img
+                    src={
+                      diffView === 'diff'
+                        ? diffImage
+                        : diffView === 'baseline'
+                          ? baselineImage
+                          : image
+                    }
+                    alt={
+                      (diffView === 'diff'
+                        ? 'Diff'
+                        : diffView === 'baseline'
+                          ? 'Baseline'
+                          : 'Actual') +
+                      ' for step ' +
+                      (index + 1)
+                    }
+                  />
+                )
+              ) : image ? (
+                <img src={image} alt={'After step ' + (index + 1)} />
               ) : (
-                <img
-                  src={
-                    diffView === 'diff'
-                      ? diffImage
-                      : diffView === 'baseline'
-                        ? baselineImage
-                        : image
-                  }
-                  alt={
-                    (diffView === 'diff'
-                      ? 'Diff'
-                      : diffView === 'baseline'
-                        ? 'Baseline'
-                        : 'Actual') +
-                    ' for step ' +
-                    (index + 1)
-                  }
-                />
-              )
-            ) : image ? (
-              <img src={image} alt={'After step ' + (index + 1)} />
-            ) : (
-              <span>
-                <Camera aria-hidden />{' '}
-                {here.includes('withheld')
-                  ? 'Screenshot withheld: a secret on the page could not be masked safely'
-                  : here.includes('image')
-                    ? 'Screenshot left out to keep the attempt under the ' + mb + ' evidence limit'
-                    : placeholder}
+                <span>
+                  <Camera aria-hidden />{' '}
+                  {here.includes('withheld')
+                    ? 'Screenshot withheld: a secret on the page could not be masked safely'
+                    : here.includes('image')
+                      ? 'Screenshot left out to keep the attempt under the ' + mb + ' evidence limit'
+                      : placeholder}
+                </span>
+              )}
+            </div>
+            <div className="row player" role="group" aria-label="Timeline">
+              <button
+                title="Previous step"
+                aria-keyshortcuts={KEYS.previous}
+                disabled={!index}
+                onClick={() => go(index - 1)}
+              >
+                <SkipBack />
+              </button>
+              <button
+                title={playing ? 'Pause playback' : 'Play recording'}
+                aria-keyshortcuts={KEYS.play}
+                disabled={last < 1}
+                onClick={toggle}
+              >
+                {playing ? <Pause /> : <Play />}
+              </button>
+              <button
+                title="Stop playback"
+                aria-keyshortcuts={KEYS.stop}
+                disabled={last < 0}
+                onClick={stop}
+              >
+                <Square />
+              </button>
+              <button
+                title="Next step"
+                aria-keyshortcuts={KEYS.next}
+                disabled={index >= last}
+                onClick={() => go(index + 1)}
+              >
+                <SkipForward />
+              </button>
+              <input
+                aria-label="Playback position"
+                type="range"
+                min={0}
+                max={Math.max(last, 0)}
+                value={index}
+                onChange={(e) => go(+e.target.value)}
+              />
+              <select
+                aria-label="Playback speed"
+                aria-keyshortcuts="- +"
+                value={speed}
+                onChange={(e) => setSpeed(+e.target.value)}
+              >
+                {SPEEDS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </select>
+              <span className="position">
+                Step {index + 1} / {steps.length}
               </span>
+              <div className="keys-wrap">
+                <button
+                  type="button"
+                  className={'keys-btn' + (showKeys ? ' active' : '')}
+                  title="Keyboard shortcuts"
+                  aria-label="Keyboard shortcuts"
+                  aria-expanded={showKeys}
+                  onClick={() => setShowKeys((v) => !v)}
+                >
+                  <HelpCircle />
+                </button>
+                {showKeys && (
+                  <p className="keys-popover" role="tooltip">
+                    <kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> / <kbd>K</kbd> play ·{' '}
+                    <kbd>S</kbd> stop · <kbd>−</kbd> <kbd>+</kbd> speed
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+          <div
+            className={'card inspector drawer' + (drawerOpen ? ' open' : ' collapsed')}
+            aria-label="Request inspector"
+          >
+            <div className="drawer-bar">
+              <button
+                type="button"
+                className="drawer-toggle"
+                aria-expanded={drawerOpen}
+                onClick={() => setNetworkOpen(!drawerOpen)}
+              >
+                {drawerOpen ? <ChevronDown /> : <ChevronUp />}
+                <span className="drawer-title">Network</span>
+                <span className="count">
+                  {filteredRequests ? filteredRequests.length + ' of ' : ''}
+                  {stepRequests?.length ?? frame?.requests ?? '…'}
+                </span>
+                {!drawerOpen && (
+                  <span className="drawer-hint">
+                    {totalReqCount === 0
+                      ? 'No requests during this step'
+                      : 'Click to inspect requests'}
+                  </span>
+                )}
+              </button>
+              <div className="drawer-filters" role="search" aria-label="Report filters">
+                <input
+                  type="search"
+                  aria-label="Filter requests"
+                  placeholder="Filter requests: method, URL, status"
+                  value={filter.request}
+                  onChange={(e) => {
+                    set({ request: e.target.value })
+                    if (e.target.value) setNetworkOpen(true)
+                  }}
+                />
+                <label className="choice-line">
+                  <input
+                    type="checkbox"
+                    checked={filter.errors}
+                    onChange={(e) => set({ errors: e.target.checked })}
+                  />
+                  Errors only
+                </label>
+                <select
+                  aria-label="Minimum duration"
+                  value={filter.duration}
+                  onChange={(e) => set({ duration: +e.target.value })}
+                >
+                  {durations.map(([n, label]) => (
+                    <option key={n} value={n}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                {narrowed && (
+                  <button className="link" onClick={() => setFilter(noFilter)}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            </div>
+            {drawerOpen && (
+              <div className="drawer-body">
+                {networkNote}
+                <RequestPanel
+                  step={index}
+                  frames={frames}
+                  live={live}
+                  filter={narrowed ? (q) => requestMatches(q, filter, live) : undefined}
+                  onJump={go}
+                  hideHeader
+                  {...network}
+                />
+              </div>
             )}
           </div>
-          <div className="row player" role="group" aria-label="Timeline">
-            <button
-              title="Previous step"
-              aria-keyshortcuts={KEYS.previous}
-              disabled={!index}
-              onClick={() => go(index - 1)}
-            >
-              <SkipBack />
-            </button>
-            <button
-              title={playing ? 'Pause playback' : 'Play recording'}
-              aria-keyshortcuts={KEYS.play}
-              disabled={last < 1}
-              onClick={toggle}
-            >
-              {playing ? <Pause /> : <Play />}
-            </button>
-            <button
-              title="Stop playback"
-              aria-keyshortcuts={KEYS.stop}
-              disabled={last < 0}
-              onClick={stop}
-            >
-              <Square />
-            </button>
-            <button
-              title="Next step"
-              aria-keyshortcuts={KEYS.next}
-              disabled={index >= last}
-              onClick={() => go(index + 1)}
-            >
-              <SkipForward />
-            </button>
-            <input
-              aria-label="Playback position"
-              type="range"
-              min={0}
-              max={Math.max(last, 0)}
-              value={index}
-              onChange={(e) => go(+e.target.value)}
-            />
-            <select
-              aria-label="Playback speed"
-              aria-keyshortcuts="- +"
-              value={speed}
-              onChange={(e) => setSpeed(+e.target.value)}
-            >
-              {SPEEDS.map((s) => (
-                <option key={s} value={s}>
-                  {s}×
-                </option>
-              ))}
-            </select>
-            <span className="position">
-              Step {index + 1} / {steps.length}
-            </span>
-          </div>
-          <p className="keys">
-            Keys: <kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> or <kbd>K</kbd> play or pause ·{' '}
-            <kbd>S</kbd> stop · <kbd>−</kbd> <kbd>+</kbd> speed
-          </p>
-        </div>
-        <div className="card inspector" aria-label="Request inspector">
-          {networkNote}
-          <RequestPanel
-            step={index}
-            frames={frames}
-            live={live}
-            filter={narrowed ? (q) => requestMatches(q, filter, live) : undefined}
-            onJump={go}
-            {...network}
-          />
         </div>
       </div>
     </div>
