@@ -61,6 +61,7 @@ import {
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
 import { suiteRoutes, suites } from './suites.ts'
+import { DEFAULT_PROJECT, projects, scoped } from './projects.ts'
 import { redactCaseInfo, needsRestore, restoreSteps, snapshot as savedTest } from './redact.ts'
 import { debugOptions, session } from './debugger.ts'
 import { risks, warning } from '../src/debugger.ts'
@@ -108,24 +109,47 @@ export async function start(
   // linger in free space of the database file.
   db.exec('PRAGMA secure_delete=ON')
   db.exec('CREATE TABLE IF NOT EXISTS items(kind TEXT,id TEXT PRIMARY KEY,data TEXT)')
-  function put<T extends { id: string }>(kind: string, item: T) {
-    db.prepare('INSERT OR REPLACE INTO items VALUES(?,?,?)').run(
-      kind,
-      item.id,
-      JSON.stringify(item),
-    )
+  // Tests, environments, suites and runs belong to one project (server/projects.ts); everything
+  // that existed before projects belongs to the default one. Preferences and markers are shared.
+  if (
+    !db
+      .prepare('PRAGMA table_info(items)')
+      .all()
+      .some((c) => c.name === 'project')
+  )
+    db.exec(`ALTER TABLE items ADD COLUMN project TEXT NOT NULL DEFAULT '${DEFAULT_PROJECT}'`)
+  let project = DEFAULT_PROJECT
+  const where = (kind: string) => (scoped(kind) ? ' and project=?' : '')
+  const args = (kind: string) => (scoped(kind) ? [project] : [])
+  /** Saves an item. A new item joins the current project (or `owner`); an existing one stays in
+   * its own, so a run that finishes after switching projects is saved where it started. Replacing
+   * the row keeps lists newest first. */
+  function put<T extends { id: string }>(kind: string, item: T, owner = project) {
+    db.prepare(
+      'INSERT OR REPLACE INTO items(kind,id,data,project) VALUES(?,?,?,COALESCE((SELECT project FROM items WHERE id=?),?))',
+    ).run(kind, item.id, JSON.stringify(item), item.id, owner)
     return item
   }
   function all<T>(kind: string): T[] {
     return db
-      .prepare('select data from items where kind=? order by rowid desc')
-      .all(kind)
+      .prepare('select data from items where kind=?' + where(kind) + ' order by rowid desc')
+      .all(kind, ...args(kind))
       .map((r) => JSON.parse(String(r.data)))
   }
   function get<T>(kind: string, key: string): T {
-    const row = db.prepare('select data from items where kind=? and id=?').get(kind, key)
+    const row = db
+      .prepare('select data from items where kind=? and id=?' + where(kind))
+      .get(kind, key, ...args(kind))
     if (!row) throw Error('Item no longer exists')
     return JSON.parse(String(row.data))
+  }
+  /** An item of any project, for work that outlives a switch such as a queued run. */
+  function anywhere<T>(kind: string, key: string): T
+  function anywhere<T>(kind: string, key: string, optional: true): T | undefined
+  function anywhere<T>(kind: string, key: string, optional = false) {
+    const row = db.prepare('select data from items where kind=? and id=?').get(kind, key)
+    if (!row && !optional) throw Error('Item no longer exists')
+    return row ? (JSON.parse(String(row.data)) as T) : undefined
   }
   // Upgrade stored tests and run snapshots to the current definition format, in place and atomically.
   function migrate() {
@@ -162,21 +186,44 @@ export async function start(
       }
     })
   }
-  // Keep evidence and full test snapshots out of the dashboard polling response.
-  function summaries() {
+  // Keep evidence and full test snapshots out of the dashboard polling response. The current
+  // project's runs, or every project's.
+  function summaries(everywhere = false) {
     return db
       .prepare(
         `SELECT json_remove(data,'$.frames','$.requests','$.test.steps') AS data
- FROM items WHERE kind='run' ORDER BY json_extract(data,'$.created') DESC`,
+ FROM items WHERE kind='run'${everywhere ? '' : ' AND project=?'}
+ ORDER BY json_extract(data,'$.created') DESC`,
       )
-      .all()
+      .all(...(everywhere ? [] : [project]))
       .map((row) => JSON.parse(String(row.data)))
   }
   const jobs = new Map<string, Control>()
   const remove = (kind: string, key: string) => {
-    db.prepare('delete from items where kind=? and id=?').run(kind, key)
+    db.prepare('delete from items where kind=? and id=?' + where(kind)).run(
+      kind,
+      key,
+      ...args(kind),
+    )
   }
-  const store = { put, get, all, remove, jobs }
+  const store = { put, get, all, remove, jobs, project: () => project }
+  const workspaces = projects(
+    app,
+    store,
+    db,
+    () => project,
+    (next) => {
+      project = next
+    },
+    () =>
+      recording || starting
+        ? 'Finish recording before switching projects'
+        : pickerState
+          ? 'Close the repair picker before switching projects'
+          : inspectorState
+            ? 'Close the Show in browser window before switching projects'
+            : undefined,
+  )
   // The browser and profile chosen in Settings, kept in the workspace.
   preferBrowser(
     all<BrowserPreference & { id: string }>('pref').find((p) => p.id === 'browser') ?? {},
@@ -223,7 +270,8 @@ export async function start(
       const task = (async () => {
         if (next.ctrl.cancel) return
         try {
-          const env = get<Env>('env', next.envId)
+          // The run's own environment, even after switching to another project.
+          const env = anywhere<Env>('env', next.envId)
           next.ctrl.variables = env.variables
           // Secret values are known secrets from the start: redacted wherever they show up.
           const { variables, secrets } = await variablesOf(env)
@@ -302,12 +350,14 @@ export async function start(
   app.post('/basket/fixed/', async () => ({ ok: true }))
   app.post('/basket/changed/', async () => ({ ok: true }))
   app.get('/api/state', async () => ({
+    // Read the project's lists before awaiting secret names, so a switch meanwhile cannot mix them.
+    ...workspaces.state(),
     tests: tests().map(versions.describe),
-    envs: await environments(),
     migrations: migrationCandidates(all<Env>('env'), kept(), builtIn),
-    secretStore: { label: vault.label, secure: vault.secure },
     runs: summaries(),
     suites: suites(store),
+    envs: await environments(),
+    secretStore: { label: vault.label, secure: vault.secure },
     settings,
     recording: !!recording || starting,
     paused: !!recording && !!recorder.paused,
@@ -348,10 +398,17 @@ export async function start(
   db.exec(
     'CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL)',
   )
+  if (
+    !db
+      .prepare('PRAGMA table_info(datasets)')
+      .all()
+      .some((c) => c.name === 'project')
+  )
+    db.exec(`ALTER TABLE datasets ADD COLUMN project TEXT NOT NULL DEFAULT '${DEFAULT_PROJECT}'`)
   app.get('/api/datasets', async () =>
     db
-      .prepare('SELECT data FROM datasets ORDER BY rowid DESC')
-      .all()
+      .prepare('SELECT data FROM datasets WHERE project=? ORDER BY rowid DESC')
+      .all(project)
       .map((row) => JSON.parse(String(row.data)) as Dataset),
   )
   app.put<{ Params: { id: string } }>('/api/datasets/:id', async (req, reply) => {
@@ -363,11 +420,13 @@ export async function start(
     const result =
       dataset.revision === 0
         ? db
-            .prepare('INSERT OR IGNORE INTO datasets VALUES(?,?,?)')
-            .run(saved.id, saved.revision, data)
+            .prepare('INSERT OR IGNORE INTO datasets(id,revision,data,project) VALUES(?,?,?,?)')
+            .run(saved.id, saved.revision, data, project)
         : db
-            .prepare('UPDATE datasets SET revision=?,data=? WHERE id=? AND revision=?')
-            .run(saved.revision, data, saved.id, dataset.revision)
+            .prepare(
+              'UPDATE datasets SET revision=?,data=? WHERE id=? AND revision=? AND project=?',
+            )
+            .run(saved.revision, data, saved.id, dataset.revision, project)
     if (!result.changes)
       return reply
         .code(409)
@@ -377,6 +436,7 @@ export async function start(
   // Save an environment. `secretValues` sets (text) or clears (null) secret values. They go to
   // the secret store before the environment is saved, and never into the workspace.
   app.post('/api/envs', async (req) => {
+    const owner = project
     const body = req.body as Env & { secretValues?: unknown }
     if (builtIn.includes(body.id)) throw Error('Built-in environments are read only')
     const old = body.id ? get<Env>('env', body.id) : undefined
@@ -394,7 +454,11 @@ export async function start(
     if (stray) throw Error(stray + ' is not a secret variable')
     const key = old?.id ?? id()
     if (values || old?.secrets?.length) await vault.update(key, values ?? {}, names)
-    const saved = put<Env>('env', { ...env, secrets: names.length ? names : undefined, id: key })
+    const saved = put<Env>(
+      'env',
+      { ...env, secrets: names.length ? names : undefined, id: key },
+      owner,
+    )
     return names.length ? { ...saved, secretsSet: await vault.names(key) } : saved
   })
   // Move plain variables with secret-like names to the secret store, or keep them plain.
@@ -431,15 +495,17 @@ export async function start(
     // Tests are deleted permanently through the confirmed library route.
     if (!['env', 'run'].includes(kind) || builtIn.includes(key)) throw Error('Invalid item')
     const imagesToRemove = new Set<string>()
+    get(kind, key)
     if (kind === 'run') {
       if (jobs.has(key)) throw Error('Stop this run before deleting it')
       for (const frame of get<Run>('run', key).frames)
         if (frame.image) imagesToRemove.add(frame.image)
-      for (const run of all<Run>('run'))
-        if (run.id !== key)
-          for (const frame of run.frames) if (frame.image) imagesToRemove.delete(frame.image)
+      // Images are shared by every project's runs.
+      for (const row of db.prepare("select data from items where kind='run' and id<>?").all(key))
+        for (const frame of (JSON.parse(String(row.data)) as Run).frames)
+          if (frame.image) imagesToRemove.delete(frame.image)
     }
-    db.prepare('delete from items where kind=? and id=?').run(kind, key)
+    remove(kind, key)
     if (kind === 'env') await vault.remove(key)
     for (const filename of imagesToRemove)
       if (/^[a-f0-9]{64}\.jpg$/.test(filename)) unlinkSync(join(images, filename))
@@ -623,12 +689,13 @@ export async function start(
   }
   /** Save the runs together, then queue them. Each case is its own queued run, so cases share the
    * parallel run limit. */
-  function enqueue(entries: Entry[]) {
+  /** `owner` is the project the request started in: preparing may await secret values. */
+  function enqueue(entries: Entry[], owner: string) {
     if (jobs.size + entries.length > 100)
       throw Error('Queue full. Wait for existing runs to finish.')
     db.exec('BEGIN')
     try {
-      for (const { queued } of entries) put('run', queued)
+      for (const { queued } of entries) put('run', queued, owner)
       db.exec('COMMIT')
     } catch (e) {
       db.exec('ROLLBACK')
@@ -644,10 +711,14 @@ export async function start(
   const runRequest = runTarget
     .extend(debugOptions.shape)
     .extend({ bodyExcerpts: bodyExcerpts.nullable().optional() })
-  app.post('/api/runs', async (req) => enqueue(await prepare(runRequest.parse(req.body))))
+  app.post('/api/runs', async (req) => {
+    const owner = project
+    return enqueue(await prepare(runRequest.parse(req.body)), owner)
+  })
   // A suite run: each member's latest published version, every included case, in suite order.
   // Nothing is queued unless every member can run.
   suiteRoutes(app, store, async (tests, env, suite) => {
+    const owner = project
     const entries: Entry[] = []
     for (const [position, test] of tests.entries())
       for (const entry of await prepare({ test, env }).catch((e: Error) => {
@@ -661,7 +732,7 @@ export async function start(
           queued: { ...entry.queued, ...ref },
         })
       }
-    return enqueue(entries)
+    return enqueue(entries, owner)
   })
   app.get<{ Params: { id: string } }>('/api/runs/:id', async (req) =>
     get<Run>('run', req.params.id),
@@ -916,12 +987,19 @@ export async function start(
   if (!all('init').length) {
     put('init', { id: 'init' })
     for (const [name, extra] of examples.slice().reverse())
-      put<Test>('test', {
-        ...parseDefinition({ name, steps: [{ action: 'Open', target: '.', value: '' }, ...extra] }),
-        id: id(),
-        version: 1,
-        updated: Date.now(),
-      })
+      put<Test>(
+        'test',
+        {
+          ...parseDefinition({
+            name,
+            steps: [{ action: 'Open', target: '.', value: '' }, ...extra],
+          }),
+          id: id(),
+          version: 1,
+          updated: Date.now(),
+        },
+        DEFAULT_PROJECT,
+      )
   }
   versions.migrate()
   for (const [key, name] of [
@@ -929,13 +1007,18 @@ export async function start(
     ['fixed', 'Demo · Fixed'],
     ['demo', 'Demo · Staging'],
   ]) {
-    const existing = all<Env>('env').find((e) => e.id === key)
+    // The demo environments belong to the default project.
+    const existing = anywhere<Env>('env', key, true)
     if (!existing || existing.url !== origin + '/' + key + '/')
-      put('env', { id: key, name, url: origin + '/' + key + '/' })
+      put('env', { id: key, name, url: origin + '/' + key + '/' }, DEFAULT_PROJECT)
   }
-  for (const run of summaries())
+  for (const run of summaries(true))
     if (active(run))
-      put('run', { ...get<Run>('run', run.id), status: 'Cancelled', error: 'Service restarted' })
+      put('run', {
+        ...anywhere<Run>('run', run.id),
+        status: 'Cancelled',
+        error: 'Service restarted',
+      })
   // Test hooks: the open repair picker, Show in browser and recorder pages.
   return {
     origin,

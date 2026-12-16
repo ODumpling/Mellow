@@ -205,3 +205,10 @@ export type PickerState = {
    * field's value is never read. */
   sample?: { text: string; value?: string }
 }
+/** A local project: its own tests, environments, suites, runs and datasets (server/projects.ts). */
+export type Project = { id: string; name: string; created: number }
+export const projectName = z
+  .string()
+  .trim()
+  .min(1, 'Enter a project name')
+  .max(80, 'Use a name of up to 80 characters')

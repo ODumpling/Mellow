@@ -211,7 +211,7 @@ test('the report counts left-out evidence and marks each affected step', async (
     ],
   }
   const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
-  db.prepare('INSERT INTO items VALUES(?,?,?)').run('run', run.id, JSON.stringify(run))
+  db.prepare('INSERT INTO items(kind,id,data) VALUES(?,?,?)').run('run', run.id, JSON.stringify(run))
   db.close()
 
   const p = await browser.newPage({ viewport: { width: 1440, height: 900 } })
