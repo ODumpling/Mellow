@@ -38,7 +38,6 @@ function setupUpdates({ stop, smoke }) {
   let manual = false
   let offered
   // The dialog and Settings both restart; only the first request stops the service and installs.
-  // Reset by an error, so a retry after a failed install works.
   let installing = false
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
@@ -59,7 +58,12 @@ function setupUpdates({ stop, smoke }) {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
-    installing = false
+    // The local service stopped for an install that failed: relaunch so it runs again.
+    if (installing) {
+      app.relaunch()
+      app.exit(0)
+      return
+    }
     // Also after `ready`: on macOS a failed native install surfaces here, so Restart must not stay
     // on offer. Settings shows the first line; the console has the rest.
     const line = String(e?.message || e).split('\n')[0]
@@ -108,8 +112,12 @@ function setupUpdates({ stop, smoke }) {
     check()
   })
   check()
-  // A downloaded update stays ready; a later check failing offline must not hide Restart.
-  setInterval(() => status.state !== 'ready' && check(), CHECK_EVERY_MS).unref()
+  // Scheduled checks wait while a check or download runs, and stop once an update is ready, so a
+  // later check failing offline or finding nothing newer cannot hide its progress or Restart.
+  setInterval(
+    () => !['checking', 'downloading', 'ready'].includes(status.state) && check(),
+    CHECK_EVERY_MS,
+  ).unref()
   return true
 }
 
