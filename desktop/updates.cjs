@@ -64,8 +64,8 @@ function setupUpdates({ stop, smoke }) {
       app.exit(0)
       return
     }
-    // Also after `ready`: on macOS a failed native install surfaces here, so Restart must not stay
-    // on offer. Settings shows the first line; the console has the rest.
+    // No check runs once an update is ready, so an error then is macOS failing to stage it: Restart
+    // must not stay on offer. Settings shows the first line; the console has the rest.
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
@@ -108,6 +108,11 @@ function setupUpdates({ stop, smoke }) {
     if (status.state === 'ready') await install()
   }
   setUpdateMenu(() => {
+    if (status.state === 'ready')
+      return tell(
+        'Vesper ' + status.version + ' is ready to install',
+        'Restart from Settings, or it installs the next time Vesper quits.',
+      )
     manual = true
     check()
   })

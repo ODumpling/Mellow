@@ -2554,7 +2554,7 @@ kbd {
 }
 
 /* A long unbroken word, e.g. a URL in an update error, wraps instead of pushing the control out. */
-.settings-row > div {
+.settings-row > div:first-child {
   min-width: 0;
   overflow-wrap: anywhere;
 }
