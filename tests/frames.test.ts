@@ -272,11 +272,12 @@ lines" src="/a"></iframe>
 test('a src pattern is saved only when it matches its own frame and carries no credentials', async (t) => {
   const other = await serve(t, { '/x': 'X', '/c': 'C' })
   const host = other.slice('http://'.length, -1)
-  const url = await serve(t, {
-    '/': `<iframe src="HTTP://${host}/x"></iframe><iframe src="http://${host}/x"></iframe>
+  const pages: Record<string, string> = {}
+  const url = await serve(t, pages)
+  pages['/'] = `<iframe src="HTTP://${host}/x"></iframe><iframe src="http://${host}/x"></iframe>
 <iframe src="//user@${host}/c"></iframe><iframe src="\\/user@${host}/c"></iframe>
-<iframe src="/path ?id=1"></iframe><iframe src="/path2"></iframe>`,
-  })
+<iframe src="/path ?id=1"></iframe><iframe src="/path2"></iframe>
+<iframe src="//${url.slice('http://'.length)}same"></iframe>`
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const p = await browser.newPage()
@@ -297,6 +298,8 @@ test('a src pattern is saved only when it matches its own frame and carries no c
     // Saved trimmed, /path would match its sibling too.
     [{ by: 'index', value: '4' }],
     [{ by: 'src', value: '/path2' }],
+    // A scheme-relative source on the page's own host keeps only its path.
+    [{ by: 'src', value: '/same' }],
   ])
 })
 

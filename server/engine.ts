@@ -924,7 +924,7 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
       const u = new URL(own.src, base)
       if (/^https?:$/.test(u.protocol) && !u.username && !u.password) {
         const bare = own.src.replace(/[?#].*$/s, '').trim()
-        src = !/^https?:\/\//i.test(bare)
+        src = !/^(https?:)?[\\/]{2}/i.test(bare)
           ? bare
           : u.origin === origin
             ? u.pathname
