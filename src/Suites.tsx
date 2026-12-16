@@ -57,10 +57,17 @@ export function Suites({
   const byId = new Map(tests.map((t) => [t.id, t]))
   const save = (s: Suite, tests: string[], name = s.name) =>
     api<Suite>('suites/' + s.id, { name, tests })
+  // One membership change per suite at a time, so each starts from the saved members.
+  const [saving, setSaving] = useState<string>()
   const change = (s: Suite, tests: string[]) =>
     guard(async () => {
-      await save(s, tests)
-      await refresh()
+      setSaving(s.id)
+      try {
+        await save(s, tests)
+        await refresh()
+      } finally {
+        setSaving(undefined)
+      }
     })
   function close() {
     show(undefined)
@@ -134,22 +141,18 @@ export function Suites({
               <ol className="suite-tests">
                 {s.tests.map((key, i) => {
                   const t = byId.get(key)
-                  const cases = t?.cases && (t.cases.included ?? t.cases.dataset.rows).length
                   return (
                     <li key={key} className="row">
                       <span className="suite-position">{i + 1}</span>
                       <div className="grow">
                         {t?.name ?? key}
-                        <label>
-                          {t?.published ? 'Runs v' + t.published : ''}
-                          {cases ? ' · ' + cases + ' case' + (cases === 1 ? '' : 's') : ''}
-                        </label>
+                        <label>{t?.published ? 'Runs v' + t.published : ''}</label>
                       </div>
                       <div className="row tools">
                         <button
                           title="Move up"
                           aria-label={'Move ' + (t?.name ?? key) + ' up'}
-                          disabled={i === 0}
+                          disabled={i === 0 || saving === s.id}
                           onClick={() => {
                             const next = [...s.tests]
                             ;[next[i - 1], next[i]] = [next[i], next[i - 1]]
@@ -161,7 +164,7 @@ export function Suites({
                         <button
                           title="Move down"
                           aria-label={'Move ' + (t?.name ?? key) + ' down'}
-                          disabled={i === s.tests.length - 1}
+                          disabled={i === s.tests.length - 1 || saving === s.id}
                           onClick={() => {
                             const next = [...s.tests]
                             ;[next[i], next[i + 1]] = [next[i + 1], next[i]]
@@ -173,6 +176,7 @@ export function Suites({
                         <button
                           title="Remove from suite"
                           aria-label={'Remove ' + (t?.name ?? key) + ' from ' + s.name}
+                          disabled={saving === s.id}
                           onClick={() =>
                             change(
                               s,
@@ -194,7 +198,7 @@ export function Suites({
                 <select
                   aria-label={'Add a test to ' + s.name}
                   value=""
-                  disabled={!addable.length}
+                  disabled={!addable.length || saving === s.id}
                   onChange={(e) => e.target.value && change(s, [...s.tests, e.target.value])}
                 >
                   <option value="">
