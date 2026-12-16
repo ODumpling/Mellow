@@ -20,7 +20,7 @@ const describe = (s: UpdateStatus | undefined) =>
               : s.state === 'ready'
                 ? 'Version ' + s.version + ' installs when you restart'
                 : s.state === 'error'
-                  ? 'Could not check for updates: ' + s.error
+                  ? 'Update failed: ' + s.error
                   : 'Vesper checks for updates automatically'
 
 export function AppUpdates() {

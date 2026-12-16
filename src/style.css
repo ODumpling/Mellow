@@ -2553,6 +2553,12 @@ kbd {
   background: var(--surface-subtle);
 }
 
+/* A long unbroken word, e.g. a URL in an update error, wraps instead of pushing the control out. */
+.settings-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .settings-row strong {
   display: block;
   font-size: 13.5px;
