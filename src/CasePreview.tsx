@@ -16,8 +16,10 @@ export function CasePreview({draft,caseId,timeZone,onEdit,onRun}:Props){
  const {row,included,canRun,expects,steps,runStepCount,hiddenCount,hiddenPaths}=preview
  return <aside className="case-preview" aria-label={'Preview of '+(row.label||'Untitled case')}>
   <header className="cp-head">
-   <h3 className="cp-title" title={row.label}>{row.label||'Untitled case'}</h3>
-   <span className={'cp-badge '+(included?'cp-included':'cp-excluded')}>{included?'Included':'Excluded'}</span>
+   <div className="cp-name">
+    <h3 className="cp-title">{row.label||'Untitled case'}</h3>
+    <span className={'cp-badge '+(included?'cp-included':'cp-excluded')}>{included?'Included':'Excluded'}</span>
+   </div>
    <div className="cp-actions">
     <button disabled={!canRun} onClick={()=>onRun([row.id],false)} title={canRun?'Run this case':'Fix this case before running'}><Play/> Run</button>
     <button disabled={!canRun} onClick={()=>onRun([row.id],true)} title={canRun?'Debug this case':'Fix this case before debugging'}><Bug/> Debug</button>
@@ -26,7 +28,7 @@ export function CasePreview({draft,caseId,timeZone,onEdit,onRun}:Props){
 
   <section className="cp-section" aria-label="Expected results">
    <h4>Expected results</h4>
-   {expects.length===0?<p className="cp-muted">Runs the shared checks in this test. Add an outcome split or bind a check step to vary expectations per case.</p>:
+   {expects.length===0?<p className="cp-muted">Uses this test’s shared checks. Add an outcome split or bind a check step to vary them per case.</p>:
    <ul className="cp-expects">{expects.map(e=><li key={e.id} className={'cp-expect'+(e.status==='missing'?' cp-missing':'')}>
      {e.status==='missing'?<CircleAlert aria-hidden/>:<CircleCheck aria-hidden/>}
      <div className="cp-expect-body">
@@ -37,7 +39,7 @@ export function CasePreview({draft,caseId,timeZone,onEdit,onRun}:Props){
   </section>
 
   <section className="cp-section" aria-label="Steps for this case">
-   <h4>What this case looks like <span className="cp-count">{runStepCount} {runStepCount===1?'step':'steps'}</span></h4>
+   <h4>Steps <span className="cp-count">{runStepCount}</span></h4>
    <ol className="cp-steps">{steps.map(s=><li key={s.stepId}>
     <button type="button" className={'cp-step cp-'+s.status+(s.isExpectedOutcome?' cp-outcome':'')} onClick={()=>onEdit(s.stepId)}
       aria-label={(s.runNumber?'Step '+s.runNumber+': ':'')+s.summary+(statusLabel[s.status]?' ('+statusLabel[s.status]+')':'')+'. Edit step'}>

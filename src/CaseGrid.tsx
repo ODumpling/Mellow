@@ -855,19 +855,18 @@ export function CaseGrid({
   return (
     <section className="cg" aria-label="Cases">
       <div className="cg-bar">
-        <label className="cg-inline">
-          Saved scope
-          <select
-            value={included ? 'subset' : 'all'}
-            onChange={(e) => setScope(e.target.value === 'all' ? undefined : all)}
-          >
-            <option value="all">All cases</option>
-            <option value="subset">Selected cases</option>
-          </select>
-        </label>
-        <small aria-live="polite">
-          {scope.size} included · {picked.size} selected for one run
-        </small>
+        {!empty && (
+          <>
+            <button disabled={rows.length >= 1000} onClick={newCase}>
+              <Plus />
+              Add case
+            </button>
+            <button disabled={rows.length >= 1000} onClick={() => setPaste(true)}>
+              <ClipboardPaste />
+              Paste cases
+            </button>
+          </>
+        )}
         <div className="cg-bar cg-end">
           <button
             disabled={columns.length >= 100}
@@ -882,18 +881,6 @@ export function CaseGrid({
             Add column
           </button>
           <OutcomeMenu table={table} steps={steps} onChange={onChange} />
-          {!empty && (
-            <>
-              <button disabled={rows.length >= 1000} onClick={() => setPaste(true)}>
-                <ClipboardPaste />
-                Paste cases
-              </button>
-              <button className="primary" disabled={rows.length >= 1000} onClick={newCase}>
-                <Plus />
-                Add case
-              </button>
-            </>
-          )}
         </div>
       </div>
       {filter && (
@@ -1034,11 +1021,11 @@ export function CaseGrid({
                           <Sparkles />
                         </button>
                       )}
+                      <small className="cg-type">
+                        {types[c.type]}
+                        {c.type === 'date' && ' · ' + timeZone}
+                      </small>
                     </div>
-                    <small>
-                      {types[c.type]}
-                      {c.type === 'date' && ' · ' + timeZone}
-                    </small>
                     {(() => {
                       const bound = steps.filter((s) => bindings[s.id]?.columnId === c.id)
                       if (!bound.length && !bindable.length) return null
@@ -1207,10 +1194,24 @@ export function CaseGrid({
           {!visible.length && <div className="cg-empty">No cases match this filter.</div>}
         </div>
       )}
-      <small>
-        Include saves coverage. Select marks cases for one run or a bulk change.
-        {included && ' New cases start excluded.'}
-      </small>
+      {!empty && (
+        <div className="cg-bar cg-status">
+          <label className="cg-inline" title="Included cases are saved as this test’s coverage">
+            Coverage
+            <select
+              value={included ? 'subset' : 'all'}
+              onChange={(e) => setScope(e.target.value === 'all' ? undefined : all)}
+            >
+              <option value="all">All cases</option>
+              <option value="subset">Custom</option>
+            </select>
+          </label>
+          <small aria-live="polite">
+            {scope.size} included · {picked.size} selected for one run
+            {included && ' · New cases start excluded'}
+          </small>
+        </div>
+      )}
       {paste && <PasteDialog table={table} close={() => setPaste(false)} add={add} />}
       {editing && (
         <ColumnDialog
