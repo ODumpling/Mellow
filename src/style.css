@@ -2611,6 +2611,7 @@ kbd {
 }
 
 /* A long description wraps instead of squeezing the control beside it. */
+.settings-row > button,
 .settings-row > select {
   flex: none;
   max-width: 50%;

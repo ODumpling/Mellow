@@ -2044,9 +2044,25 @@ function App() {
                           role="tab"
                           id={'settings-tab-' + tab}
                           aria-selected={settingsTab === tab}
-                          aria-controls="settings-panel"
+                          aria-controls={settingsTab === tab ? 'settings-panel' : undefined}
+                          tabIndex={settingsTab === tab ? 0 : -1}
                           className={settingsTab === tab ? 'active' : undefined}
                           onClick={() => setSettingsTab(tab)}
+                          onKeyDown={(e) => {
+                            // Two tabs: every arrow, Home and End moves to the other one.
+                            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                            e.preventDefault()
+                            const next =
+                              e.key === 'Home'
+                                ? 'Project'
+                                : e.key === 'End'
+                                  ? 'System'
+                                  : tab === 'Project'
+                                    ? 'System'
+                                    : 'Project'
+                            setSettingsTab(next)
+                            document.getElementById('settings-tab-' + next)?.focus()
+                          }}
                         >
                           {tab}
                         </button>

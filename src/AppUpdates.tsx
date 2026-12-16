@@ -10,7 +10,7 @@ const describe = (s: UpdateStatus | undefined) =>
     : !s
       ? ''
       : s.state === 'disabled'
-        ? 'Updates are off in development builds'
+        ? 'Updates are off in this build'
         : s.state === 'checking'
           ? 'Checking for updates…'
           : s.state === 'latest'
@@ -27,8 +27,20 @@ export function AppUpdates() {
   const [status, setStatus] = useState<UpdateStatus>()
   useEffect(() => {
     if (!updates) return
-    updates.status().then(setStatus, () => {})
-    return updates.onStatus(setStatus)
+    // A pushed status is newer than the initial read, which may resolve after it.
+    let pushed = false
+    const stop = updates.onStatus((s) => {
+      pushed = true
+      setStatus(s)
+    })
+    updates.status().then(
+      (s) => pushed || setStatus(s),
+      () => {},
+    )
+    return () => {
+      pushed = true
+      stop()
+    }
   }, [])
   const ready = status?.state === 'ready'
   return (
@@ -42,9 +54,7 @@ export function AppUpdates() {
           type="button"
           className={ready ? 'primary' : undefined}
           disabled={!status || ['disabled', 'checking', 'downloading'].includes(status.state)}
-          onClick={() =>
-            ready ? void updates!.install() : updates!.check().then(setStatus, () => {})
-          }
+          onClick={() => void (ready ? updates!.install() : updates!.check())}
         >
           {ready ? 'Restart to update' : 'Check for updates'}
         </button>

@@ -28,6 +28,8 @@ ipcMain.handle('mellow:update-install', () => installNow())
  */
 function setupUpdates({ stop, smoke }) {
   if (!app.isPackaged || smoke || process.env.MELLOW_NO_UPDATES === '1') return false
+  // e.g. a Linux package other than an AppImage: checks would resolve to null without any event.
+  if (!autoUpdater.isUpdaterActive()) return false
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.logger = console
@@ -38,7 +40,7 @@ function setupUpdates({ stop, smoke }) {
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
   autoUpdater.on('checking-for-update', () => {
-    if (status.state !== 'ready') setStatus({ state: 'checking' })
+    if (!['ready', 'downloading'].includes(status.state)) setStatus({ state: 'checking' })
   })
   autoUpdater.on('update-available', (info) => {
     if (manual) tell('Downloading Vesper ' + info.version, 'You can keep working meanwhile.')
@@ -54,9 +56,16 @@ function setupUpdates({ stop, smoke }) {
     console.error('Update failed: ' + (e?.stack || e))
     if (manual) dialog.showErrorBox('Could not check for updates', String(e?.message || e))
     manual = false
-    if (status.state !== 'ready') setStatus({ state: 'error', error: String(e?.message || e) })
+    // Also after `ready`: on macOS a failed native install surfaces here, so Restart must not stay
+    // on offer. Settings shows the first line; the console has the rest.
+    const line = String(e?.message || e).split('\n')[0]
+    setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
+  // The dialog and Settings both restart; only the first request stops the service and installs.
+  let installing = false
   const install = async () => {
+    if (installing) return
+    installing = true
     await stop()
     autoUpdater.quitAndInstall()
   }
@@ -75,7 +84,12 @@ function setupUpdates({ stop, smoke }) {
     })
     if (response === 0) await install()
   })
-  const check = () => autoUpdater.checkForUpdates().catch(() => {})
+  // Download failures also reach the error event; catching downloadPromise keeps them handled.
+  const check = () =>
+    autoUpdater
+      .checkForUpdates()
+      .then((result) => result?.downloadPromise?.catch(() => {}))
+      .catch(() => {})
   checkNow = async () => {
     // A downloaded update needs no new check; a running one is already on its way.
     if (!['ready', 'checking', 'downloading'].includes(status.state)) {

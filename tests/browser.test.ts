@@ -213,10 +213,14 @@ test('the app offers a managed download when no browser is found', async (t) => 
   assert.equal(info.source, 'managed')
   assert.equal(info.managed, true)
   assert.match(info.version, /^\d+\.\d+/)
+  // Settings > System shows the managed Chromium as the browser runner.
+  await p.getByRole('button', { name: 'Settings', exact: true }).click()
+  await p.getByRole('tab', { name: 'System' }).click()
   await p
-    .locator('.local')
+    .locator('.settings-row', { hasText: 'Browser runner' })
     .getByText('Chromium ' + info.version)
     .waitFor()
+  await p.getByRole('button', { name: /^Tests/ }).click()
 
   // Reports show the browser version a run used.
   await p
