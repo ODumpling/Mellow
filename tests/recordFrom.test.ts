@@ -97,7 +97,7 @@ test('Record from step N', async (t) => {
   }
   const row = (n: number) => p.getByRole('group', { exact: true, name: 'Step ' + n })
   const dialog = p.getByRole('dialog', { name: 'Record from step' })
-  const basket = 'Add a notebook to the basket'
+  const basket = 'Demo · Add a notebook to the basket'
 
   await t.test('record from the last step appends, and the test passes', async () => {
     const before = await stored(basket)

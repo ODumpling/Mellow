@@ -103,16 +103,23 @@ export function ProjectSwitcher({
   )
 }
 
-/** Settings: rename the current project, or delete it once it holds nothing. */
+/** What a project holds, counted for the delete confirmation. */
+export type ProjectContents = { tests: number; envs: number; suites: number; runs: number }
+
+const count = (n: number, one: string, many = one + 's') => n + ' ' + (n === 1 ? one : many)
+
+/** Settings: rename the current project, or delete it with everything in it after confirming. */
 export function ProjectSettings({
   project,
+  contents,
   deletable,
   disabled,
   onRename,
   onDelete,
 }: {
   project?: Project
-  /** Not the default project, which holds the demo. */
+  contents: ProjectContents
+  /** Another project exists to open instead. */
   deletable: boolean
   disabled: boolean
   onRename: (name: string) => Promise<unknown>
@@ -120,23 +127,33 @@ export function ProjectSettings({
 }) {
   const [name, setName] = useState(project?.name ?? ''),
     [problem, setProblem] = useState(''),
-    [saving, setSaving] = useState(false)
+    [saving, setSaving] = useState(false),
+    [confirming, setConfirming] = useState(false)
   useEffect(() => {
     setName(project?.name ?? '')
     setProblem('')
+    setConfirming(false)
   }, [project?.id, project?.name])
   async function attempt(fn: () => Promise<unknown>) {
     setSaving(true)
     setProblem('')
     try {
       await fn()
+      return true
     } catch (e) {
       setProblem((e as Error).message)
+      return false
     } finally {
       setSaving(false)
     }
   }
   const unchanged = name.trim() === project?.name
+  const held = [
+    count(contents.tests, 'test'),
+    count(contents.envs, 'environment'),
+    count(contents.suites, 'suite'),
+    count(contents.runs, 'run'),
+  ]
   return (
     <>
       <form
@@ -159,29 +176,75 @@ export function ProjectSettings({
           Rename
         </button>
       </form>
-      {deletable && (
-        <div className="settings-row">
-          <div>
-            <strong>Delete project</strong>
-            <span>
-              Only a project without tests, environments, suites or runs can be deleted. Its data
-              sets are deleted with it, and Vesper opens the default project.
-            </span>
-          </div>
-          <button
-            type="button"
-            className="danger"
-            disabled={disabled || saving}
-            onClick={() => void attempt(onDelete)}
-          >
-            Delete
-          </button>
+      <div className="settings-row">
+        <div>
+          <strong>Delete project</strong>
+          <span>
+            {deletable
+              ? 'Permanently deletes this project with its tests, environments, suites, runs and data sets.'
+              : 'Create another project before deleting this one.'}
+          </span>
         </div>
-      )}
-      {problem && (
+        <button
+          type="button"
+          className="danger"
+          disabled={disabled || saving || !deletable}
+          onClick={() => {
+            setProblem('')
+            setConfirming(true)
+          }}
+        >
+          Delete
+        </button>
+      </div>
+      {problem && !confirming && (
         <span className="project-problem" role="alert">
           {problem}
         </span>
+      )}
+      {confirming && project && (
+        <div
+          className="overlay"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !saving) setConfirming(false)
+          }}
+        >
+          <form
+            className="project-delete"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="project-delete-title"
+            aria-describedby="project-delete-detail"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void attempt(onDelete).then((ok) => ok && setConfirming(false))
+            }}
+          >
+            <h2 id="project-delete-title">Delete “{project.name}”?</h2>
+            <p id="project-delete-detail">
+              This permanently deletes {held.slice(0, -1).join(', ')} and {held.at(-1)}, along with
+              the project’s data sets and saved secrets. This can’t be undone.
+            </p>
+            {problem && (
+              <span className="project-problem" role="alert">
+                {problem}
+              </span>
+            )}
+            <div className="row">
+              <button
+                type="button"
+                autoFocus
+                disabled={saving}
+                onClick={() => setConfirming(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="danger" disabled={saving}>
+                {saving ? 'Deleting…' : 'Delete project'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </>
   )

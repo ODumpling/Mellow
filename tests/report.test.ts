@@ -71,7 +71,7 @@ test('three-pane report: failure on load, filters and keyboard timeline', async 
   }
   // The demo basket journey fails its count check after a slow 500 POST.
   const basket = (await api('state')).tests.find(
-    (x: { name: string }) => x.name === 'Add a notebook to the basket',
+    (x: { name: string }) => x.name === 'Demo · Add a notebook to the basket',
   )
   const { id } = await api('runs', { env: 'demo', test: basket.id })
   let run: Run = await api('runs/' + id)

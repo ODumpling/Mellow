@@ -31,9 +31,9 @@ test('local suites: grouped runs, membership rules and deletion', async (t) => {
   const state = async () =>
     (await api('state')) as { tests: Test[]; runs: Summary[]; suites: Suite[] }
   const named = async (name: string) => (await state()).tests.find((x) => x.name === name)!
-  const search = await named('Search the stationery shop')
-  const basket = await named('Add a notebook to the basket')
-  const empty = await named('Check the empty basket')
+  const search = await named('Demo · Search the stationery shop')
+  const basket = await named('Demo · Add a notebook to the basket')
+  const empty = await named('Demo · Check the empty basket')
   /** Wait for every run of a suite run to finish; its runs in suite order. */
   const finished = async (run: string) => {
     for (let i = 0; i < 200; i++) {
@@ -169,7 +169,7 @@ test('local suites: grouped runs, membership rules and deletion', async (t) => {
     assert.deepEqual(
       runs.map((r) => [r.suite!.position, r.test.name, r.caseInfo?.label, r.status]),
       [
-        [0, 'Search the stationery shop', undefined, 'Passed'],
+        [0, 'Demo · Search the stationery shop', undefined, 'Passed'],
         [1, 'Search terms', 'Notebook', 'Passed'],
         [1, 'Search terms', 'Pencil', 'Passed'],
       ],
@@ -239,8 +239,8 @@ test('test library tree: suites as folders, tests as files', async (t) => {
     (await api('state')) as { tests: Test[]; runs: Summary[]; suites: Suite[] }
   const { tests } = await state()
   const id = (name: string) => tests.find((x) => x.name === name)!.id
-  const search = id('Search the stationery shop')
-  const basket = id('Add a notebook to the basket')
+  const search = id('Demo · Search the stationery shop')
+  const basket = id('Demo · Add a notebook to the basket')
   const smoke: Suite = await api('suites', { name: 'Checkout Smoke', tests: [search, basket] })
   const nightly: Suite = await api('suites', { name: 'Nightly', tests: [search] })
 
@@ -255,10 +255,10 @@ test('test library tree: suites as folders, tests as files', async (t) => {
   // Suites list first as open folders; tests in no suite are standalone files at the root.
   await folder('Checkout Smoke').waitFor()
   await p.getByText('Standalone tests').waitFor()
-  assert.equal(await rows('Search the stationery shop').count(), 2)
-  assert.equal(await rows('Check the empty basket').count(), 1)
+  assert.equal(await rows('Demo · Search the stationery shop').count(), 2)
+  assert.equal(await rows('Demo · Check the empty basket').count(), 1)
   // A test in several suites says so, naming the others.
-  const shared = rows('Search the stationery shop').first().locator('.pill.shared')
+  const shared = rows('Demo · Search the stationery shop').first().locator('.pill.shared')
   assert.equal(await shared.textContent(), ' 2 suites')
   assert.equal(await shared.getAttribute('title'), 'Also in Nightly')
   assert.deepEqual(
@@ -267,13 +267,13 @@ test('test library tree: suites as folders, tests as files', async (t) => {
   )
   // The chevron collapses and expands a folder inline.
   await btn('Collapse Checkout Smoke').click()
-  assert.equal(await rows('Add a notebook to the basket').count(), 0)
+  assert.equal(await rows('Demo · Add a notebook to the basket').count(), 0)
   await btn('Expand Checkout Smoke').click()
-  await rows('Add a notebook to the basket').waitFor()
+  await rows('Demo · Add a notebook to the basket').waitFor()
   // Searching expands the folders that hold matching tests.
   await btn('Collapse Checkout Smoke').click()
   await p.getByLabel('Search tests').fill('notebook')
-  await rows('Add a notebook to the basket').waitFor()
+  await rows('Demo · Add a notebook to the basket').waitFor()
   await folder('Nightly').waitFor({ state: 'detached' })
   await btn('Clear').click()
   await folder('Nightly').waitFor()
@@ -284,8 +284,8 @@ test('test library tree: suites as folders, tests as files', async (t) => {
   await p.getByRole('navigation', { name: 'Breadcrumb' }).getByText('Checkout Smoke').waitFor()
   await folder('Nightly').waitFor({ state: 'detached' })
   // Keyboard reorder moves a test within the suite.
-  await p.getByLabel('Reorder Add a notebook to the basket in Checkout Smoke').press('ArrowUp')
-  await p.getByText('Add a notebook to the basket moved to position 1 in Checkout Smoke').waitFor()
+  await p.getByLabel('Reorder Demo · Add a notebook to the basket in Checkout Smoke').press('ArrowUp')
+  await p.getByText('Demo · Add a notebook to the basket moved to position 1 in Checkout Smoke').waitFor()
   assert.deepEqual((await state()).suites.find((s) => s.id === smoke.id)!.tests, [basket, search])
   // Create a brand-new draft test inside the suite: it is added and opens in the editor.
   await btn('Add test to Checkout Smoke…').click()
@@ -308,11 +308,11 @@ test('test library tree: suites as folders, tests as files', async (t) => {
   await p.getByText('Coupon code removed from Checkout Smoke').waitFor()
   await p.locator('.tree-divider + .test-row, .tree-divider ~ .test-row').filter({ hasText: 'Coupon code' }).waitFor()
   // Drag a standalone test onto a folder to add it.
-  await rows('Check the empty basket').dragTo(folder('Nightly'))
-  await p.getByText('Check the empty basket added to Nightly').waitFor()
+  await rows('Demo · Check the empty basket').dragTo(folder('Nightly'))
+  await p.getByText('Demo · Check the empty basket added to Nightly').waitFor()
   assert.deepEqual((await state()).suites.find((s) => s.id === nightly.id)!.tests, [
     search,
-    id('Check the empty basket'),
+    id('Demo · Check the empty basket'),
   ])
   // Add an existing test from the inline add row.
   await btn('Add test to Nightly…').click()

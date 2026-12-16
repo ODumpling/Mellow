@@ -179,7 +179,7 @@ test('library lifecycle and saved filters', async (t) => {
     const run = await api('runs', { test: t.id, env: 'demo' })
     assert.equal(await finished(run.id), 'Passed')
     // A queued run of the test is cancelled when it is deleted.
-    const other = (await api('state')).tests.find((x: Test) => x.name === 'Check the empty basket')
+    const other = (await api('state')).tests.find((x: Test) => x.name === 'Demo · Check the empty basket')
     const busy = await api('runs', { test: other.id, env: 'demo' })
     await api('runs/' + busy.id + '/pause', {})
     const queued = await api('runs', { test: t.id, env: 'demo' })
@@ -237,7 +237,7 @@ test('library lifecycle and saved filters', async (t) => {
     await p.getByLabel('Tags', { exact: true }).fill('smoke, basket')
     await btn('Save').click()
     await row('Add a notebook').getByText('#basket').waitFor()
-    await row('Search the stationery shop').getByTitle('Rename').click()
+    await row('Demo · Search the stationery shop').getByTitle('Rename').click()
     await p.getByLabel('New name').fill('Catalogue search')
     await btn('Save').click()
     await row('Catalogue search').waitFor()

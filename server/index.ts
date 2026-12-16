@@ -1,7 +1,7 @@
 import Fastify from 'fastify'
 import files from '@fastify/static'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, unlinkSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { randomUUID as id } from 'node:crypto'
 import { z } from 'zod'
@@ -207,6 +207,17 @@ export async function start(
     )
   }
   const store = { put, get, all, remove, jobs, project: () => project }
+  /** Deletes screenshots no remaining run shows. Images are shared by every project's runs. */
+  function pruneImages(candidates: Set<string>) {
+    if (!candidates.size) return
+    for (const row of db.prepare("select data from items where kind='run'").all())
+      for (const frame of (JSON.parse(String(row.data)) as Run).frames ?? [])
+        if (frame.image) candidates.delete(frame.image)
+    for (const filename of candidates)
+      if (/^[a-f0-9]{64}\.jpg$/.test(filename)) rmSync(join(images, filename), { force: true })
+  }
+  // A new workspace, before the demo is added: its default project is the demo project.
+  const fresh = !db.prepare('SELECT 1 FROM items LIMIT 1').get()
   const workspaces = projects(
     app,
     store,
@@ -223,6 +234,16 @@ export async function start(
           : inspectorState
             ? 'Close the Show in browser window before switching projects'
             : undefined,
+    {
+      fresh,
+      active: (run) => jobs.has(run),
+      erased: async (envs, runs) => {
+        for (const env of envs) await vault.remove(env)
+        pruneImages(
+          new Set((runs as Run[]).flatMap((r) => (r.frames ?? []).flatMap((f) => f.image ?? []))),
+        )
+      },
+    },
   )
   // The browser and profile chosen in Settings, kept in the workspace.
   preferBrowser(
@@ -500,15 +521,10 @@ export async function start(
       if (jobs.has(key)) throw Error('Stop this run before deleting it')
       for (const frame of get<Run>('run', key).frames)
         if (frame.image) imagesToRemove.add(frame.image)
-      // Images are shared by every project's runs.
-      for (const row of db.prepare("select data from items where kind='run' and id<>?").all(key))
-        for (const frame of (JSON.parse(String(row.data)) as Run).frames)
-          if (frame.image) imagesToRemove.delete(frame.image)
     }
     remove(kind, key)
     if (kind === 'env') await vault.remove(key)
-    for (const filename of imagesToRemove)
-      if (/^[a-f0-9]{64}\.jpg$/.test(filename)) unlinkSync(join(images, filename))
+    pruneImages(imagesToRemove)
     return { ok: true }
   })
   const runTarget = z.object({
@@ -985,7 +1001,9 @@ export async function start(
     db.close()
   })
   origin = await app.listen({ port, host: '127.0.0.1' })
-  if (!all('init').length) {
+  // The demo lives in the default project, unless that was deleted.
+  const hasDemo = workspaces.has(DEFAULT_PROJECT)
+  if (hasDemo && !all('init').length) {
     put('init', { id: 'init' })
     for (const [name, extra] of examples.slice().reverse())
       put<Test>(
@@ -1009,6 +1027,7 @@ export async function start(
     ['demo', 'Demo · Staging'],
   ]) {
     // The demo environments belong to the default project.
+    if (!hasDemo) break
     const existing = anywhere<Env>('env', key, true)
     if (!existing || existing.url !== origin + '/' + key + '/')
       put('env', { id: key, name, url: origin + '/' + key + '/' }, DEFAULT_PROJECT)

@@ -367,7 +367,7 @@ test('drafts, immutable versions and concurrent edits', async (t) => {
     const library = (p: Awaited<ReturnType<typeof page>>) =>
       p.locator('aside').getByRole('button', { name: /^Tests/ })
     const p = await page()
-    const name = 'Check the empty basket'
+    const name = 'Demo · Check the empty basket'
     const base = (await api('state')).tests.find((x: Test) => x.name === name)
     await row(p, name).getByText('v1', { exact: false }).waitFor()
     await row(p, name).getByText(name).click()
@@ -417,7 +417,7 @@ test('drafts, immutable versions and concurrent edits', async (t) => {
     await conflict.getByLabel('Compare with').selectOption('saved')
     await conflict.getByText('Name:').waitFor()
     await conflict.getByRole('button', { name: 'Save as copy' }).click()
-    await p.getByText(/Saved as “Check the empty basket copy”/).waitFor()
+    await p.getByText(/Saved as “Demo · Check the empty basket copy”/).waitFor()
     await p.getByText('Unpublished draft').waitFor()
     assert.equal(await p.getByLabel('Test name').inputValue(), name + ' copy')
     const copy = (await api('state')).tests.find((x: Test) => x.name === name + ' copy')

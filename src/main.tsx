@@ -1938,7 +1938,13 @@ function App() {
                       <div className="settings-control">
                         <ProjectSettings
                           project={state.project}
-                          deletable={!!state.project && state.project.id !== 'default'}
+                          contents={{
+                            tests: state.tests.length,
+                            envs: state.envs.length,
+                            suites: state.suites.length,
+                            runs: state.runs.length,
+                          }}
+                          deletable={(state.projects?.length ?? 0) > 1}
                           disabled={lock}
                           onRename={async (name) => {
                             await api('projects/' + state.project!.id + '/rename', { name })

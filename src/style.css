@@ -2929,6 +2929,20 @@ kbd {
   color: var(--badge-rose-ink);
 }
 
+.project-delete h2 {
+  margin: 0;
+  font-size: 17px;
+  text-wrap: balance;
+}
+
+.overlay .project-delete p {
+  margin: 10px 0 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  text-wrap: pretty;
+}
+
 .settings-row .field input {
   width: 100%;
 }
