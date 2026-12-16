@@ -64,8 +64,10 @@ function setupUpdates({ stop, smoke }) {
       app.exit(0)
       return
     }
-    // No check runs once an update is ready, so an error is rarely about one; if it is, Restart must
-    // not stay on offer. Settings shows the first line; the console has the rest.
+    // Once ready (staged, on macOS) no check runs, so a later error is housekeeping, such as cache
+    // cleanup: the update still installs, so Restart stays. Settings shows the first line of
+    // others; the console has the rest.
+    if (status.state === 'ready') return
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
