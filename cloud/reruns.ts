@@ -10,7 +10,7 @@ import {
 import { redactTest } from '../server/redact.ts'
 import { HttpError } from './errors.ts'
 import { excerptLine, type BodyExcerpts } from '../src/model.ts'
-import { describeTarget, type Step } from '../src/definition.ts'
+import { describeStepTarget, type Step } from '../src/definition.ts'
 import type { Queryable } from './db.ts'
 import { effectiveHosts } from './environments.ts'
 import type { RunTarget } from './queue.ts'
@@ -289,9 +289,9 @@ export async function compareAttempts(
     b: view(rb),
     changes: diffInputs(inputsOf(ra), inputsOf(rb)),
     steps: alignSteps(ra.definition?.steps ?? [], rb.definition?.steps ?? []).map((s) => {
-      const target = describeTarget(s.target)
+      const target = describeStepTarget(s)
       const other = inA.has(s.id) ? inB.get(s.id) : undefined
-      const b = other && { action: other.action, target: describeTarget(other.target) }
+      const b = other && { action: other.action, target: describeStepTarget(other) }
       // A step missing from one version, so a null outcome there means absent, not "did not run".
       const onlyIn = !inA.has(s.id) ? 'b' : !inB.has(s.id) ? 'a' : undefined
       return {

@@ -129,7 +129,7 @@ test('validation rejects invalid definitions with a readable message', () => {
   // Element steps need a structured target at the current version; page steps need a path.
   bad({ ...ok, steps: [steps[0], { ...steps[1], target: 'Search' }] }, /Step 2/)
   bad({ ...ok, steps: [{ ...steps[0], target: { by: 'css', value: 'a' } }] }, /Step 1/)
-  bad({ ...ok, steps: [steps[0], { ...steps[1], action: 'Hover' }] }, /Step 2/)
+  bad({ ...ok, steps: [steps[0], { ...steps[1], action: 'Scroll' }] }, /Step 2/)
   bad({ ...ok, steps: [steps[0], { ...steps[1], id: steps[0].id }] }, /Step 2: Step IDs must be/)
   bad({ ...ok, steps: [{ ...steps[0], id: undefined }] }, /Step 1/)
   bad({ ...ok, schema: SCHEMA_VERSION + 1 }, /newer version of Mellow/)

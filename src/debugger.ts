@@ -4,8 +4,16 @@ import type { Frame, RequestInfo } from './model.ts'
 // Local debugger rules shared by the service and the dashboard. Browser-safe: no Node imports.
 // Breakpoints and Run to here are run (debug session) state, never part of the stored definition.
 
-/** Steps that act on the page. They can submit forms or trigger writes, so they may change data. */
-export const INTERACTIONS: readonly Action[] = ['Click', 'Fill', 'Select', 'Press']
+/** Steps that act on the page. They can submit forms or trigger writes, so they may change data.
+ * Hover only moves the pointer; a hover that sent a write in an earlier run is flagged by that. */
+export const INTERACTIONS: readonly Action[] = [
+  'Click',
+  'Fill',
+  'Select',
+  'Press',
+  'Upload file',
+  'Drag',
+]
 /** HTTP methods that do not change data by convention. Any other method may. */
 export const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS']
 
@@ -21,7 +29,7 @@ export type Previous = { frames: Pick<Frame, 'step'>[]; requests: RequestInfo[] 
 
 /**
  * Steps up to and including `through` that may change application data when executed again:
- * every Click, Fill, Select or Press step, plus any step that sent a request other than
+ * every Click, Fill, Select, Press, Upload file or Drag step, plus any step that sent a request other than
  * GET, HEAD or OPTIONS in an earlier run (matched by stable step ID). Disabled steps never
  * execute, so they are never a risk.
  */

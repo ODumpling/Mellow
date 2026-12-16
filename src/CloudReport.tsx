@@ -4,7 +4,7 @@ import { stepLinkHash, type CloudAttempt, type RunState } from './cloud'
 import type { CaseInfo } from './caseTypes'
 import { CaseDetails, itemLabel } from './CloudCases'
 import { outcome } from './checks'
-import { describeTarget } from './definition'
+import { describeStepTarget } from './definition'
 import type { Scope } from './evidence'
 import type { RequestInfo } from './model'
 import type { ReportIndex } from './report'
@@ -311,7 +311,7 @@ export function CloudReport({
           const f = index.frames[i]
           return {
             key: s.id ?? String(i),
-            name: i + 1 + '. ' + s.action + ' ' + describeTarget(s.target),
+            name: i + 1 + '. ' + s.action + ' ' + describeStepTarget(s),
             icon: !f ? (
               <CircleSlash aria-hidden />
             ) : f.skipped ? (
@@ -326,7 +326,7 @@ export function CloudReport({
             content: (
               <>
                 {i + 1}. {s.action}
-                <label>{describeTarget(s.target)}</label>
+                <label>{describeStepTarget(s)}</label>
                 {f?.expected !== undefined && (
                   <label className="outcome">{outcome(f.expected, f.actual ?? '')}</label>
                 )}
@@ -382,7 +382,7 @@ export function CloudReport({
           setup: scoped('setup'),
           teardown: scoped('teardown'),
           onOpen: (s) => void load(s),
-          labels: defined.map((s) => s.action + ' ' + describeTarget(s.target)),
+          labels: defined.map((s) => s.action + ' ' + describeStepTarget(s)),
         }}
       />
     </div>

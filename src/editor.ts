@@ -1,4 +1,4 @@
-import { describeTarget, type Step, type Test } from './definition.ts'
+import { describeFile, describeTarget, type Step, type Test } from './definition.ts'
 import { expectedRequest } from './checks.ts'
 
 // Editor rules shared by the dashboard and tests. Browser-safe: no Node imports.
@@ -24,6 +24,12 @@ export function describeStep(s: Step): string {
       return 'Select ' + quote(s.value.split('\n').join('”, “')) + ' in ' + t
     case 'Press':
       return 'Press ' + (s.value || 'a key') + ' in ' + t
+    case 'Hover':
+      return 'Hover over ' + t
+    case 'Upload file':
+      return s.file.name ? 'Upload ' + describeFile(s.file) + ' to ' + t : 'Upload a file to ' + t
+    case 'Drag':
+      return 'Drag ' + t + ' to ' + describeTarget(s.to)
     case 'Check text':
       return 'Check ' + t + ' shows ' + quote(s.value)
     case 'Check visible':

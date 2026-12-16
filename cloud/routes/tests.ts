@@ -115,14 +115,13 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
   app.put('/tests/:id/versions/:n', { preHandler: allow('tester') }, async (req, reply) => {
     const { id, n } = params.parse(req.params)
     // Keep ordinary uploads from schema 3 clients working after the case format bump, and
-    // schema 4 uploads after frame paths were added (schema 4 has none).
+    // schema 4 and 5 uploads after frame paths and the Hover, Upload file and Drag steps were
+    // added (neither has them).
     const raw = req.body
+    const sent = raw && typeof raw === 'object' && 'schema' in raw ? raw.schema : undefined
     const body = uploadedVersion.parse(
-      raw &&
-        typeof raw === 'object' &&
-        'schema' in raw &&
-        ((raw.schema === 3 && !('cases' in raw)) || raw.schema === 4)
-        ? upgrade(raw)
+      (sent === 3 && !('cases' in (raw as object))) || sent === 4 || sent === 5
+        ? upgrade(raw as object)
         : raw,
     )
     if (body.test !== id || body.number !== n)
@@ -174,15 +173,12 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
       )
       return { status: 'uploaded' as const, version: (await findVersion(tx, project, id, n))! }
     })
-    // A schema 4 client checks the acknowledged schema against its own; the stored version is
-    // the same definition upgraded.
+    // Schema 4 and 5 clients check the acknowledged schema against their own; the stored
+    // version is the same definition upgraded.
     const info = toInfo(result.version)
     return reply.code(result.status === 'uploaded' ? 201 : 200).send({
       status: result.status,
-      version:
-        raw && typeof raw === 'object' && 'schema' in raw && raw.schema === 4
-          ? { ...info, schema: 4 }
-          : info,
+      version: sent === 4 || sent === 5 ? { ...info, schema: sent } : info,
     })
   })
 }

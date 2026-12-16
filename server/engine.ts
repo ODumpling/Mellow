@@ -335,6 +335,39 @@ export async function perform(
     case 'Press':
       await el.press(value(), { timeout: left() })
       break
+    case 'Hover':
+      // Waits until the element is visible, stable and receives the pointer, then hovers it.
+      await el.hover({ timeout: left() })
+      break
+    case 'Upload file': {
+      const file = {
+        name: s.file.name,
+        mimeType: s.file.type ?? 'application/octet-stream',
+        buffer: Buffer.from(s.file.data, 'base64'),
+      }
+      // A file input (or its label) takes the file directly; any other element must open a
+      // file chooser when clicked.
+      const input = await el.evaluate((e) => {
+        const c = e instanceof HTMLLabelElement ? e.control : e
+        return c instanceof HTMLInputElement && c.type === 'file'
+      })
+      if (input) await el.setInputFiles(file, { timeout: left() })
+      else {
+        const chooser = p.waitForEvent('filechooser', { timeout: left() })
+        chooser.catch(() => {}) // the click may fail first
+        await el.click({ timeout: left() })
+        await (await chooser).setFiles(file, { timeout: left() })
+      }
+      break
+    }
+    case 'Drag': {
+      // The destination must match exactly one element too. Its frame path is its own.
+      const to = await find(p, s.to, left).catch((e) => {
+        throw Error('Drag destination: ' + (e as Error).message)
+      })
+      await el.dragTo(to, { timeout: left() })
+      break
+    }
     case 'Check visible': {
       const passed = await el.waitFor({ state: 'visible', timeout: left() }).then(
         () => true,
@@ -798,6 +831,8 @@ export async function record(
     else p = await page()
     // Room for the steps already in the test: a definition holds at most 200.
     const room = 200 - (from?.steps.length ?? 0)
+    // Steps already in `steps` before recording, which are never replaced.
+    const recorded = steps.length
     // Navigating while paused leaves the page somewhere the recorded steps never went:
     // the first step after resuming opens that page so the test replays from there.
     let moved = false
@@ -817,7 +852,19 @@ export async function record(
             const path = await framePath(frame).catch(() => undefined)
             if (!path || isPageStep(draft)) return
             draft = { ...draft, target: { ...draft.target, frame: path } }
+            // A drag recorded in a frame drops in that same frame.
+            if (draft.action === 'Drag') draft = { ...draft, to: { ...draft.to, frame: path } }
           }
+          // An upload whose chooser a click opened replaces that click's recorded step.
+          const last = steps.at(-1)
+          if (
+            draft.action === 'Upload file' &&
+            (data as { opened?: unknown }).opened === true &&
+            steps.length > recorded &&
+            last?.action === 'Click' &&
+            JSON.stringify(last.target) === JSON.stringify(draft.target)
+          )
+            steps.pop()
           if (moved)
             steps.push(
               createStep({

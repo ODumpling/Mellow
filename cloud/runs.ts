@@ -13,7 +13,7 @@ import {
 import { redactTest } from '../server/redact.ts'
 import { expandCases } from '../src/cases.ts'
 import {
-  describeTarget,
+  describeStepTarget,
   parseDefinition,
   variablesIn,
   type Definition,
@@ -555,7 +555,7 @@ export async function loadRun(
       steps: (caseInfo ? redactTest({ steps }, []).steps : steps).map((s) => ({
         id: s.id,
         action: s.action,
-        target: describeTarget(s.target),
+        target: describeStepTarget(s),
       })),
       attempts: own,
     }
