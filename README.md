@@ -153,7 +153,7 @@ Deleted tests are excluded from every future run.
 
 ### Suites
 
-A suite is a named, ordered list of published tests in the local workspace, like a cloud suite. On the **Suites** page, **New suite** creates one; add published tests from its menu, order them with the arrows, remove them, rename or delete the suite. Each member runs its latest published version with every included data-driven case. Unpublished drafts and archived tests cannot be added.
+A suite is a named, ordered list of published tests in the local workspace, like a cloud suite. On the **Tests** page, the **Suites** tab lists them and **New suite** creates one; add published tests from its menu, order them with the arrows, remove them, rename or delete the suite. Each member runs its latest published version with every included data-driven case. Unpublished drafts and archived tests cannot be added.
 
 **Run suite** queues every member on the selected environment as one suite run, in suite order, all or none: when a member cannot run (for example a case needs a missing variable), nothing is queued. The **Runs** page groups the suite run's results under one heading, such as `Suite Shop smoke · Demo · Fixed · 2 tests · 1 passed · 1 failed`, with **Cancel remaining** and **Retry failed tests**.
 

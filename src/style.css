@@ -727,6 +727,44 @@ h3 {
   margin-bottom: 16px;
 }
 
+.tests-tabs {
+  gap: 4px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tests-tabs button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--ink-muted);
+  padding: 8px 10px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+}
+
+.tests-tabs button:hover {
+  color: var(--ink);
+}
+
+.tests-tabs button[aria-selected='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
+.tests-tabs svg {
+  width: 16px;
+  height: 16px;
+}
+
+.tab-count {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
 .search {
   width: 300px;
   background: var(--surface);

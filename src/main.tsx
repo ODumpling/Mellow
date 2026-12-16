@@ -445,7 +445,8 @@ function App() {
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false),
     [sidebar, showSidebar] = useState(true),
-    [creating, createSuite] = useState(false)
+    [creating, createSuite] = useState(false),
+    [testsTab, showTestsTab] = useState<'Tests' | 'Suites'>('Tests')
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState(''),
     [secretEdits, editSecrets] = useState<SecretEdits>({})
@@ -894,8 +895,8 @@ function App() {
         <div className="sidebar-body">
           <small>Workspace</small>
           <div className="nav-group">
-            {(['Tests', 'Suites', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
-              const Icon = [FlaskConical, ListChecks, History, Globe2, Cloud, Settings][i]
+            {(['Tests', 'Runs', 'Environments', 'Cloud', 'Settings'] as const).map((name, i) => {
+              const Icon = [FlaskConical, History, Globe2, Cloud, Settings][i]
               return (
                 <button
                   disabled={lock}
@@ -1684,9 +1685,7 @@ function App() {
                     <h1>
                       {page === 'Tests'
                         ? 'Test library'
-                        : page === 'Suites'
-                          ? 'Suites'
-                          : page === 'Runs'
+                        : page === 'Runs'
                           ? 'Test runs'
                           : page === 'Cloud'
                             ? 'Cloud'
@@ -1696,10 +1695,10 @@ function App() {
                     </h1>
                     <p>
                       {page === 'Tests'
-                        ? 'Create, organise and run your browser tests.'
-                        : page === 'Suites'
+                        ? testsTab === 'Suites'
                           ? 'Run published tests together, in order, on the selected environment.'
-                          : page === 'Runs'
+                          : 'Create, organise and run your browser tests.'
+                        : page === 'Runs'
                           ? 'Review results and replay each step.'
                           : page === 'Cloud'
                             ? 'Share published versions through the cloud API.'
@@ -1709,11 +1708,11 @@ function App() {
                     </p>
                   </div>
                   <div className="grow" />
-                  {page === 'Tests' ? (
+                  {page === 'Tests' && testsTab === 'Tests' ? (
                     <button className="primary" onClick={() => openTest()}>
                       <Plus /> New test
                     </button>
-                  ) : page === 'Suites' ? (
+                  ) : page === 'Tests' ? (
                     <button className="primary" onClick={() => createSuite(true)}>
                       <Plus /> New suite
                     </button>
@@ -1868,7 +1867,27 @@ function App() {
                     </button>
                   </div>
                 )}
-                {page === 'Tests' ? (
+                {page === 'Tests' && (
+                  <div className="row tests-tabs" role="tablist" aria-label="Tests and suites">
+                    {(['Tests', 'Suites'] as const).map((tab) => {
+                      const Icon = tab === 'Tests' ? FlaskConical : ListChecks
+                      return (
+                        <button
+                          key={tab}
+                          role="tab"
+                          aria-selected={testsTab === tab}
+                          onClick={() => showTestsTab(tab)}
+                        >
+                          <Icon /> {tab}
+                          <span className="tab-count">
+                            {tab === 'Tests' ? library.size : state.suites.length}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+                {page === 'Tests' && testsTab === 'Tests' ? (
                   <Library
                     api={api}
                     tests={state.tests}
@@ -1888,7 +1907,7 @@ function App() {
                       await refresh()
                     }}
                   />
-                ) : page === 'Suites' ? (
+                ) : page === 'Tests' ? (
                   <Suites
                     api={api}
                     suites={state.suites}
@@ -2137,6 +2156,7 @@ function App() {
                   </div>
                 )}
                 {page === 'Tests' &&
+                  testsTab === 'Tests' &&
                   state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
                     <div className="tip">
                       <Activity />
