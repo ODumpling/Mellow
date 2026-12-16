@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { chromium } from 'playwright'
 import { start } from '../server/index.ts'
 import { SCHEMA_VERSION, createStep, type Test } from '../src/definition.ts'
 import type { Suite, Summary } from '../src/model.ts'
@@ -49,7 +50,7 @@ test('local suites: grouped runs, membership rules and deletion', async (t) => {
   }
 
   let suite: Suite
-  await t.test('create, rename and reorder a suite of published tests', async () => {
+  await t.test('create, rename and reorder a suite of tests', async () => {
     suite = await api('suites', { name: ' Smoke ', tests: [search.id, basket.id] })
     assert.equal(suite.name, 'Smoke')
     assert.deepEqual(suite.tests, [search.id, basket.id])
@@ -61,21 +62,41 @@ test('local suites: grouped runs, membership rules and deletion', async (t) => {
     )
   })
 
-  await t.test('only distinct, active, published tests can be members', async () => {
+  await t.test('only distinct, active tests can be members; drafts may join', async () => {
     const draft: Test = await api('tests', {
       schema: SCHEMA_VERSION,
       name: 'Draft only',
       steps: [createStep({ action: 'Open', target: '.', value: '' })],
     })
-    const refused = await call('suites/' + suite.id, { name: 'x', tests: [draft.id] })
-    assert.equal(refused.status, 400)
-    assert.match(refused.body.message, /Publish Draft only before adding it/)
+    assert.equal(draft.published, undefined)
+    // An unpublished draft joins a suite, and a test may be in several suites.
+    const drafts: Suite = await api('suites', { name: 'Drafts', tests: [draft.id, search.id] })
+    assert.deepEqual(drafts.tests, [draft.id, search.id])
+    const run = await api('suites/' + drafts.id + '/run', { env: 'fixed' })
+    const runs = await finished(run.suite.run)
+    assert.deepEqual(
+      runs.map((r) => [r.test.id, r.draft, r.published, r.status, r.suite!.size]),
+      [
+        [draft.id, true, undefined, 'Passed', 2],
+        [search.id, undefined, 1, 'Passed', 2],
+      ],
+    )
+    await api('suites/' + drafts.id, undefined, 'DELETE')
+    // Archived tests, duplicates, unknown tests and blank names are refused.
+    await api('tests/' + draft.id + '/archive', {})
+    const archived = await call('suites/' + suite.id, { name: 'x', tests: [draft.id] })
+    assert.equal(archived.status, 400)
+    assert.match(archived.body.message, /Restore Draft only before adding it/)
     const twice = await call('suites', { name: 'x', tests: [search.id, search.id] })
     assert.match(twice.body.message, /each test once/)
     const unknown = await call('suites', { name: 'x', tests: ['nope'] })
     assert.match(unknown.body.message, /no longer exists/)
     const unnamed = await call('suites', { name: ' ', tests: [] })
     assert.match(unnamed.body.message, /Enter a suite name/)
+    assert.deepEqual(
+      (await state()).suites.map((s) => s.id),
+      [suite.id],
+    )
   })
 
   let staging: Summary[], fixed: Summary[]
@@ -193,4 +214,120 @@ test('local suites: grouped runs, membership rules and deletion', async (t) => {
     assert.ok(after.runs.some((r) => r.suite?.id === suite.id))
     assert.equal((await call('suites/' + suite.id + '/run', { env: 'demo' })).status, 400)
   })
+})
+
+test('test library tree: suites as folders, tests as files', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mellow-tree-'))
+  const { app, origin } = await start(0, dir)
+  const browser = await chromium.launch()
+  t.after(async () => {
+    await browser.close()
+    await app.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const api = async (path: string, body?: unknown, method = body ? 'POST' : 'GET') => {
+    const r = await fetch(origin + '/api/' + path, {
+      method,
+      headers: { 'x-mellow': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: JSON.stringify(body),
+    })
+    const json = (await r.json()) as any
+    assert.equal(r.status, 200, JSON.stringify(json))
+    return json
+  }
+  const state = async () =>
+    (await api('state')) as { tests: Test[]; runs: Summary[]; suites: Suite[] }
+  const { tests } = await state()
+  const id = (name: string) => tests.find((x) => x.name === name)!.id
+  const search = id('Search the stationery shop')
+  const basket = id('Add a notebook to the basket')
+  const smoke: Suite = await api('suites', { name: 'Checkout Smoke', tests: [search, basket] })
+  const nightly: Suite = await api('suites', { name: 'Nightly', tests: [search] })
+
+  const p = await browser.newPage()
+  p.setDefaultTimeout(7500)
+  const errors: string[] = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  const btn = (name: string) => p.getByRole('button', { name, exact: true })
+  const folder = (name: string) => p.locator('.folder-row').filter({ hasText: name })
+  const rows = (name: string) => p.locator('.test-row').filter({ hasText: name })
+  await p.goto(origin)
+  // Suites list first as open folders; tests in no suite are standalone files at the root.
+  await folder('Checkout Smoke').waitFor()
+  await p.getByText('Standalone tests').waitFor()
+  assert.equal(await rows('Search the stationery shop').count(), 2)
+  assert.equal(await rows('Check the empty basket').count(), 1)
+  // A test in several suites says so, naming the others.
+  const shared = rows('Search the stationery shop').first().locator('.pill.shared')
+  assert.equal(await shared.textContent(), ' 2 suites')
+  assert.equal(await shared.getAttribute('title'), 'Also in Nightly')
+  assert.deepEqual(
+    await p.locator('.test-row.nested .order').allTextContents(),
+    ['01', '02', '01'],
+  )
+  // The chevron collapses and expands a folder inline.
+  await btn('Collapse Checkout Smoke').click()
+  assert.equal(await rows('Add a notebook to the basket').count(), 0)
+  await btn('Expand Checkout Smoke').click()
+  await rows('Add a notebook to the basket').waitFor()
+  // Searching expands the folders that hold matching tests.
+  await btn('Collapse Checkout Smoke').click()
+  await p.getByLabel('Search tests').fill('notebook')
+  await rows('Add a notebook to the basket').waitFor()
+  await folder('Nightly').waitFor({ state: 'detached' })
+  await btn('Clear').click()
+  await folder('Nightly').waitFor()
+  await btn('Expand Checkout Smoke').click()
+
+  // The folder name opens the suite with a breadcrumb; its tests open in the editor.
+  await btn('Checkout Smoke').click()
+  await p.getByRole('navigation', { name: 'Breadcrumb' }).getByText('Checkout Smoke').waitFor()
+  await folder('Nightly').waitFor({ state: 'detached' })
+  // Keyboard reorder moves a test within the suite.
+  await p.getByLabel('Reorder Add a notebook to the basket in Checkout Smoke').press('ArrowUp')
+  await p.getByText('Add a notebook to the basket moved to position 1 in Checkout Smoke').waitFor()
+  assert.deepEqual((await state()).suites.find((s) => s.id === smoke.id)!.tests, [basket, search])
+  // Create a brand-new draft test inside the suite: it is added and opens in the editor.
+  await btn('Add test to Checkout Smoke…').click()
+  await p.getByLabel('Find or name a test for Checkout Smoke').fill('Coupon code')
+  await btn('New test “Coupon code”').click()
+  await p.getByText('Unpublished draft').waitFor()
+  assert.equal(await p.getByLabel('Test name').inputValue(), 'Coupon code')
+  const coupon = (await state()).tests.find((x) => x.name === 'Coupon code')!
+  assert.equal(coupon.published, undefined)
+  assert.deepEqual((await state()).suites.find((s) => s.id === smoke.id)!.tests, [
+    basket,
+    search,
+    coupon.id,
+  ])
+  await p.locator('aside').getByRole('button', { name: /^Tests/ }).click()
+  await btn('Test library').click()
+  await rows('Coupon code').locator('.pill.draft').waitFor()
+  // Remove from a suite unlinks it: the test stays in the library at the root.
+  await rows('Coupon code').getByTitle('Remove from suite').click()
+  await p.getByText('Coupon code removed from Checkout Smoke').waitFor()
+  await p.locator('.tree-divider + .test-row, .tree-divider ~ .test-row').filter({ hasText: 'Coupon code' }).waitFor()
+  // Drag a standalone test onto a folder to add it.
+  await rows('Check the empty basket').dragTo(folder('Nightly'))
+  await p.getByText('Check the empty basket added to Nightly').waitFor()
+  assert.deepEqual((await state()).suites.find((s) => s.id === nightly.id)!.tests, [
+    search,
+    id('Check the empty basket'),
+  ])
+  // Add an existing test from the inline add row.
+  await btn('Add test to Nightly…').click()
+  await p.getByLabel('Find or name a test for Nightly').fill('Coupon')
+  await p.getByRole('list', { name: 'Tests to add to Nightly' }).getByRole('button').click()
+  await p.getByText('Coupon code added to Nightly').waitFor()
+  // The archive view lists archived tests flat, without suites.
+  await btn('Archived (0)').click()
+  await p.getByText('No archived tests found').waitFor()
+  assert.equal(await p.locator('.folder-row').count(), 0)
+  await btn('Archived (0)').click()
+  // Deleting a suite keeps its tests.
+  await folder('Nightly').getByTitle('Delete suite').click()
+  await p.getByRole('dialog').getByRole('button', { name: 'Delete suite' }).click()
+  await folder('Nightly').waitFor({ state: 'detached' })
+  await rows('Coupon code').waitFor()
+  assert.deepEqual(errors, [])
 })

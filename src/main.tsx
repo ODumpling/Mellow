@@ -44,7 +44,7 @@ import {
   Settings,
   Sun,
   Moon,
-  ListChecks,
+  FolderPlus,
   FileText,
   Upload,
   Move,
@@ -104,7 +104,7 @@ import { reportIndex, type ReportIndex, type Evidence } from './report'
 import { ms } from './RequestPanel'
 import { ReportPanes } from './ReportView'
 import { Library } from './Library'
-import { Suites, suiteCounts } from './Suites'
+import { suiteCounts } from './Suites'
 import { CaseEditor } from './CaseEditor'
 import { expandCases, includedIds } from './cases'
 import { groupRuns, latestRun } from './filters'
@@ -450,8 +450,7 @@ function App() {
     [rec, setRec] = useState(false),
     [busy, wait] = useState(false),
     [sidebar, showSidebar] = useState(true),
-    [creating, createSuite] = useState(false),
-    [testsTab, showTestsTab] = useState<'Tests' | 'Suites'>('Tests')
+    [creating, createSuite] = useState(false)
   const [environment, configure] = useState<Env>(),
     [vars, setVars] = useState(''),
     [secretEdits, editSecrets] = useState<SecretEdits>({})
@@ -1719,9 +1718,7 @@ function App() {
                     </h1>
                     <p>
                       {page === 'Tests'
-                        ? testsTab === 'Suites'
-                          ? 'Run published tests together, in order, on the selected environment.'
-                          : 'Create, organise and run your browser tests.'
+                        ? 'Create, organise and run your browser tests. Suites group tests to run together.'
                         : page === 'Runs'
                           ? 'Review results and replay each step.'
                           : page === 'Cloud'
@@ -1732,14 +1729,15 @@ function App() {
                     </p>
                   </div>
                   <div className="grow" />
-                  {page === 'Tests' && testsTab === 'Tests' ? (
-                    <button className="primary" onClick={() => openTest()}>
-                      <Plus /> New test
-                    </button>
-                  ) : page === 'Tests' ? (
-                    <button className="primary" onClick={() => createSuite(true)}>
-                      <Plus /> New suite
-                    </button>
+                  {page === 'Tests' ? (
+                    <div className="row heading-actions">
+                      <button onClick={() => createSuite(true)}>
+                        <FolderPlus /> New suite
+                      </button>
+                      <button className="primary" onClick={() => openTest()}>
+                        <Plus /> New test
+                      </button>
+                    </div>
                   ) : page === 'Environments' ? (
                     <button
                       className="primary"
@@ -1891,31 +1889,13 @@ function App() {
                     </button>
                   </div>
                 )}
-                {page === 'Tests' && (
-                  <div className="row tests-tabs" role="group" aria-label="Tests and suites">
-                    {(['Tests', 'Suites'] as const).map((tab) => {
-                      const Icon = tab === 'Tests' ? FlaskConical : ListChecks
-                      return (
-                        <button
-                          key={tab}
-                          aria-pressed={testsTab === tab}
-                          onClick={() => showTestsTab(tab)}
-                        >
-                          <Icon /> {tab}
-                          <span className="tab-count">
-                            {tab === 'Tests' ? library.size : state.suites.length}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-                {page === 'Tests' && testsTab === 'Tests' ? (
+                {page === 'Tests' ? (
                   <Library
                     api={api}
                     tests={state.tests}
+                    suites={state.suites}
                     runs={state.runs}
-                    env={selected?.id}
+                    env={selected}
                     guard={guard}
                     refresh={async () => void (await refresh())}
                     open={openTest}
@@ -1929,23 +1909,13 @@ function App() {
                       navigate('Runs')
                       await refresh()
                     }}
-                  />
-                ) : page === 'Tests' ? (
-                  <Suites
-                    api={api}
-                    suites={state.suites}
-                    tests={state.tests}
-                    runs={state.runs}
-                    env={selected}
-                    guard={guard}
-                    refresh={async () => void (await refresh())}
-                    run={async (s) => {
+                    runSuite={async (s) => {
                       await api('suites/' + s.id + '/run', { env: selected.id })
                       navigate('Runs')
                       await refresh()
                     }}
-                    create={creating}
-                    onCreate={() => createSuite(false)}
+                    creatingSuite={creating}
+                    onCreateSuite={() => createSuite(false)}
                   />
                 ) : page === 'Cloud' ? (
                   <CloudPage
@@ -2203,7 +2173,6 @@ function App() {
                   </div>
                 )}
                 {page === 'Tests' &&
-                  testsTab === 'Tests' &&
                   state.envs.some((e) => e.id === selected?.id && e.id === 'demo') && (
                     <div className="tip">
                       <Activity />

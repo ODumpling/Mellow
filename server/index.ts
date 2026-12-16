@@ -715,7 +715,8 @@ export async function start(
     const owner = project
     return enqueue(await prepare(runRequest.parse(req.body)), owner)
   })
-  // A suite run: each member's latest published version, every included case, in suite order.
+  // A suite run: each member's latest published version (or its draft until first published), every
+  // included case, in suite order.
   // Nothing is queued unless every member can run.
   suiteRoutes(app, store, async (tests, env, suite) => {
     const owner = project

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { resolve } from 'node:path'
+import { chromium } from 'playwright'
 import { startCloud } from '../cloud/server.ts'
 import type { FetchLike } from '../cloud/integrations.ts'
 import { SCHEMA_VERSION, createStep } from '../src/definition.ts'
@@ -553,4 +554,127 @@ test('Cloud Web App serving, auth sign-up, API tokens, and GitHub & Azure DevOps
         outbound.some((c) => c.url.includes('/_apis/test/runs')),
     )
   })
+})
+
+test('Cloud Web tests & suites tree: folders, files, drag, pins and breadcrumbs', async (t) => {
+  const cloud = await startCloud({
+    webDir: resolve('dist'),
+    integrationKey: 'test-integration-encryption-key-1234',
+    evidence: { retentionEveryMs: 0 },
+  })
+  const browser = await chromium.launch()
+  t.after(async () => {
+    await browser.close()
+    await cloud.close()
+  })
+  async function api(path: string, token: string, body?: unknown, method?: string) {
+    const res = await fetch(cloud.url + path, {
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
+      headers: {
+        authorization: 'Bearer ' + token,
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const text = await res.text()
+    assert.ok(res.ok, text)
+    return text ? JSON.parse(text) : undefined
+  }
+  const signUp = await fetch(cloud.url + '/v1/sign-up', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Tree Tester',
+      email: 'tree@acme.example',
+      password: 'super-secret-password',
+      projectName: 'Tree',
+    }),
+  })
+  const { token } = (await signUp.json()) as { token: string }
+  const publish = (test: string, name: string, number: number) =>
+    api('/v1/tests/' + test + '/versions/' + number, token, {
+      schema: SCHEMA_VERSION,
+      name,
+      steps: [createStep({ action: 'Open', target: '.', value: '' })],
+      test,
+      number,
+      summary: 'v' + number,
+      created: Date.now(),
+      revision: number,
+    }, 'PUT')
+  await publish('checkout', 'Checkout flow', 1)
+  await publish('checkout', 'Checkout flow', 2)
+  await publish('login', 'Login', 1)
+  await publish('search', 'Search catalogue', 1)
+  const smoke = await api('/v1/suites', token, {
+    name: 'Checkout Smoke',
+    tests: [{ test: 'checkout' }, { test: 'login', version: 1 }],
+  })
+  await api('/v1/suites', token, { name: 'Nightly', tests: [{ test: 'checkout' }] })
+  const members = async () =>
+    ((await api('/v1/suites/' + smoke.id, token)) as { tests: unknown[] }).tests
+
+  const p = await browser.newPage()
+  p.setDefaultTimeout(7500)
+  const errors: string[] = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  await p.goto(cloud.url + '/login')
+  await p.evaluate((tok) => localStorage.setItem('mellow.cloud.token', tok), token)
+  await p.goto(cloud.url + '/tests')
+  const btn = (name: string) => p.getByRole('button', { name, exact: true })
+  const folder = (name: string) => p.locator('tr.cw-folder').filter({ hasText: name })
+  const file = (name: string) => p.locator('tr.cw-file').filter({ hasText: name })
+  // No tabs: suites are folders with their tests inside, and unsuited tests stand alone.
+  await folder('Checkout Smoke').waitFor()
+  assert.equal(await p.getByRole('button', { name: /^Suites/ }).count(), 0)
+  await p.getByText('Standalone tests').waitFor()
+  assert.equal(await file('Checkout flow').count(), 2)
+  assert.equal(await file('Search catalogue').count(), 1)
+  assert.equal(
+    await file('Checkout flow').first().locator('.cw-pill.shared').getAttribute('title'),
+    'Also in Nightly',
+  )
+  // Pinned versions show, and can be changed inline.
+  assert.equal(await p.getByLabel('Version of Login in Checkout Smoke').inputValue(), '1')
+  await p.getByLabel('Version of Checkout flow in Checkout Smoke').selectOption('1')
+  await p.getByText('"Checkout flow" in Checkout Smoke now runs v1').waitFor()
+  assert.deepEqual(await members(), [
+    { test: 'checkout', version: 1 },
+    { test: 'login', version: 1 },
+  ])
+  // Collapse and expand inline.
+  await btn('Collapse Nightly').click()
+  assert.equal(await file('Checkout flow').count(), 1)
+  await btn('Expand Nightly').click()
+  assert.equal(await file('Checkout flow').count(), 2)
+  // Drag a standalone test onto a folder.
+  await file('Search catalogue').dragTo(folder('Checkout Smoke'))
+  await p.getByText('Added "Search catalogue" to Checkout Smoke').waitFor()
+  assert.equal((await members()).length, 3)
+  // Breadcrumb drill-in; keyboard reorder and remove inside the suite.
+  await btn('Checkout Smoke').click()
+  await p.getByRole('navigation', { name: 'Breadcrumb' }).waitFor()
+  await folder('Nightly').waitFor({ state: 'detached' })
+  await p.getByLabel('Reorder Search catalogue in Checkout Smoke').press('ArrowUp')
+  await p.getByText('Moved "Search catalogue" to position 2 in Checkout Smoke').waitFor()
+  assert.deepEqual(await members(), [
+    { test: 'checkout', version: 1 },
+    { test: 'search' },
+    { test: 'login', version: 1 },
+  ])
+  await btn('Remove Login from Checkout Smoke').click()
+  await p.getByText('Removed "Login" from Checkout Smoke').waitFor()
+  // Inspect a member's pinned version.
+  await file('Checkout flow').getByRole('button', { name: 'Checkout flow', exact: true }).click()
+  await p.getByRole('heading', { name: 'Checkout flow · v1' }).waitFor()
+  await btn('Close').click()
+  await p.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button').click()
+  // Login is in no suite now: it stands alone with its version history.
+  await btn('Show versions of Login').click()
+  await btn('View steps').waitFor()
+  // Search narrows folders and files.
+  await p.getByLabel('Search tests and suites').fill('login')
+  await folder('Checkout Smoke').waitFor({ state: 'detached' })
+  await file('Login').waitFor()
+  assert.deepEqual(errors, [])
 })
