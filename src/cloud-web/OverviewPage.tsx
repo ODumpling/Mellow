@@ -140,7 +140,7 @@ export function OverviewPage({
           <div className="cw-empty">
             <Layers size={24} />
             <h3>No runs yet</h3>
-            <p>Publish a test from Mellow Desktop or launch a run against a cloud environment.</p>
+            <p>Publish a test from Vesper Desktop or launch a run against a cloud environment.</p>
             <button type="button" className="primary" onClick={() => onNavigate('runs')}>
               <Play size={14} /> Start your first run
             </button>

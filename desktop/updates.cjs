@@ -22,11 +22,11 @@ function setupUpdates({ stop, smoke }) {
   const tell = (message, detail) =>
     dialog.showMessageBox({ type: 'info', message, detail, buttons: ['OK'] })
   autoUpdater.on('update-available', (info) => {
-    if (manual) tell('Downloading Mellow ' + info.version, 'You can keep working meanwhile.')
+    if (manual) tell('Downloading Vesper ' + info.version, 'You can keep working meanwhile.')
     manual = false
   })
   autoUpdater.on('update-not-available', () => {
-    if (manual) tell('Mellow is up to date', 'Version ' + app.getVersion() + ' is the latest.')
+    if (manual) tell('Vesper is up to date', 'Version ' + app.getVersion() + ' is the latest.')
     manual = false
   })
   autoUpdater.on('error', (e) => {
@@ -40,8 +40,8 @@ function setupUpdates({ stop, smoke }) {
     offered = info.version
     const { response } = await dialog.showMessageBox({
       type: 'info',
-      message: 'Mellow ' + info.version + ' is ready to install',
-      detail: 'Restart now, or it installs the next time Mellow quits.',
+      message: 'Vesper ' + info.version + ' is ready to install',
+      detail: 'Restart now, or it installs the next time Vesper quits.',
       buttons: ['Restart now', 'Later'],
       defaultId: 0,
       cancelId: 1,

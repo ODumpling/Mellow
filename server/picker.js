@@ -15,7 +15,7 @@
   hover.className = 'hover'
   hover.hidden = true
   overlay.root.append(style, hover)
-  overlay.message('Mellow · Click an element to pick it')
+  overlay.message('Vesper · Click an element to pick it')
   let hovered
   const drawHover = () => {
     hover.hidden = !hovered

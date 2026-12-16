@@ -218,7 +218,7 @@ export function CloudPage({
           onSubmit={(e) => {
             e.preventDefault()
             const hash = '#' + (shared.split('#')[1] ?? '')
-            if (!parseStepLink(hash)) return setProblem('This is not a Mellow step link')
+            if (!parseStepLink(hash)) return setProblem('This is not a Vesper step link')
             // The app reloads at the link (main.tsx), where the cloud checks this member's access.
             location.hash = hash
           }}
