@@ -68,7 +68,7 @@ async function serve(t: { after(fn: () => unknown): void }, pages: Record<string
 // drag list; the same widgets inside a named frame.
 const widgets = `<div id="menu"><button id="more">More</button></div>
 <div id="attach"><button id="tools">Tools</button></div>
-<div id="docs"><button id="files">Files</button></div><input type="file" id="doc" hidden>
+<div id="docs"><button id="files">Files</button></div><input type="file" id="doc" hidden><label for="doc" hidden>Doc file</label><p id="docOut"></p>
 <label>Avatar <input type="file" id="avatar"></label><p id="avatarOut"></p>
 <input type="file" id="hidden" hidden><button id="pick">Choose photo</button><p id="pickOut"></p>
 <ul><li draggable="true" id="a">Apple</li><li draggable="true" id="b">Pear</li></ul>
@@ -78,7 +78,8 @@ more.onmouseenter=()=>{if(!document.getElementById('sub'))menu.insertAdjacentHTM
 files.onmouseenter=()=>{if(!document.getElementById('docl'))docs.insertAdjacentHTML('beforeend','<label id="docl" for="doc">Document</label>')}
 tools.onmouseenter=()=>{if(!document.getElementById('extra'))tools.insertAdjacentHTML('beforeend','<span> menu</span>');if(!document.getElementById('extra'))attach.insertAdjacentHTML('beforeend','<label id="extra">Extra <input type="file" id="ex"></label>')}
 const read=(input,out)=>input.onchange=async()=>{const f=input.files[0];out.textContent=f.name+' '+f.size+' '+(await f.text())}
-read(avatar,avatarOut);read(hidden,pickOut)
+read(avatar,avatarOut);read(hidden,pickOut);read(doc,docOut)
+doc.addEventListener('change',()=>files.remove())
 pick.onclick=()=>hidden.click()
 let dragging
 for(const li of document.querySelectorAll('li'))li.ondragstart=e=>{dragging=li;e.dataTransfer.setData('text/plain',li.id)}
@@ -265,7 +266,8 @@ test('a page that shows an uploaded file back never puts its text in evidence', 
   const dir = mkdtempSync(join(tmpdir(), 'mellow-gestures-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   // The first line is longer than a check result quotes.
-  const notes = fileOf(MARK + ' ' + 'long '.repeat(45) + '\nsecond line of notes', 'notes.txt')
+  const first = MARK + ' ' + 'long '.repeat(45)
+  const notes = fileOf(first + '\nsecond line of notes', 'notes.txt')
   const run: Run = {
     id: 'r1',
     test: {
@@ -279,6 +281,12 @@ test('a page that shows an uploaded file back never puts its text in evidence', 
           target: { by: 'label', value: 'Notes' },
           value: '',
           file: notes,
+        }),
+        // A literal expectation that repeats the file text is redacted too.
+        createStep({
+          action: 'Check text',
+          target: { by: 'css', value: '#out' },
+          value: first.trim(),
         }),
         createStep({
           action: 'Check text',
@@ -297,15 +305,17 @@ test('a page that shows an uploaded file back never puts its text in evidence', 
     requests: [],
   }
   const saved: string[] = []
-  await execute(run, {}, dir, () => saved.push(JSON.stringify(run)))
+  // Evidence only: the definition holds the expectation as written.
+  await execute(run, {}, dir, () => saved.push(JSON.stringify({ ...run, test: undefined })))
   assert.equal(run.status, 'Failed')
-  assert.match(run.frames[2].actual!, /\[redacted\]/)
+  assert.match(run.frames[2].expected!, /\[redacted\]/)
+  assert.match(run.frames[3].actual!, /\[redacted\]/)
   for (const s of saved) {
     assert.ok(!s.includes(MARK), 'no saved run shows the file text')
     assert.ok(!s.includes('second line of notes'))
   }
   // The screenshot masks the preview or is withheld.
-  assert.ok(run.frames[2].image || run.frames[2].imageWithheld)
+  assert.ok(run.frames[3].image || run.frames[3].imageWithheld)
 })
 
 test('Hover, Upload file and Drag steps take no case value', () => {
@@ -367,7 +377,7 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       .getByLabel('Extra')
       .first()
       .setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
-    // Hovering Files reveals a label for a separate hidden file input.
+    // Hovering Files reveals one of two labels for a hidden file input; choosing removes Files.
     await page.getByRole('button', { name: 'Files' }).first().hover()
     const [doc] = await Promise.all([
       page.waitForEvent('filechooser'),
@@ -418,7 +428,8 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       ['Hover', role('button', 'Tools'), ''],
       ['Upload file', { by: 'label', value: 'Extra' }, 'x.txt'],
       ['Hover', role('button', 'Files'), ''],
-      ['Upload file', { by: 'label', value: 'Document' }, 'doc.txt'],
+      // The input has two labels: the one clicked is the target.
+      ['Upload file', { by: 'text', value: 'Document' }, 'doc.txt'],
       ['Upload file', { by: 'label', value: 'Avatar' }, 'design.txt'],
       ['Upload file', role('button', 'Choose photo'), 'photo.png'],
       ['Drag', { by: 'text', value: 'Pear' }, role('region', 'Fruit bowl')],
@@ -437,6 +448,7 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
   for (const s of d.steps) await perform(p, s, url)
   assert.equal(await p.locator('#said').innerText(), 'Archived')
   await shows(p.locator('#pickOut'), 'photo.png 5 photo')
+  await shows(p.locator('#docOut'), 'doc.txt 3 doc')
   assert.equal(await p.frameLocator('iframe').locator('#bowl').innerText(), 'Bowl: Apple')
   await shows(p.frameLocator('iframe').locator('#avatarOut'), 'inner.txt 5 inner')
 })

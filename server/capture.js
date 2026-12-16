@@ -144,8 +144,8 @@
     attributes: true,
     attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-expanded', 'aria-hidden'],
   })
-  /** Records the hovers that revealed `el`, outermost first, and forgets them. */
-  function hoverFor(el) {
+  /** Targets of the hovers that revealed `el`, outermost first; forgets them. */
+  function hoversFor(el) {
     const needed = new Set()
     const reveals = (h, x) => h.revealed.some((r) => r.contains(x) && !r.contains(h.el))
     for (let more = [el]; more.length;) {
@@ -153,11 +153,15 @@
       found.forEach((h) => needed.add(h))
       more = found.map((h) => h.el)
     }
-    for (const h of hovers.filter((h) => needed.has(h)))
-      if (h.el.isConnected && visible(h.el))
-        window.mellowStep({ action: 'Hover', target: h.target, value: '' })
+    const targets = hovers
+      .filter((h) => needed.has(h) && h.el.isConnected && visible(h.el))
+      .map((h) => h.target)
     hovers = hovers.filter((h) => !needed.has(h))
+    return targets
   }
+  const hover = (targets) =>
+    targets.forEach((target) => window.mellowStep({ action: 'Hover', target, value: '' }))
+  const hoverFor = (el) => hover(hoversFor(el))
 
   // A page script that opens a file chooser from a click (e.g. a styled button calling a hidden
   // input's click()): the upload is recorded on that button, replacing its recorded click.
@@ -198,10 +202,13 @@
     // What the tester used: the opener's click already recorded the hovers that revealed it.
     const used = via ? undefined : label?.input === el ? label.el : el
     opener = label = undefined
-    const target = via ?? targetOf(el)
+    // An input with several labels has no single label name: use the label the tester clicked.
+    const target = via ?? targetOf(used !== el && el.labels.length > 1 ? used : el)
+    // Taken now: the page may remove what revealed the trigger once a file is chosen.
+    const revealed = used ? hoversFor(used) : []
     const file = await read(el.files[0])
     if (!file) return
-    if (used) hoverFor(used)
+    hover(revealed)
     window.mellowStep({ action: 'Upload file', target, value: '', file, opened: !!via })
   }
 
