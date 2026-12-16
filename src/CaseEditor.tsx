@@ -90,9 +90,9 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
   <div className="case-head">
    <div className="case-summary">
     <span role="img" className={'case-dot'+(ready?' ready':'')} aria-label={ready?'Ready to run':'Needs attention'} title={ready?'Ready to run':'Needs attention'}/>
-    <span className="case-sentence">Running for <strong>{all?scope.length+' '+(scope.length===1?'case':'cases'):scope.length+' of '+dataset.rows.length+' cases'}</strong></span>
-    <input className="case-name" aria-label="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
+    <input className="case-name" aria-label="Dataset name" placeholder="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
     <span className="case-pill">{version}</span>
+    {!all && <span className="case-sentence">{scope.length} of {dataset.rows.length} included</span>}
    </div>
    <div className="case-switch" role="group" aria-label="Case editor view">
     <button aria-pressed={!flow} onClick={()=>{setFlow(false);setFilter(undefined)}}><Table2/> Cases · {dataset.rows.length}</button>
@@ -113,7 +113,7 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
       })}>Detach</button>
      </div>}
     </div>
-    <button disabled={!scope.includes(active)} onClick={()=>onRun([active],true)}><Bug/> Debug one</button>
+    {flow && <button disabled={!scope.includes(active)} onClick={()=>onRun([active],true)}><Bug/> Debug one</button>}
     {ids.length>0 && <button onClick={()=>onRun(ids,false)}>Run selected ({ids.length})</button>}
     <button className="primary" disabled={!scope.length || !ready} onClick={()=>onRun(scope,false)}><Play/> Run all included ({scope.length})</button>
    </div>
