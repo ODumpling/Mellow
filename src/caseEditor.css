@@ -10,7 +10,8 @@
 .case-dot {width:9px;height:9px;border-radius:50%;flex:none;background:var(--badge-amber-ink);box-shadow:0 0 0 3px var(--badge-amber-bg)}
 .case-dot.ready {background:var(--focus-ring);box-shadow:0 0 0 3px var(--focus-glow)}
 .case-sentence {font-size:12.5px;color:var(--ink-muted);white-space:nowrap}
-.case-summary .case-name {field-sizing:content;width:auto;min-width:6ch;max-width:min(260px,100%);flex:0 1 auto;margin-left:-4px;padding:3px 6px;font-size:15px;font-weight:650;color:var(--ink-strong);box-shadow:none;border-color:transparent;background:transparent}
+.case-summary .case-name {field-sizing:content;width:auto;min-width:6ch;max-width:min(260px,100%);flex:0 1 auto;margin-left:-4px;padding:3px 6px;font-size:15px;font-weight:650;color:var(--ink-strong);box-shadow:none;border-color:transparent;background:var(--surface-hover)}
+.case-summary .case-name:placeholder-shown {border-color:var(--border)}
 .case-summary .case-name:hover:not(:disabled) {border-color:var(--border)}
 .case-summary .case-name:focus {border-color:var(--focus-ring)}
 .case-pill {font-size:11.5px;font-weight:600;line-height:18px;padding:1px 8px;border-radius:999px;background:var(--badge-neutral-bg);color:var(--badge-neutral-ink);white-space:nowrap}
@@ -56,9 +57,12 @@
 /* Cases view: grid beside a live preview of the active case */
 .case-workspace {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:16px;align-items:start;min-width:0}
 .case-workspace > * {min-width:0}
-.case-workspace > .case-preview {position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}
+.case-workspace > .case-preview {position:sticky;top:calc(var(--topbar-height) + 12px);max-height:calc(100vh - var(--topbar-height) - 24px);overflow-y:auto}
+/* Keep the active case's Run and Debug in view while its steps scroll */
+.case-workspace > .case-preview .cp-head {position:sticky;top:-14px;z-index:1;margin:-14px -14px -8px;padding:14px 14px 8px;background:var(--surface-subtle);border-radius:var(--radius-lg) var(--radius-lg) 0 0}
 @media (max-width:960px){
  .case-workspace {grid-template-columns:minmax(0,1fr)}
+ .case-workspace > .case-preview .cp-head {position:static;margin:0;padding:0;background:none}
  .case-workspace > .case-preview {position:static;max-height:none;overflow:visible}
 }
 

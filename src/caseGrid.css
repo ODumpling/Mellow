@@ -84,6 +84,11 @@
   gap: 6px 12px;
   color: var(--ink-secondary);
 }
+.cg-status small,
+.cg thead .cg-type {
+  margin: 0;
+  padding: 0;
+}
 .cg-status select {
   padding-block: 3px;
   font-size: 12.5px;
@@ -225,7 +230,8 @@
   width: 16px;
   height: 16px;
 }
-.cg tbody tr:is(:hover, :focus-within, [aria-current]) :is(.cg-mode-toggle, .cg-delete),
+.cg tbody tr:is(:hover, :focus-within) :is(.cg-mode-toggle, .cg-delete),
+.cg tbody tr[aria-current] .cg-delete,
 .cg-cell .cg-mode-toggle:focus-visible,
 .cg td .cg-delete:focus-visible,
 .cg-dialog .cg-mode-toggle {
@@ -238,7 +244,6 @@
   }
 }
 .cg thead .cg-type {
-  display: inline;
   color: var(--ink-muted);
 }
 .cg-cell .cg-mode.chosen {

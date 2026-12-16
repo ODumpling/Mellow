@@ -90,7 +90,7 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
   <div className="case-head">
    <div className="case-summary">
     <span role="img" className={'case-dot'+(ready?' ready':'')} aria-label={ready?'Ready to run':'Needs attention'} title={ready?'Ready to run':'Needs attention'}/>
-    <input className="case-name" aria-label="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
+    <input className="case-name" aria-label="Dataset name" placeholder="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
     <span className="case-pill">{version}</span>
     {!all && <span className="case-sentence">{scope.length} of {dataset.rows.length} included</span>}
    </div>

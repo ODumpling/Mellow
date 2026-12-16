@@ -1194,7 +1194,7 @@ export function CaseGrid({
           {!visible.length && <div className="cg-empty">No cases match this filter.</div>}
         </div>
       )}
-      {!empty && (
+      {(!empty || included) && (
         <div className="cg-bar cg-status">
           <label className="cg-inline" title="Included cases are saved as this test’s coverage">
             Coverage
