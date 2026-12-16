@@ -139,15 +139,14 @@ async function enterFrames(p: Page, t: Target, left: () => number, wait: boolean
         cap(name) + ' matches ' + n + ' frames. Make the frame more specific or repair it.',
       )
     // A lazy frame far from the viewport has no document yet: bring it near to load it.
-    if (wait)
-      await el
-        .evaluate(
-          (e) =>
-            (e as HTMLIFrameElement).loading === 'lazy' && e.scrollIntoView({ block: 'nearest' }),
-          undefined,
-          { timeout: left() },
-        )
-        .catch(() => {})
+    await el
+      .evaluate(
+        (e) =>
+          (e as HTMLIFrameElement).loading === 'lazy' && e.scrollIntoView({ block: 'nearest' }),
+        undefined,
+        { timeout: left() },
+      )
+      .catch(() => {})
     root = el.contentFrame()
   }
 }
@@ -853,6 +852,16 @@ export async function record(
 }
 
 /**
+ * `work`'s result, or undefined when it fails or takes longer than `ms`. Evaluating in a frame
+ * that has no document yet (e.g. a lazy frame far from the viewport) waits until it has one.
+ */
+const within = <T>(work: Promise<T>, ms = 500) =>
+  Promise.race([
+    work.catch(() => undefined),
+    new Promise<undefined>((done) => setTimeout(done, ms)),
+  ])
+
+/**
  * In-page scripts, in every frame. highlight.js draws target overlays; picker.js and capture.js
  * need locator.js.
  */
@@ -862,7 +871,7 @@ async function pageScripts(p: Page, names: string[]) {
     const source = readFileSync(script(name), 'utf8')
     await p.evaluate(source)
     // A child frame that is still loading or goes away gets the script from addInitScript.
-    for (const f of p.frames().slice(1)) await f.evaluate(source).catch(() => {})
+    for (const f of p.frames().slice(1)) await within(f.evaluate(source))
   }
 }
 
@@ -895,13 +904,17 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
     })
     const own = frames[at]
     if (!own) throw Error('Frame element not found in its parent')
-    // Matched as the runner matches: whole name or title, or src containing the pattern.
+    // Matched as the runner matches: whole name or title, or src containing the pattern. The
+    // pattern must match this frame itself, and no other.
+    const matches = (x: (typeof frames)[number], key: 'name' | 'title' | 'src', v: string) =>
+      key === 'src' ? x.src.includes(v) : x[key] === v
     const unique = (key: 'name' | 'title' | 'src', v: string) =>
-      frames.filter((x) => (key === 'src' ? x.src.includes(v) : x[key] === v)).length === 1
+      matches(own, key, v) && frames.filter((x) => matches(x, key, v)).length === 1
     // Without query or fragment. Same-origin absolute sources keep only their path, so they match
     // in every environment.
-    // Only web addresses: a data: or other source may embed the frame's whole content.
-    let src = /^(https?:\/\/|[^:]*$)/i.test(own.src.trim())
+    // Only web addresses: a data: or other source may embed the frame's whole content, and a
+    // scheme-relative one may carry credentials.
+    let src = /^(https?:\/\/|(?!\/\/)[^:]*$)/i.test(own.src.trim())
       ? own.src.trim().replace(/[?#].*$/s, '')
       : ''
     try {
@@ -935,14 +948,18 @@ export async function showTarget(p: Page, t: Target | undefined, name?: string) 
     await pageScripts(p, ['highlight.js'])
   // Each frame draws its own overlay: clear them all, then draw in the target's frame.
   for (const f of p.frames())
-    await f.evaluate(() => (window as Overlay).mellowHighlight?.highlight([])).catch(() => {})
+    await within(f.evaluate(() => (window as Overlay).mellowHighlight?.highlight([])))
   if (!t) return 0
-  const shown = await reachFrame(p, t, () => 1, false).then(
-    () =>
-      locate(p, t).evaluateAll(
-        (els, text) => (window as Overlay).mellowHighlight!.highlight(els, text),
-        name,
-      ),
+  const shown = await reachFrame(p, t, () => 1000, false).then(
+    async () =>
+      // A frame scrolled into view to load gets a moment to do so.
+      (await within(
+        locate(p, t).evaluateAll(
+          (els, text) => (window as Overlay).mellowHighlight!.highlight(els, text),
+          name,
+        ),
+        timeouts.step,
+      )) ?? 0,
     () => 0,
   )
   // Nothing matched: the page's banner says so.

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { execute, perform, record, timeouts } from '../server/engine.ts'
+import { execute, framePath, perform, record, showTarget, timeouts } from '../server/engine.ts'
 import { start } from '../server/index.ts'
 import { bootCloud } from '../cloud/testing.ts'
 import { dbBackend } from '../cloud/dbbackend.ts'
@@ -263,6 +263,35 @@ lines" src="/a"></iframe>
   await perform(p, steps[0], url)
   for (const s of [steps[1], steps[3]]) await perform(p, s, url)
   assert.equal(await p.frameLocator('iframe[name=later]').getByRole('button').innerText(), 'Done')
+  // Show in browser loads a lazy frame to highlight its target.
+  const fresh = await browser.newPage()
+  await fresh.goto(url)
+  assert.equal(await showTarget(fresh, steps[3].target as Target, 'Step 3'), 1)
+})
+
+test('a src pattern is saved only when it matches its own frame and carries no credentials', async (t) => {
+  const other = await serve(t, { '/x': 'X', '/c': 'C' })
+  const host = other.slice('http://'.length, -1)
+  const url = await serve(t, {
+    '/': `<iframe src="HTTP://${host}/x"></iframe><iframe src="http://${host}/x"></iframe>
+<iframe src="//user@${host}/c"></iframe>`,
+  })
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const p = await browser.newPage()
+  await p.goto(url)
+  const paths = await Promise.all(
+    p
+      .mainFrame()
+      .childFrames()
+      .map((f) => framePath(f)),
+  )
+  assert.deepEqual(paths, [
+    // Normalised, this frame's src would only match its sibling.
+    [{ by: 'index', value: '0' }],
+    [{ by: 'src', value: 'http://' + host + '/x' }],
+    [{ by: 'index', value: '2' }],
+  ])
 })
 
 /** Dark pixels in a JPEG, decoded by Chromium. */
@@ -481,6 +510,7 @@ test('demo checkout: record in its frame, publish, run locally and in the cloud,
     body: { ...published, test: 'older', schema: 4, steps: published.steps.slice(0, 1) },
   })
   assert.ok([200, 201].includes(old.status), JSON.stringify(old.body))
+  assert.equal(old.body.version.schema, 4, 'acknowledged in the schema the client sent')
   const put = await cloud.call('/v1/tests/' + draft.id + '/versions/1', {
     method: 'PUT',
     body: published,
