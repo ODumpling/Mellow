@@ -858,11 +858,33 @@ export async function record(
     const room = 200 - (from?.steps.length ?? 0)
     // Steps already in `steps` before recording, which are never replaced.
     const recorded = steps.length
+    // Sync pause state into every frame so the right-click evaluation menu yields to the native
+    // browser context menu while paused.
+    let paused = !!ctrl.paused
+    const syncFramePaused = (f: PageFrame) =>
+      void f
+        .evaluate((x) => {
+          ;(window as unknown as { __mellowPaused?: boolean }).__mellowPaused = x
+        }, paused)
+        .catch(() => {})
+    const syncPaused = () => {
+      for (const f of p.frames()) syncFramePaused(f)
+    }
+    Object.defineProperty(ctrl, 'paused', {
+      configurable: true,
+      enumerable: true,
+      get: () => paused,
+      set: (v: boolean) => {
+        paused = !!v
+        syncPaused()
+      },
+    })
     // Navigating while paused leaves the page somewhere the recorded steps never went:
     // the first step after resuming opens that page so the test replays from there.
     let moved = false
     p.on('framenavigated', (f) => {
       if (f === p.mainFrame() && ctrl.paused) moved = true
+      syncFramePaused(f)
     })
     // Steps from child frames wait for their frame path; the queue keeps them in event order.
     let queue = Promise.resolve()
@@ -873,7 +895,13 @@ export async function record(
           const parsed = stepDraft.safeParse(data)
           if (!parsed.success) return
           let draft = parsed.data
-          if (frame !== p.mainFrame()) {
+          if (draft.action === 'Check URL') {
+            draft = {
+              action: 'Check URL',
+              target: relative(p.mainFrame().url(), ctrl.base),
+              value: '',
+            }
+          } else if (frame !== p.mainFrame()) {
             const path = await framePath(frame).catch(() => undefined)
             if (!path || isPageStep(draft)) return
             draft = { ...draft, target: { ...draft.target, frame: path } }
@@ -911,10 +939,12 @@ export async function record(
       // Leave it before capturing so that change is not recorded as a new step.
       await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.())
       await pageScripts(p, ['locator.js', 'capture.js'])
+      syncPaused()
     } else {
       await p.addInitScript({ path: script('locator.js') })
       await p.addInitScript({ path: script('capture.js') })
       await p.goto(url, { waitUntil: 'domcontentloaded', timeout: timeouts.navigation })
+      syncPaused()
     }
     return browser
   } catch (e) {

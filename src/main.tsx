@@ -1227,7 +1227,7 @@ function App() {
                     : rec && state.paused
                       ? 'Paused. Explore freely: nothing is captured until you resume.'
                       : rec
-                        ? 'Interact with the Chromium window. Finish recording to insert captured clicks, fields and selections' +
+                        ? 'Interact with the browser window, or right-click any element to add an evaluation. Finish recording to insert captured clicks, fields and selections' +
                           (placeAt === undefined
                             ? '.'
                             : placeAt
