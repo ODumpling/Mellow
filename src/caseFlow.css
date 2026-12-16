@@ -232,3 +232,32 @@
     gap: 0;
   }
 }
+.cf-cases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.case-flow .cf-case {
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: var(--badge-neutral-bg);
+  border: 1px solid transparent;
+  box-shadow: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.case-flow .cf-case:hover {
+  border-color: var(--border-strong);
+}
+.case-flow .cf-case.cf-case-on {
+  color: var(--route);
+  background: var(--badge-blue-bg);
+  border-color: var(--focus-ring);
+}

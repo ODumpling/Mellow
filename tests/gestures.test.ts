@@ -318,23 +318,36 @@ test('a page that shows an uploaded file back never puts its text in evidence', 
   assert.ok(run.frames[3].image || run.frames[3].imageWithheld)
 })
 
-test('Hover, Upload file and Drag steps take no case value', () => {
-  const steps = [
-    createStep({ action: 'Open', target: '.', value: '' }),
-    createStep({ action: 'Hover', target: { by: 'text', value: 'More' }, value: '' }),
-  ]
-  const cases = {
-    dataset: {
-      id: 'd1',
-      name: 'Menus',
-      revision: 1,
-      columns: [{ id: 'c1', name: 'Menu', type: 'text' }],
-      rows: [{ id: 'r1', label: 'One', cells: { c1: { value: 'x' } } }],
-    },
-    bindings: { [steps[1].id]: { columnId: 'c1' } },
-    splits: [],
-    assignments: {},
+test('Upload file takes no case value, while Click/Hover/Drag bind their target text', () => {
+  const open = createStep({ action: 'Open', target: '.', value: '' })
+  const click = createStep({ action: 'Click', target: { by: 'text', value: '{{name}}' }, value: '' })
+  const hover = createStep({ action: 'Hover', target: { by: 'text', value: 'More' }, value: '' })
+  const upload = createStep({
+    action: 'Upload file',
+    target: { by: 'label', value: 'Attachment' },
+    value: '',
+    file: { name: 'a.txt', type: 'text/plain', size: 1, data: 'YQ==' },
+  })
+  const dataset = {
+    id: 'd1',
+    name: 'Items',
+    revision: 1,
+    columns: [{ id: 'c1', name: 'Item', type: 'text' as const }],
+    rows: [{ id: 'r1', label: 'One', cells: { c1: { value: 'Linen notebook' } } }],
   }
+  const expanded = expandCases({
+    schema: SCHEMA_VERSION,
+    name: 'T',
+    steps: [open, click, hover],
+    cases: {
+      dataset,
+      bindings: { [click.id]: { columnId: 'c1' }, [hover.id]: { columnId: 'c1' } },
+      splits: [],
+      assignments: {},
+    },
+  })
+  assert.deepEqual(expanded[0].test.steps[1].target, { by: 'text', value: 'Linen notebook' })
+  assert.deepEqual(expanded[0].test.steps[2].target, { by: 'text', value: 'Linen notebook' })
   assert.throws(
     () =>
       expandCases({
@@ -343,10 +356,15 @@ test('Hover, Upload file and Drag steps take no case value', () => {
         name: 'T',
         version: 1,
         updated: 0,
-        steps,
-        cases,
+        steps: [open, upload],
+        cases: {
+          dataset,
+          bindings: { [upload.id]: { columnId: 'c1' } },
+          splits: [],
+          assignments: {},
+        },
       } as never),
-    /Remove the value binding from Hover/,
+    /Remove the value binding from Upload file/,
   )
 })
 

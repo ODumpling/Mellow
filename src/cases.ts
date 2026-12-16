@@ -42,7 +42,7 @@ function validateStructure(t:CaseTable,steps:Step[]){
  for(const [id,b] of Object.entries(t.bindings)){
    const s=stepById.get(id)
    if(!s || !t.dataset.columns.some(c=>c.id===b.columnId)) throw Error('A binding refers to a removed step or column')
-   if(['Click','Check visible','Hover','Upload file','Drag'].includes(s.action)) throw Error('Remove the value binding from '+s.action)
+   if(s.action==='Upload file') throw Error('Remove the value binding from '+s.action)
  }
  const ids=includedIds(t)
  for(const split of t.splits){
@@ -57,6 +57,10 @@ function validateStructure(t:CaseTable,steps:Step[]){
  unique(ids,'included case ID')
  if(!ids.length || ids.some(id=>!t.dataset.rows.some(r=>r.id===id))) throw Error('Choose at least one existing case')
 }
+export const targetBindActions=['Click','Check visible','Hover','Drag'] as const
+export function applyTargetBinding(current:string,value:string){
+ return /\{\{[^}]+\}\}/.test(current)?current.replace(/\{\{[^}]+\}\}/g,()=>value):value
+}
 function bind(s:Step,c:Column,v:string|null):Step[] {
  if(v===null){
    if(!['Fill','Select','Press'].includes(s.action)) throw Error('Only an input step can be omitted')
@@ -64,9 +68,15 @@ function bind(s:Step,c:Column,v:string|null):Step[] {
  }
  if(!v && s.action!=='Fill' && s.action!=='Check value') throw Error('Enter a value for '+s.action)
  const url=s.action==='Open'||s.action==='Check URL'
- const template=!url && !['Check count','Check request'].includes(s.action)
+ const targetBind=(targetBindActions as readonly string[]).includes(s.action)
+ const template=!url && !targetBind && !['Check count','Check request'].includes(s.action)
  if(!template && c.type==='reference') throw Error('Environment references cannot be used in '+s.action)
- const parsed=step.safeParse(url ? {...s,target:v} : {...s,value:template && c.type!=='reference'?literal(v):v})
+ const next=url
+   ? {...s,target:v}
+   : targetBind && typeof s.target!=='string'
+     ? {...s,target:{...s.target,value:applyTargetBinding(s.target.value,v)}}
+     : {...s,value:template && c.type!=='reference'?literal(v):v}
+ const parsed=step.safeParse(next)
  if(!parsed.success) throw Error(parsed.error.issues[0].message)
  return [parsed.data]
 }

@@ -1,10 +1,12 @@
-﻿import {useEffect,useState} from 'react'
-import {Bug, GitFork, ListPlus, Play, Table2} from 'lucide-react'
+﻿import {useEffect,useRef,useState} from 'react'
+import {Bug, ChevronDown, GitFork, Info, ListPlus, Play, Table2, TriangleExclamationPoint} from 'lucide-react'
 import {CaseFlow} from './CaseFlow'
 import {CaseGrid} from './CaseGrid'
-import {adoptRevision,expandCases,includedIds,listChanges,validateDataset} from './cases'
+import {CasePreview} from './CasePreview'
+import {adoptRevision,includedIds,listChanges,validateDataset} from './cases'
+import {getCaseReadiness,type ReadinessIssue} from './caseReadiness'
 import type {CaseTable,Dataset} from './caseTypes'
-import {newStepId,type Step,type Test} from './definition'
+import {isCheck,newStepId,type Step,type Test} from './definition'
 import type {Env} from './model'
 import './caseEditor.css'
 
@@ -26,6 +28,16 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
  const [message,setMessage]=useState('')
  const [busy,setBusy]=useState(false)
  const [review,setReview]=useState(false)
+ const [menu,setMenu]=useState(false)
+ const menuRef=useRef<HTMLDivElement>(null)
+ useEffect(()=>{
+   if(!menu) return
+   const down=(e:MouseEvent)=>{if(!menuRef.current?.contains(e.target as Node)) setMenu(false)}
+   const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenu(false);menuRef.current?.querySelector<HTMLButtonElement>('.case-menu-toggle')?.focus()}}
+   document.addEventListener('mousedown',down)
+   document.addEventListener('keydown',key)
+   return ()=>{document.removeEventListener('mousedown',down);document.removeEventListener('keydown',key)}
+ },[menu])
  const t=draft.cases
  const dataset=t?.dataset
  const saved=lists.find(l=>l.id===dataset?.id)
@@ -34,7 +46,7 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
  }
  useEffect(()=>{void refresh()},[dataset?.id])
  function start(data:Dataset={id:newStepId(),name:'Cases',revision:0,columns:[{id:newStepId(),name:'Input',type:'text'}],rows:[]}){
-   setFlow(false);setSelection([]);setFilter(undefined);setMessage('');setReview(false)
+   setFlow(false);setSelection([]);setFilter(undefined);setMessage('');setReview(false);setMenu(false)
    onActive(data.rows[0]?.id??'')
    onChange({dataset:data,bindings:{},splits:[],assignments:{}})
  }
@@ -51,8 +63,11 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
  const scope=includedIds(t)
  const ids=selection.filter(id=>scope.includes(id))
  const newer=saved && saved.revision>dataset.revision
- let issue=''
- try {expandCases(draft,{timeZone:zone})}catch(e){issue=(e as Error).message}
+ const {blocking,tips}=getCaseReadiness(draft,zone)
+ const ready=!blocking.length
+ const version=dataset.revision?'Pinned v'+dataset.revision:'Test only'
+ const all=scope.length===dataset.rows.length
+ const effectiveActive=dataset.rows.some(r=>r.id===active)?active:(dataset.rows[0]?.id??'')
  async function share(data:Dataset,table:CaseTable){
    setBusy(true); setMessage('')
    try{
@@ -62,22 +77,55 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
     await refresh()
    }catch(e){setMessage((e as Error).message);await refresh()}finally{setBusy(false)}
  }
+ function act(fn:()=>void){setMenu(false);fn()}
+ function fix(issue:ReadinessIssue){
+   const target=issue.target
+   if(!target) return
+   setFlow(target.view==='flow')
+   if(target.caseId) onActive(target.caseId)
+   if(target.filterIds) setFilter(target.filterIds)
+ }
+ const notes=ready?tips:blocking
  return <fieldset disabled={busy} className="case-editor">
-  <div className="row case-head">
-   <ListPlus/><strong>Run for each</strong>
-   <input aria-label="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
-   <span>{dataset.revision?'Pinned v'+dataset.revision:'Test only'}</span>
-   <div className="grow"/>
-   <button onClick={()=>void refresh()}>Check for updates</button>
-   {newer ? <button onClick={()=>setReview(!review)}>Review v{saved.revision}</button>:
-   <button disabled={!!saved && JSON.stringify(dataset)===JSON.stringify(saved)} onClick={()=>void share(dataset,t)}>{dataset.revision?'Save new list version':'Save to workspace'}</button>}
-   {dataset.revision>0 && <button onClick={()=>void share({...dataset,id:newStepId(),revision:0,name:dataset.name+' copy'},t)}>Save as copy</button>}
-   <button onClick={()=>{
-     if(t.splits.length || Object.keys(t.bindings).length) {setMessage('Remove outcome splits and unbind steps in Flow before detaching the list.');return}
-     if(confirm('Remove cases from this draft? Saved workspace lists will remain available.')) onChange(undefined)
-   }}>Detach</button>
+  <div className="case-head">
+   <div className="case-summary">
+    <span role="img" className={'case-dot'+(ready?' ready':'')} aria-label={ready?'Ready to run':'Needs attention'} title={ready?'Ready to run':'Needs attention'}/>
+    <span className="case-sentence">Running for <strong>{all?scope.length+' '+(scope.length===1?'case':'cases'):scope.length+' of '+dataset.rows.length+' cases'}</strong></span>
+    <input className="case-name" aria-label="Dataset name" value={dataset.name} maxLength={150} onChange={e=>onChange({...t,dataset:{...dataset,name:e.target.value}})}/>
+    <span className="case-pill">{version}</span>
+   </div>
+   <div className="case-switch" role="group" aria-label="Case editor view">
+    <button aria-pressed={!flow} onClick={()=>{setFlow(false);setFilter(undefined)}}><Table2/> Cases · {dataset.rows.length}</button>
+    <button aria-pressed={flow} onClick={()=>setFlow(true)}><GitFork/> Flow</button>
+   </div>
+   <div className="case-actions">
+    {newer && <button className="case-review-toggle" aria-expanded={review} onClick={()=>setReview(!review)}>Review v{saved.revision}</button>}
+    <div className="case-menu-wrap" ref={menuRef}>
+     <button className="case-menu-toggle" aria-haspopup="menu" aria-expanded={menu} onClick={()=>setMenu(!menu)}>List <ChevronDown/></button>
+     {menu && <div className="case-menu" role="menu" aria-label="List">
+      <p className="case-menu-meta">{dataset.name} · {version} · Preview {zone}</p>
+      <button role="menuitem" onClick={()=>act(()=>void refresh())}>Check for updates</button>
+      {!newer && <button role="menuitem" disabled={!!saved && JSON.stringify(dataset)===JSON.stringify(saved)} onClick={()=>act(()=>void share(dataset,t))}>{dataset.revision?'Save new list version':'Save to workspace'}</button>}
+      {dataset.revision>0 && <button role="menuitem" onClick={()=>act(()=>void share({...dataset,id:newStepId(),revision:0,name:dataset.name+' copy'},t))}>Save as copy</button>}
+      <button role="menuitem" className="case-menu-danger" onClick={()=>act(()=>{
+        if(t.splits.length || Object.keys(t.bindings).length) {setMessage('Remove outcome splits and unbind steps in Flow before detaching the list.');return}
+        if(confirm('Remove cases from this draft? Saved workspace lists will remain available.')) onChange(undefined)
+      })}>Detach</button>
+     </div>}
+    </div>
+    <button disabled={!scope.includes(active)} onClick={()=>onRun([active],true)}><Bug/> Debug one</button>
+    {ids.length>0 && <button onClick={()=>onRun(ids,false)}>Run selected ({ids.length})</button>}
+    <button className="primary" disabled={!scope.length || !ready} onClick={()=>onRun(scope,false)}><Play/> Run all included ({scope.length})</button>
+   </div>
   </div>
   {message && <p role="alert" className="stop">{message}</p>}
+  {notes.length>0 && <section className={'case-callout'+(ready?' tip':'')} role={ready?'note':'status'} aria-label={ready?'Tips':'Before you run'}>
+   {ready?<Info/>:<TriangleExclamationPoint/>}
+   <ul>{notes.map(n=><li key={n.id}>
+    <span>{n.message}</span>
+    {n.actionLabel && n.target && <button onClick={()=>fix(n)}>{n.actionLabel}</button>}
+   </li>)}</ul>
+  </section>}
   {review && newer && <section className="case-review">
     <strong>Replace this draft’s list with {saved.name} v{saved.revision}?</strong>
     <p>Local list edits will be replaced. Existing case assignments stay linked by ID. Review new rows before running.</p>
@@ -87,18 +135,32 @@ export function CaseEditor({draft,env,active,onActive,api,onChange,onEdit,onRun}
       setReview(false);setFilter(undefined);setSelection([])
     }}>Use this revision</button>
   </section>}
-  <div className="row case-nav">
-   <button aria-pressed={!flow} onClick={()=>{setFlow(false);setFilter(undefined)}}><Table2/> Cases · {dataset.rows.length}</button>
-   <button aria-pressed={flow} onClick={()=>setFlow(true)}><GitFork/> Flow</button>
-   <div className="grow"/>
-   <span>Preview · {zone}</span>
-   <button disabled={!scope.includes(active)} onClick={()=>onRun([active],true)}><Bug/> Debug one</button>
-   <button disabled={!ids.length} onClick={()=>onRun(ids,false)}>Run selected ({ids.length})</button>
-   <button className="primary" disabled={!scope.length || !!issue} onClick={()=>onRun(scope,false)}><Play/> Run all included ({scope.length})</button>
-  </div>
+  <div className="case-body">
   {flow?<CaseFlow table={t} steps={draft.steps} onChange={onChange} active={active} onActive={onActive} onEdit={onEdit}
     onCases={ids=>{setFilter(ids);setFlow(false)}} timeZone={zone}/>:
-    <CaseGrid key={filter?.join(',')??'all'} table={t} onChange={onChange} selected={ids} onSelect={setSelection} active={active} onActive={onActive} variables={Object.keys(env?.variables??{})} timeZone={zone} initialIds={filter}/>}
-  {issue && <p role="status" className="case-issue">{issue}</p>}
+    <div className="case-workspace">
+     <CaseGrid key={filter?.join(',')??'all'} table={t} steps={draft.steps} onChange={onChange} selected={ids} onSelect={setSelection} active={active} onActive={onActive} variables={Object.keys(env?.variables??{})} timeZone={zone} initialIds={filter}/>
+     <CasePreview draft={draft} caseId={effectiveActive} timeZone={zone} onEdit={onEdit} onRun={onRun}/>
+    </div>}
+  </div>
  </fieldset>
+}
+
+/** Compact Case badges for a step in the Test steps list: its bound column and the path it belongs to. */
+export function CaseChips({table,step,active}:{table:CaseTable;step:Step;active:string}){
+ const binding=table.bindings[step.id]
+ const column=binding&&table.dataset.columns.find(c=>c.id===binding.columnId)
+ const split=table.splits.find(sp=>sp.paths.some(p=>p.stepIds.includes(step.id)))
+ const path=split?.paths.find(p=>p.stepIds.includes(step.id))
+ if(!binding&&!path)return null
+ const row=table.dataset.rows.find(r=>r.id===active)
+ const chosen=split&&row?table.assignments[row.id]?.[split.id]:undefined
+ const offroute=!!(path&&row&&chosen&&chosen!==path.id)
+ return <>
+  {binding&&(column
+   ?<span className="chip case-chip-bind" title={'Bound to column '+column.name}>{(isCheck(step.action)?'Expect: ':['Click','Hover','Drag'].includes(step.action)?'Target: ':'Input: ')+column.name}</span>
+   :<span className="chip case-chip-warn" title="The bound column was removed">Missing column</span>)}
+  {split&&path&&<span className={'chip case-chip-path'+(offroute?' case-chip-offroute':'')}
+   title={offroute&&row?'Not on route for '+row.label+' · '+split.name+' · '+path.name:split.name+' · '+path.name}>Path: {path.name}</span>}
+ </>
 }

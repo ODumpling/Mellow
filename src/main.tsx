@@ -105,7 +105,7 @@ import { ms } from './RequestPanel'
 import { ReportPanes } from './ReportView'
 import { Library } from './Library'
 import { suiteCounts } from './Suites'
-import { CaseEditor } from './CaseEditor'
+import { CaseEditor, CaseChips } from './CaseEditor'
 import { expandCases, includedIds } from './cases'
 import { groupRuns, latestRun } from './filters'
 import { DraftBar, Versions, useAutosave } from './Publish'
@@ -1351,6 +1351,7 @@ function App() {
                           <p className="sentence">
                             {s.disabled && <span className="chip">Disabled · skipped</span>}
                             <span>{describeStep(s)}</span>
+                            {draft.cases && <CaseChips table={draft.cases} step={s} active={activeId} />}
                           </p>
                           <button
                             className="handle"
