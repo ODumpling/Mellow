@@ -57,12 +57,12 @@
 /* Cases view: grid beside a live preview of the active case */
 .case-workspace {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:16px;align-items:start;min-width:0}
 .case-workspace > * {min-width:0}
-.case-workspace > .case-preview {position:sticky;top:calc(var(--topbar-height) + 12px);max-height:calc(100vh - var(--topbar-height) - 24px);overflow-y:auto}
-/* Keep the active case's Run and Debug in view while its steps scroll */
-.case-workspace > .case-preview .cp-head {position:sticky;top:-14px;z-index:1;margin:-14px -14px -8px;padding:14px 14px 8px;background:var(--surface-subtle);border-radius:var(--radius-lg) var(--radius-lg) 0 0}
+.case-workspace > .case-preview {position:sticky;top:calc(var(--topbar-height) + 12px);max-height:calc(100vh - var(--topbar-height) - 24px);overflow:hidden}
+/* Only the body scrolls, so the active case's Run and Debug stay in view */
+.case-workspace > .case-preview .cp-body {min-height:0;overflow-y:auto;margin:-2px -14px;padding:2px 14px}
 @media (max-width:960px){
  .case-workspace {grid-template-columns:minmax(0,1fr)}
- .case-workspace > .case-preview .cp-head {position:static;margin:0;padding:0;background:none}
+ .case-workspace > .case-preview .cp-body {overflow:visible;margin:0;padding:0}
  .case-workspace > .case-preview {position:static;max-height:none;overflow:visible}
 }
 

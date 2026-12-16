@@ -16,6 +16,7 @@
 .cp-actions button {padding:3px 9px;font-size:12.5px}
 .cp-actions svg {width:13px;height:13px}
 
+.cp-body {display:flex;flex-direction:column;gap:16px;min-width:0}
 .cp-section {display:flex;flex-direction:column;gap:8px;min-width:0}
 .cp-section h4 {display:flex;align-items:center;gap:8px;margin:0;font-size:12px;font-weight:650;letter-spacing:.02em;text-transform:uppercase;color:var(--ink-muted)}
 .cp-count {text-transform:none;letter-spacing:0;background:var(--badge-neutral-bg);color:var(--badge-neutral-ink)}

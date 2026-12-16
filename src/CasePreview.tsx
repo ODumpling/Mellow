@@ -26,6 +26,7 @@ export function CasePreview({draft,caseId,timeZone,onEdit,onRun}:Props){
    </div>
   </header>
 
+  <div className="cp-body">
   <section className="cp-section" aria-label="Expected results">
    <h4>Expected results</h4>
    {expects.length===0?<p className="cp-muted">Uses this test’s shared checks. Add an outcome split or bind a check step to vary them per case.</p>:
@@ -61,5 +62,6 @@ export function CasePreview({draft,caseId,timeZone,onEdit,onRun}:Props){
    </li>)}</ol>
    {hiddenCount>0 && <p className="cp-hidden">{hiddenCount} off-route {hiddenCount===1?'step':'steps'} hidden ({hiddenPaths.join(', ')})</p>}
   </section>
+  </div>
  </aside>
 }
