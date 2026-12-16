@@ -400,7 +400,8 @@ function App() {
         const steps: Findings['steps'] = {}
         for (const f of r.frames) {
           const s = r.test.steps.find((x) => x.id === f.step)
-          if (s && s.action!=='Check count' && f.matches !== undefined && f.matches !== 1)
+          // Count checks record matches only when their frame is missing.
+          if (s && (s.action!=='Check count' || f.matches === 0) && f.matches !== undefined && f.matches !== 1)
             steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
         }
         if (current) setFindings({ run: r.id, env: r.env.id, steps })

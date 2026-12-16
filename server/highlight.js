@@ -1,9 +1,10 @@
 // In-page highlight overlay for element targets, used by the repair picker (picker.js), the
 // editor's "Show in browser" inspector and an open recorder window (server/engine.ts showTarget).
 // The service calls mellowHighlight.highlight with the elements a target matches.
-// Overlays live in a closed shadow root so they never match a target.
+// Overlays live in a closed shadow root so they never match a target. Every frame has its own
+// overlay for the matches inside it; only the top page shows messages.
 ;(() => {
-  if (window.mellowHighlight || window.top !== window) return
+  if (window.mellowHighlight) return
   const host = document.createElement('mellow-highlight')
   const root = host.attachShadow({ mode: 'closed' })
   root.innerHTML = `<style>

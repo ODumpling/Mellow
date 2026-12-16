@@ -48,7 +48,7 @@ import {
   type Recorder,
   type RecordFrom,
 } from './engine.ts'
-import { examples, demo, changed } from './demo.ts'
+import { examples, demo, changed, checkout, changedCheckout, payment } from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
 import { suiteRoutes, suites } from './suites.ts'
@@ -269,6 +269,14 @@ export async function start(
   app.get('/demo/', async (_, res) => res.type('text/html').send(demo))
   app.get('/fixed/', async (_, res) => res.type('text/html').send(demo))
   app.get('/changed/', async (_, res) => res.type('text/html').send(changed))
+  app.get('/demo/checkout', async (_, res) => res.type('text/html').send(checkout))
+  app.get('/fixed/checkout', async (_, res) => res.type('text/html').send(checkout))
+  app.get('/changed/checkout', async (_, res) => res.type('text/html').send(changedCheckout))
+  // The card form is the one page the demo checkout embeds, so only it may be framed.
+  for (const path of ['/demo/payment', '/fixed/payment', '/changed/card'])
+    app.get(path, async (_, res) =>
+      res.header('X-Frame-Options', 'SAMEORIGIN').type('text/html').send(payment),
+    )
   // Slow failure: still in flight when the next step starts, so the report can trace it across steps.
   // Its JSON error carries a credential-named field, so an approved excerpt shows it redacted.
   app.post('/basket/demo/', async (_, res) => {

@@ -14,10 +14,12 @@ import { caseSchema } from './caseSchema.ts'
 // Versions: 0 unversioned. 1 stable step IDs. 2 variable references (`{{name}}`) in step values.
 // 3 structured element targets instead of target strings. Check value, Check count and
 // Check request were added to schema 3 as new step kinds, without changing existing steps.
+// 4 requires case-aware readers so old runners cannot silently run every path together.
+// 5 element targets may name the frame they are in (`target.frame`). Older runners would look
+// for those elements in the main frame, so they must not read schema 5 tests.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-// 4 requires case-aware readers so old runners cannot silently run every path together.
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -72,6 +74,25 @@ export const isPageAction = (a: Action) => (pageActions as readonly Action[]).in
  */
 export const locatorKinds = ['role', 'testid', 'label', 'text', 'css', 'any'] as const
 export type LocatorKind = (typeof locatorKinds)[number]
+
+/**
+ * How a child frame is found within its parent document, in the recorder's order of preference:
+ * the frame element's `name` or `title` attribute, a pattern its `src` attribute contains (path
+ * only, without query or fragment), then its position among the parent's frames (0-based).
+ */
+export const frameKinds = ['name', 'title', 'src', 'index'] as const
+export type FrameKind = (typeof frameKinds)[number]
+export const frameRef = z
+  .object({
+    by: z.enum(frameKinds),
+    value: z.string().trim().min(1, 'Enter a frame name, title, src or index').max(2000),
+  })
+  .superRefine((f, ctx) => {
+    if (f.by === 'index' && !/^\d{1,3}$/.test(f.value))
+      ctx.addIssue({ code: 'custom', path: ['value'], message: 'Enter a frame index, e.g. 0' })
+  })
+export type FrameRef = z.infer<typeof frameRef>
+
 export const target = z
   .object({
     by: z.enum(locatorKinds),
@@ -82,6 +103,8 @@ export const target = z
       .optional(),
     /** Accessible name, test ID, label, exact text, CSS selector or plain text, per `by`. */
     value: z.string().trim().min(1, 'Enter a target for every step').max(2000),
+    /** Frames to enter from the page, outermost first. Absent for the main frame. */
+    frame: z.array(frameRef).min(1).max(8).optional(),
   })
   .superRefine((t, ctx) => {
     if ((t.by === 'role') !== (t.role !== undefined))
@@ -271,21 +294,38 @@ export function legacyTarget(text: string): Target {
   return { by: 'any', value: t }
 }
 
-/** Plain-language description of a target, e.g. button “Add to basket”. */
+/** Plain-language description of one frame, e.g. “payment” or src “/checkout/card”. */
+export function describeFrameRef(f: FrameRef): string {
+  const quoted = '“' + f.value + '”'
+  switch (f.by) {
+    case 'src':
+      return 'src ' + quoted
+    case 'index':
+      return '#' + (Number(f.value) + 1)
+    default:
+      return quoted
+  }
+}
+
+/** Plain-language description of a frame path, e.g. frame “checkout” › “payment”. */
+export const describeFrame = (path: FrameRef[]) => 'frame ' + path.map(describeFrameRef).join(' › ')
+
+/** Plain-language description of a target, e.g. button “Pay” in frame “payment”. */
 export function describeTarget(t: Step['target']): string {
   if (typeof t === 'string') return t
   const quoted = '“' + t.value + '”'
+  const where = t.frame?.length ? ' in ' + describeFrame(t.frame) : ''
   switch (t.by) {
     case 'role':
-      return t.role + ' ' + quoted
+      return t.role + ' ' + quoted + where
     case 'testid':
-      return 'test ID ' + quoted
+      return 'test ID ' + quoted + where
     case 'label':
-      return 'field ' + quoted
+      return 'field ' + quoted + where
     case 'text':
-      return 'text ' + quoted
+      return 'text ' + quoted + where
     default:
-      return t.value
+      return t.value + where
   }
 }
 
@@ -321,6 +361,8 @@ const escapeValue = (s: Raw) =>
 /** Upgrades a definition from version `key` to `key + 1`. Never drops data. */
 const migrations: Record<number, (d: Raw) => Raw> = {
   3: (d) => ({ ...d, schema: 4 }),
+  // 4: element targets gain an optional frame path. Existing targets stay in the main frame.
+  4: (d) => ({ ...d, schema: 5 }),
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
   // 1: values become templates. Escape text that would now read as a variable reference.

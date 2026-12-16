@@ -2,6 +2,8 @@ import {
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
+  type Frame as PageFrame,
+  type FrameLocator,
   type Locator,
   type Page,
   type Request,
@@ -23,13 +25,16 @@ import {
 import { outcome, quote, requestOutcome, short } from '../src/checks.ts'
 import {
   createStep,
+  describeFrame,
   describeTarget,
+  frameRef,
   isPageStep,
   parseDefinition,
   resolve,
   stepDraft,
   target,
   variablesIn,
+  type FrameRef,
   type Step,
   type Target,
 } from '../src/definition.ts'
@@ -49,28 +54,107 @@ import type { RecordPlace, ReplayFailure } from '../src/editor.ts'
 export const timeouts = { step: 3500, navigation: 15000 }
 
 type AriaRole = Parameters<Page['getByRole']>[0]
+type Root = Page | FrameLocator
+// A CSS string: quotes and backslashes escaped, line breaks and other controls as hex escapes.
+const cssString = (v: string) =>
+  '"' +
+  v
+    .replace(/["\\]/g, '\\$&')
+    .replace(/[\0-\x1f\x7f]/g, (c) => '\\' + c.charCodeAt(0).toString(16) + ' ') +
+  '"'
+const attribute = (name: string, op: string, v: string) =>
+  ':is(iframe, frame)[' + name + op + cssString(v) + ']'
+/** The frame elements in `root` that one frame path entry matches. */
+function frameElements(root: Root, f: FrameRef): Locator {
+  switch (f.by) {
+    case 'name':
+      return root.locator(attribute('name', '=', f.value))
+    case 'title':
+      return root.locator(attribute('title', '=', f.value))
+    case 'src':
+      return root.locator(attribute('src', '*=', f.value))
+    case 'index':
+      return root.locator('iframe, frame').nth(Number(f.value))
+  }
+}
+/** The page, or the frame a target's frame path leads to. Lazy: nothing is resolved yet. */
+const frameOf = (p: Page, t: Target): Root =>
+  (t.frame ?? []).reduce<Root>((root, f) => frameElements(root, f).contentFrame(), p)
+
 export function locate(p: Page, t: Target): Locator {
+  const root = frameOf(p, t)
   switch (t.by) {
     case 'role':
-      return p.getByRole(t.role as AriaRole, { name: t.value, exact: true })
+      return root.getByRole(t.role as AriaRole, { name: t.value, exact: true })
     case 'testid':
-      return p.getByTestId(t.value)
+      return root.getByTestId(t.value)
     case 'label':
-      return p.getByLabel(t.value, { exact: true })
+      return root.getByLabel(t.value, { exact: true })
     case 'text':
-      return p.getByText(t.value, { exact: true })
+      return root.getByText(t.value, { exact: true })
     case 'css':
-      return p.locator(t.value)
+      return root.locator(t.value)
     case 'any':
-      return p
+      return root
         .getByLabel(t.value, { exact: true })
-        .or(p.getByText(t.value, { exact: true }))
-        .or(p.getByRole('button', { name: t.value, exact: true }))
+        .or(root.getByText(t.value, { exact: true }))
+        .or(root.getByRole('button', { name: t.value, exact: true }))
   }
 }
 
+/**
+ * Waits until every frame on the target's frame path is attached, each matching exactly one frame
+ * element. Throws a "frame not found" error naming the frame otherwise. Immediate with `wait: false`.
+ */
+async function reachFrame(p: Page, t: Target, left: () => number, wait = true, frame?: Frame) {
+  try {
+    await enterFrames(p, t, left, wait)
+  } catch (e) {
+    // A missing frame is a broken target: the editor offers to repair it.
+    if (frame && !p.isClosed()) frame.matches = 0
+    throw e
+  }
+}
+async function enterFrames(p: Page, t: Target, left: () => number, wait: boolean) {
+  let root: Root = p
+  for (const [i, f] of (t.frame ?? []).entries()) {
+    const name = describeFrame(t.frame!.slice(0, i + 1))
+    const el = frameElements(root, f)
+    const found = wait
+      ? await el
+          .first()
+          .waitFor({ state: 'attached', timeout: left() })
+          .then(
+            () => true,
+            (e) => {
+              if (p.isClosed()) throw e
+              return false
+            },
+          )
+      : (await el.count()) > 0
+    if (!found) throw Error(cap(name) + ' not found. Repair the step in the editor.')
+    const n = await el.count()
+    if (n > 1)
+      throw Error(
+        cap(name) + ' matches ' + n + ' frames. Make the frame more specific or repair it.',
+      )
+    // A lazy frame far from the viewport has no document yet: bring it near to load it.
+    await el
+      .evaluate(
+        (e) =>
+          (e as HTMLIFrameElement).loading === 'lazy' && e.scrollIntoView({ block: 'nearest' }),
+        undefined,
+        { timeout: left() },
+      )
+      .catch(() => {})
+    root = el.contentFrame()
+  }
+}
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
+
 /** Waits until the target matches, then requires exactly one match. Records the count. */
 async function find(p: Page, t: Target, left: () => number, frame?: Frame) {
+  await reachFrame(p, t, left, true, frame)
   const el = locate(p, t)
   try {
     await el.first().waitFor({ state: 'attached', timeout: left() })
@@ -177,7 +261,9 @@ export async function perform(
   }
   const value = () => resolve(s.value, vars)
   if (s.action === 'Check count') {
-    // Count targets may match any number of elements, so the exactly-one rule does not apply.
+    // Count targets may match any number of elements, so the exactly-one rule does not apply. The
+    // frame they are in must exist.
+    await reachFrame(p, s.target, left, true, frame)
     const el = locate(p, s.target)
     const expected = Number(s.value)
     const passed = await reachCount(el, expected, left).then(
@@ -274,8 +360,10 @@ export async function perform(
     case 'Check value': {
       const expected = value()
       const field = await el.elementHandle({ timeout: left() })
-      // Same reading as fieldValue, inlined because page functions cannot share code.
-      const passed = await p
+      // Same reading as fieldValue, inlined because page functions cannot share code. Evaluated
+      // in the field's own frame: handles cannot cross frames.
+      const owner = (await field.ownerFrame()) ?? p.mainFrame()
+      const passed = await owner
         .waitForFunction(
           ([e, v]) =>
             (e instanceof HTMLSelectElement
@@ -716,16 +804,33 @@ export async function record(
     p.on('framenavigated', (f) => {
       if (f === p.mainFrame() && ctrl.paused) moved = true
     })
+    // Steps from child frames wait for their frame path; the queue keeps them in event order.
+    let queue = Promise.resolve()
     await p.exposeBinding('mellowStep', ({ frame }, data: unknown) => {
-      if (frame !== p.mainFrame() || ctrl.paused || steps.length + +moved >= room) return
-      const parsed = stepDraft.safeParse(data)
-      if (!parsed.success) return
-      if (moved)
-        steps.push(
-          createStep({ action: 'Open', target: relative(frame.url(), ctrl.base), value: '' }),
-        )
-      moved = false
-      steps.push(createStep(parsed.data))
+      queue = queue
+        .then(async () => {
+          if (ctrl.paused || steps.length + +moved >= room) return
+          const parsed = stepDraft.safeParse(data)
+          if (!parsed.success) return
+          let draft = parsed.data
+          if (frame !== p.mainFrame()) {
+            const path = await framePath(frame).catch(() => undefined)
+            if (!path || isPageStep(draft)) return
+            draft = { ...draft, target: { ...draft.target, frame: path } }
+          }
+          if (moved)
+            steps.push(
+              createStep({
+                action: 'Open',
+                target: relative(p.mainFrame().url(), ctrl.base),
+                value: '',
+              }),
+            )
+          moved = false
+          steps.push(createStep(draft))
+        })
+        .catch(() => {})
+      return queue
     })
     p.on('close', () => void browser.close())
     browser.on('disconnected', done)
@@ -746,12 +851,100 @@ export async function record(
   }
 }
 
-/** In-page scripts. highlight.js draws target overlays; picker.js and capture.js need locator.js. */
+/**
+ * `work`'s result, or undefined when it fails or takes longer than `ms`. Evaluating in a frame
+ * that has no document yet (e.g. a lazy frame far from the viewport) waits until it has one.
+ */
+const within = <T>(work: Promise<T>, ms = 500) =>
+  Promise.race([
+    work.catch(() => undefined),
+    new Promise<undefined>((done) => setTimeout(done, ms)),
+  ])
+
+/**
+ * In-page scripts, in every frame. highlight.js draws target overlays; picker.js and capture.js
+ * need locator.js.
+ */
 async function pageScripts(p: Page, names: string[]) {
   for (const name of names) {
     await p.addInitScript({ path: script(name) })
-    await p.evaluate(readFileSync(script(name), 'utf8'))
+    const source = readFileSync(script(name), 'utf8')
+    await p.evaluate(source)
+    // A child frame that is still loading or goes away gets the script from addInitScript.
+    await Promise.all(
+      p
+        .frames()
+        .slice(1)
+        .map((f) => within(f.evaluate(source))),
+    )
   }
+}
+
+/**
+ * The frame path from the page to `f`, outermost first, preferring a frame element's unique
+ * `name`, then unique `title`, then a unique `src` pattern, then its position among the parent
+ * document's frames. Undefined for the main frame.
+ */
+export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
+  const path: FrameRef[] = []
+  for (
+    let child = f, parent = f.parentFrame();
+    parent;
+    child = parent, parent = parent.parentFrame()
+  ) {
+    const el = await child.frameElement()
+    // The parent document's frame elements, read in the page. Page functions cannot define
+    // named helpers, so the choice is made here.
+    const { frames, at, origin, base } = await el.evaluate((node) => {
+      const all = [...(node as Element).ownerDocument.querySelectorAll('iframe, frame')]
+      return {
+        frames: all.map((x) => ({
+          name: x.getAttribute('name') ?? '',
+          title: x.getAttribute('title') ?? '',
+          src: x.getAttribute('src') ?? '',
+        })),
+        at: all.indexOf(node as Element),
+        origin: location.origin,
+        base: document.baseURI,
+      }
+    })
+    const own = frames[at]
+    if (!own) throw Error('Frame element not found in its parent')
+    // Matched as the runner matches: whole name or title, or src containing the pattern. The
+    // pattern must match this frame itself, and no other.
+    const matches = (x: (typeof frames)[number], key: 'name' | 'title' | 'src', v: string) =>
+      key === 'src' ? x.src.includes(v) : x[key] === v
+    const unique = (key: 'name' | 'title' | 'src', v: string) =>
+      matches(own, key, v) && frames.filter((x) => matches(x, key, v)).length === 1
+    // Only web addresses without credentials, as the browser resolves them: a data: or other
+    // source may embed the frame's whole content. Saved without query or fragment; same-origin
+    // absolute sources keep only their path, so they match in every environment.
+    let src = ''
+    try {
+      const u = new URL(own.src, base)
+      if (/^https?:$/.test(u.protocol) && !u.username && !u.password) {
+        const bare = own.src.replace(/[?#].*$/s, '').trim()
+        src = !/^(https?:)?[\\/]{2}/i.test(bare)
+          ? bare
+          : u.origin === origin
+            ? u.pathname
+            : u.origin + u.pathname
+      }
+    } catch {}
+    // Names with long numbers or IDs are generated, so not stable. Values saved trimmed must be the
+    // exact attribute value to match it again.
+    const exact = (v: string) => !!v && v === v.trim()
+    const ref: FrameRef =
+      exact(own.name) && !/\d{3,}|^\d|^[a-f0-9-]{16,}$/i.test(own.name) && unique('name', own.name)
+        ? { by: 'name', value: own.name }
+        : exact(own.title) && own.title.length <= 120 && unique('title', own.title)
+          ? { by: 'title', value: own.title }
+          : src && src !== '/' && src.length <= 300 && unique('src', src)
+            ? { by: 'src', value: src }
+            : { by: 'index', value: String(at) }
+    path.unshift(frameRef.parse(ref))
+  }
+  return path.length ? path : undefined
 }
 
 type Overlay = { mellowHighlight?: { highlight(e: Element[], name?: string): number } }
@@ -763,11 +956,29 @@ type Overlay = { mellowHighlight?: { highlight(e: Element[], name?: string): num
 export async function showTarget(p: Page, t: Target | undefined, name?: string) {
   if (!(await p.evaluate(() => !!(window as Overlay).mellowHighlight)))
     await pageScripts(p, ['highlight.js'])
-  if (!t) return p.evaluate(() => (window as Overlay).mellowHighlight!.highlight([]))
-  return locate(p, t).evaluateAll(
-    (els, text) => (window as Overlay).mellowHighlight!.highlight(els, text),
-    name,
+  // Each frame draws its own overlay: clear them all, then draw in the target's frame.
+  await Promise.all(
+    p
+      .frames()
+      .map((f) => within(f.evaluate(() => (window as Overlay).mellowHighlight?.highlight([])))),
   )
+  if (!t) return 0
+  const shown = await reachFrame(p, t, () => 1000, false).then(
+    async () =>
+      // A frame scrolled into view to load gets a moment to do so.
+      (await within(
+        locate(p, t).evaluateAll(
+          (els, text) => (window as Overlay).mellowHighlight!.highlight(els, text),
+          name,
+        ),
+        timeouts.step,
+      )) ?? 0,
+    () => 0,
+  )
+  // Nothing matched: the page's banner says so.
+  if (!shown && name)
+    await p.evaluate((text) => (window as Overlay).mellowHighlight!.highlight([], text), name)
+  return shown
 }
 /** Highlights every element the target matches in the picker page. */
 export const preview = (p: Page, t: Target) => showTarget(p, t)
@@ -843,11 +1054,14 @@ export async function openPicker(
     const p = await replay(page, base, steps, index, 'the picker opened', vars)
     let latest = 0
     await p.exposeBinding('mellowPicked', async ({ frame }, raw: unknown, sample: unknown) => {
-      if (frame !== p.mainFrame() || !Array.isArray(raw)) return
+      if (!Array.isArray(raw)) return
       const pick = ++latest
+      // Elements picked in a child frame get its frame path.
+      const path = frame === p.mainFrame() ? undefined : await framePath(frame).catch(() => null)
+      if (path === null) return
       const candidates: Candidate[] = []
       for (const c of raw.slice(0, 6)) {
-        const parsed = target.safeParse(c)
+        const parsed = target.safeParse(path ? { ...(c as object), frame: path } : c)
         // Text is what a Check text step verifies, so it makes a poor target for one.
         if (!parsed.success || (s?.action === 'Check text' && parsed.data.by === 'text')) continue
         const matches = await locate(p, parsed.data)
