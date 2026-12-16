@@ -22,10 +22,14 @@ export function useUndo(
   }
   /** Apply a tester edit. Edits with the same `key` in quick succession undo together. A function
    * computes the edit from the current content, e.g. once a file chosen earlier has been read. */
-  function change(update: Partial<Content> | ((c: Content) => Partial<Content>), key?: string) {
+  function change(
+    update: Partial<Content> | ((c: Content) => Partial<Content> | undefined),
+    key?: string,
+  ) {
     const d = latest.current
     if (!d) return
     const next = typeof update === 'function' ? update(content(d)) : update
+    if (!next) return
     keep(record(ref.current, content(d), key))
     latest.current = { ...d, ...next }
     // Functional update: keeps a revision autosave merged in since the last render.

@@ -281,6 +281,8 @@ export async function perform(
     return
   }
   const value = () => resolve(s.value, vars)
+  // Page text quoted in a check result: redacted whole first, as quoting may cut a secret short.
+  const shown = (text: string) => quote(secrets ? redactText(text, secrets) : text)
   if (s.action === 'Check count') {
     // Count targets may match any number of elements, so the exactly-one rule does not apply. The
     // frame they are in must exist.
@@ -410,7 +412,7 @@ export async function perform(
         )
       const actual = await el.innerText({ timeout: 500 }).catch(() => '')
       // The unresolved value keeps variable contents out of the report.
-      report(frame, quote(s.value), quote(actual), passed)
+      report(frame, quote(s.value), shown(actual), passed)
       break
     }
     case 'Check value': {
@@ -441,7 +443,7 @@ export async function perform(
       report(
         frame,
         quote(s.value),
-        hidden ? (passed ? quote(s.value) : 'a different value') : quote(actual),
+        hidden ? (passed ? quote(s.value) : 'a different value') : shown(actual),
         passed,
       )
     }

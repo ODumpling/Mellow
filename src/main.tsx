@@ -1447,13 +1447,19 @@ function App() {
                                   file={s.file}
                                   // Read asynchronously: applied to the draft as it is now.
                                   onChange={(file) =>
-                                    changes.change((c) => ({
-                                      steps: c.steps.map((v) =>
-                                        v.id === s.id && v.action === 'Upload file'
-                                          ? { ...v, file }
-                                          : v,
-                                      ),
-                                    }))
+                                    changes.change((c) =>
+                                      c.steps.some(
+                                        (v) => v.id === s.id && v.action === 'Upload file',
+                                      )
+                                        ? {
+                                            steps: c.steps.map((v) =>
+                                              v.id === s.id && v.action === 'Upload file'
+                                                ? { ...v, file }
+                                                : v,
+                                            ),
+                                          }
+                                        : undefined,
+                                    )
                                   }
                                   onError={warn}
                                 />

@@ -163,6 +163,7 @@
   // input's click()): the upload is recorded on that button, replacing its recorded click.
   let clicked // the latest captured click: { el, target }
   let opener // { input, target } of the click that opened a chooser
+  let label // { input, el }: a label clicked to open its input's chooser
   for (const name of ['click', 'showPicker']) {
     const open = HTMLInputElement.prototype[name]
     if (!open) continue
@@ -194,12 +195,14 @@
     // One file per step: a chooser left with several files (or none) is not recorded.
     if (el.files?.length !== 1) return
     const via = opener?.input === el ? opener.target : undefined
-    opener = undefined
-    // The opener's click already recorded the hovers that revealed it.
-    if (!via) hoverFor(el)
+    // What the tester used: the opener's click already recorded the hovers that revealed it.
+    const used = via ? undefined : label?.input === el ? label.el : el
+    opener = label = undefined
     const target = via ?? targetOf(el)
     const file = await read(el.files[0])
-    if (file) window.mellowStep({ action: 'Upload file', target, value: '', file, opened: !!via })
+    if (!file) return
+    if (used) hoverFor(used)
+    window.mellowStep({ action: 'Upload file', target, value: '', file, opened: !!via })
   }
 
   const capture = (e) => {
@@ -214,7 +217,11 @@
     const choice = el.closest('select')
     // Fields and selects record their value on change; everything else records a click.
     if (e.type === 'click' ? fill || choice : !fill && !choice) return
-    if (e.type === 'click' && opensChooser(el)) return
+    if (e.type === 'click' && opensChooser(el)) {
+      const c = el.closest('label')?.control
+      if (isFile(c)) label = { input: c, el }
+      return
+    }
     const secret = !!el.closest(sensitive)
     if (secret && !fill && !choice) return
     const resolved = window.mellowLocator.resolve(choice || el)

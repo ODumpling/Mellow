@@ -68,12 +68,14 @@ async function serve(t: { after(fn: () => unknown): void }, pages: Record<string
 // drag list; the same widgets inside a named frame.
 const widgets = `<div id="menu"><button id="more">More</button></div>
 <div id="attach"><button id="tools">Tools</button></div>
+<div id="docs"><button id="files">Files</button></div><input type="file" id="doc" hidden>
 <label>Avatar <input type="file" id="avatar"></label><p id="avatarOut"></p>
 <input type="file" id="hidden" hidden><button id="pick">Choose photo</button><p id="pickOut"></p>
 <ul><li draggable="true" id="a">Apple</li><li draggable="true" id="b">Pear</li></ul>
 <div id="bin" aria-label="Fruit bowl" role="region" style="min-height:60px;border:1px solid">Bowl</div><p id="bowl"></p>
 <script>
 more.onmouseenter=()=>{if(!document.getElementById('sub'))menu.insertAdjacentHTML('beforeend','<a id="sub" href="#" onclick="event.preventDefault();said.textContent=\\'Archived\\'">Archive</a>')}
+files.onmouseenter=()=>{if(!document.getElementById('docl'))docs.insertAdjacentHTML('beforeend','<label id="docl" for="doc">Document</label>')}
 tools.onmouseenter=()=>{if(!document.getElementById('extra'))tools.insertAdjacentHTML('beforeend','<span> menu</span>');if(!document.getElementById('extra'))attach.insertAdjacentHTML('beforeend','<label id="extra">Extra <input type="file" id="ex"></label>')}
 const read=(input,out)=>input.onchange=async()=>{const f=input.files[0];out.textContent=f.name+' '+f.size+' '+(await f.text())}
 read(avatar,avatarOut);read(hidden,pickOut)
@@ -262,7 +264,8 @@ test('a page that shows an uploaded file back never puts its text in evidence', 
   })
   const dir = mkdtempSync(join(tmpdir(), 'mellow-gestures-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const notes = fileOf('first line ' + MARK + '\nsecond line of notes', 'notes.txt')
+  // The first line is longer than a check result quotes.
+  const notes = fileOf(MARK + ' ' + 'long '.repeat(45) + '\nsecond line of notes', 'notes.txt')
   const run: Run = {
     id: 'r1',
     test: {
@@ -333,7 +336,7 @@ test('Hover, Upload file and Drag steps take no case value', () => {
         steps,
         cases,
       } as never),
-    /Hover steps take no value/,
+    /Remove the value binding from Hover/,
   )
 })
 
@@ -364,6 +367,13 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       .getByLabel('Extra')
       .first()
       .setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+    // Hovering Files reveals a label for a separate hidden file input.
+    await page.getByRole('button', { name: 'Files' }).first().hover()
+    const [doc] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByText('Document', { exact: true }).first().click(),
+    ])
+    await doc.setFiles({ name: 'doc.txt', mimeType: 'text/plain', buffer: Buffer.from('doc') })
     await page
       .getByLabel('Avatar')
       .first()
@@ -393,7 +403,7 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       mimeType: 'text/plain',
       buffer: Buffer.from('inner'),
     })
-    await until(page, steps, 10)
+    await until(page, steps, 12)
   } finally {
     await recorder.close()
   }
@@ -407,6 +417,8 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       ['Click', role('link', 'Archive'), ''],
       ['Hover', role('button', 'Tools'), ''],
       ['Upload file', { by: 'label', value: 'Extra' }, 'x.txt'],
+      ['Hover', role('button', 'Files'), ''],
+      ['Upload file', { by: 'label', value: 'Document' }, 'doc.txt'],
       ['Upload file', { by: 'label', value: 'Avatar' }, 'design.txt'],
       ['Upload file', role('button', 'Choose photo'), 'photo.png'],
       ['Drag', { by: 'text', value: 'Pear' }, role('region', 'Fruit bowl')],
@@ -415,7 +427,7 @@ test('the recorder captures revealing hovers, file choices and drags, in frames 
       ['Upload file', { by: 'label', value: 'Avatar', frame: shop }, 'inner.txt'],
     ],
   )
-  const uploaded = steps[5] as Extract<Step, { action: 'Upload file' }>
+  const uploaded = steps[7] as Extract<Step, { action: 'Upload file' }>
   assert.deepEqual(uploaded.file, design)
   // The recorded steps are valid and replay in a fresh page.
   const d = parseDefinition({ schema: SCHEMA_VERSION, name: 'Recorded', steps })
