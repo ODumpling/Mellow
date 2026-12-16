@@ -58,15 +58,22 @@ export function Suites({
   const save = (s: Suite, tests: string[], name = s.name) =>
     api<Suite>('suites/' + s.id, { name, tests })
   // One membership change per suite at a time, so each starts from the saved members.
-  const [saving, setSaving] = useState<string>()
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set())
+  const mark = (id: string, on: boolean) =>
+    setSaving((now) => {
+      const next = new Set(now)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
   const change = (s: Suite, tests: string[]) =>
     guard(async () => {
-      setSaving(s.id)
+      mark(s.id, true)
       try {
         await save(s, tests)
         await refresh()
       } finally {
-        setSaving(undefined)
+        mark(s.id, false)
       }
     })
   function close() {
@@ -80,8 +87,10 @@ export function Suites({
     setProblem('')
     try {
       if (open.kind === 'create') await api('suites', { name: open.name, tests: [] })
-      else if (open.kind === 'rename') await save(open.suite, open.suite.tests, open.name)
-      else await api('suites/' + open.suite.id, undefined, 'DELETE')
+      else if (open.kind === 'rename') {
+        const now = suites.find((x) => x.id === open.suite.id) ?? open.suite
+        await save(now, now.tests, open.name)
+      } else await api('suites/' + open.suite.id, undefined, 'DELETE')
       close()
       await refresh()
     } catch (err) {
@@ -121,6 +130,7 @@ export function Suites({
                 <div className="row tools">
                   <button
                     title="Rename suite"
+                    disabled={saving.has(s.id)}
                     onClick={() => show({ kind: 'rename', suite: s, name: s.name })}
                   >
                     <Pencil />
@@ -152,7 +162,7 @@ export function Suites({
                         <button
                           title="Move up"
                           aria-label={'Move ' + (t?.name ?? key) + ' up'}
-                          disabled={i === 0 || saving === s.id}
+                          disabled={i === 0 || saving.has(s.id)}
                           onClick={() => {
                             const next = [...s.tests]
                             ;[next[i - 1], next[i]] = [next[i], next[i - 1]]
@@ -164,7 +174,7 @@ export function Suites({
                         <button
                           title="Move down"
                           aria-label={'Move ' + (t?.name ?? key) + ' down'}
-                          disabled={i === s.tests.length - 1 || saving === s.id}
+                          disabled={i === s.tests.length - 1 || saving.has(s.id)}
                           onClick={() => {
                             const next = [...s.tests]
                             ;[next[i], next[i + 1]] = [next[i + 1], next[i]]
@@ -176,7 +186,7 @@ export function Suites({
                         <button
                           title="Remove from suite"
                           aria-label={'Remove ' + (t?.name ?? key) + ' from ' + s.name}
-                          disabled={saving === s.id}
+                          disabled={saving.has(s.id)}
                           onClick={() =>
                             change(
                               s,
@@ -198,7 +208,7 @@ export function Suites({
                 <select
                   aria-label={'Add a test to ' + s.name}
                   value=""
-                  disabled={!addable.length || saving === s.id}
+                  disabled={!addable.length || saving.has(s.id)}
                   onChange={(e) => e.target.value && change(s, [...s.tests, e.target.value])}
                 >
                   <option value="">
@@ -263,7 +273,10 @@ export function Suites({
               {open.kind === 'delete' ? (
                 <button className="danger">Delete suite</button>
               ) : (
-                <button className="primary">
+                <button
+                  className="primary"
+                  disabled={open.kind === 'rename' && saving.has(open.suite.id)}
+                >
                   {open.kind === 'create' ? (
                     <>
                       <Plus /> Create suite
