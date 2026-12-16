@@ -274,7 +274,8 @@ test('a src pattern is saved only when it matches its own frame and carries no c
   const host = other.slice('http://'.length, -1)
   const url = await serve(t, {
     '/': `<iframe src="HTTP://${host}/x"></iframe><iframe src="http://${host}/x"></iframe>
-<iframe src="//user@${host}/c"></iframe>`,
+<iframe src="//user@${host}/c"></iframe><iframe src="\\/user@${host}/c"></iframe>
+<iframe src="/path ?id=1"></iframe><iframe src="/path2"></iframe>`,
   })
   const browser = await chromium.launch()
   t.after(() => browser.close())
@@ -290,7 +291,12 @@ test('a src pattern is saved only when it matches its own frame and carries no c
     // Normalised, this frame's src would only match its sibling.
     [{ by: 'index', value: '0' }],
     [{ by: 'src', value: 'http://' + host + '/x' }],
+    // Sources with credentials, in any spelling the browser accepts, are never saved.
     [{ by: 'index', value: '2' }],
+    [{ by: 'index', value: '3' }],
+    // Saved trimmed, /path would match its sibling too.
+    [{ by: 'index', value: '4' }],
+    [{ by: 'src', value: '/path2' }],
   ])
 })
 

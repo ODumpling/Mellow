@@ -871,7 +871,12 @@ async function pageScripts(p: Page, names: string[]) {
     const source = readFileSync(script(name), 'utf8')
     await p.evaluate(source)
     // A child frame that is still loading or goes away gets the script from addInitScript.
-    for (const f of p.frames().slice(1)) await within(f.evaluate(source))
+    await Promise.all(
+      p
+        .frames()
+        .slice(1)
+        .map((f) => within(f.evaluate(source))),
+    )
   }
 }
 
@@ -890,7 +895,7 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
     const el = await child.frameElement()
     // The parent document's frame elements, read in the page. Page functions cannot define
     // named helpers, so the choice is made here.
-    const { frames, at, origin } = await el.evaluate((node) => {
+    const { frames, at, origin, base } = await el.evaluate((node) => {
       const all = [...(node as Element).ownerDocument.querySelectorAll('iframe, frame')]
       return {
         frames: all.map((x) => ({
@@ -900,6 +905,7 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
         })),
         at: all.indexOf(node as Element),
         origin: location.origin,
+        base: document.baseURI,
       }
     })
     const own = frames[at]
@@ -910,16 +916,20 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
       key === 'src' ? x.src.includes(v) : x[key] === v
     const unique = (key: 'name' | 'title' | 'src', v: string) =>
       matches(own, key, v) && frames.filter((x) => matches(x, key, v)).length === 1
-    // Without query or fragment. Same-origin absolute sources keep only their path, so they match
-    // in every environment.
-    // Only web addresses: a data: or other source may embed the frame's whole content, and a
-    // scheme-relative one may carry credentials.
-    let src = /^(https?:\/\/|(?!\/\/)[^:]*$)/i.test(own.src.trim())
-      ? own.src.trim().replace(/[?#].*$/s, '')
-      : ''
+    // Only web addresses without credentials, as the browser resolves them: a data: or other
+    // source may embed the frame's whole content. Saved without query or fragment; same-origin
+    // absolute sources keep only their path, so they match in every environment.
+    let src = ''
     try {
-      const u = new URL(src)
-      src = u.origin === origin ? u.pathname : u.origin + u.pathname
+      const u = new URL(own.src, base)
+      if (/^https?:$/.test(u.protocol) && !u.username && !u.password) {
+        const bare = own.src.replace(/[?#].*$/s, '').trim()
+        src = !/^https?:\/\//i.test(bare)
+          ? bare
+          : u.origin === origin
+            ? u.pathname
+            : u.origin + u.pathname
+      }
     } catch {}
     // Names with long numbers or IDs are generated, so not stable. Values saved trimmed must be the
     // exact attribute value to match it again.
@@ -947,8 +957,11 @@ export async function showTarget(p: Page, t: Target | undefined, name?: string) 
   if (!(await p.evaluate(() => !!(window as Overlay).mellowHighlight)))
     await pageScripts(p, ['highlight.js'])
   // Each frame draws its own overlay: clear them all, then draw in the target's frame.
-  for (const f of p.frames())
-    await within(f.evaluate(() => (window as Overlay).mellowHighlight?.highlight([])))
+  await Promise.all(
+    p
+      .frames()
+      .map((f) => within(f.evaluate(() => (window as Overlay).mellowHighlight?.highlight([])))),
+  )
   if (!t) return 0
   const shown = await reachFrame(p, t, () => 1000, false).then(
     async () =>
