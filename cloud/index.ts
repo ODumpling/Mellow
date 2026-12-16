@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createProject } from './auth.ts'
+import { previousIntegrationKeys, resolveIntegrationKey } from './integrationKey.ts'
 import { openDb } from './db.ts'
 import { migrate } from './migrate.ts'
 import { startCloud } from './server.ts'
@@ -19,9 +20,14 @@ import { storageDir } from './storage.ts'
 // CLOUD_S3_BUCKET is set, otherwise to the private directory CLOUD_STORAGE_DIR (.mellow-evidence/).
 // Without MELLOW_FINGERPRINT_KEY, in-process workers use a key generated once and kept in
 // <MELLOW_CLOUD_DATA>.fingerprint-key, so secret references resolve on a first local start.
+// Integration secrets are encrypted with CLOUD_INTEGRATION_KEY, else CLOUD_SIGNING_KEY, else a key
+// generated once into CLOUD_INTEGRATION_KEY_FILE (default <MELLOW_CLOUD_DATA>.integration-key with
+// PGlite; with DATABASE_URL only when the variable is set).
 
 const databaseUrl = process.env.DATABASE_URL || undefined
 const dataDir = databaseUrl ? undefined : resolve(process.env.MELLOW_CLOUD_DATA || '.mellow-cloud')
+const integrationKeyFile =
+  process.env.CLOUD_INTEGRATION_KEY_FILE || (dataDir ? dataDir + '.integration-key' : undefined)
 const where = databaseUrl ? 'PostgreSQL' : 'PGlite at ' + dataDir
 
 async function main() {
@@ -59,6 +65,11 @@ async function main() {
   }
   const webDir = resolve('dist')
   const hasWebUi = existsSync(join(webDir, 'cloud.html'))
+  const integrationKey = resolveIntegrationKey(process.env, integrationKeyFile)
+  if (!integrationKey)
+    console.warn(
+      'No integration key: set CLOUD_INTEGRATION_KEY (16+ characters, the same on every API process) to use GitHub and Azure DevOps integrations',
+    )
   const cloud = await startCloud({
     databaseUrl,
     dataDir,
@@ -68,6 +79,8 @@ async function main() {
     workers,
     storageDir: storageDir(),
     publicUrl: process.env.CLOUD_PUBLIC_URL || undefined,
+    integrationKey,
+    previousIntegrationKeys: previousIntegrationKeys(process.env),
     webDir: hasWebUi ? webDir : undefined,
     evidence: evidenceOptions(),
   })

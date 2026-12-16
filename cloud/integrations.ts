@@ -36,13 +36,18 @@ export type IntegrationEnv = {
 
 // --- Encryption helpers (AES-256-GCM) ------------------------------------------------------------
 
+/** The key that encrypted secrets when none was configured, before keys became required. Never
+ * used to encrypt; only `reencryptIntegrationSecrets` decrypts with it to move secrets to the
+ * configured key. */
+export const legacyIntegrationKey = 'mellow-cloud-local-dev-key-change-in-production'
+
 function deriveKey(secret?: string): Buffer {
-  const raw =
-    secret ||
-    process.env.CLOUD_INTEGRATION_KEY ||
-    process.env.CLOUD_SIGNING_KEY ||
-    'mellow-cloud-local-dev-key-change-in-production'
-  return createHash('sha256').update(raw).digest()
+  if (!secret)
+    throw new HttpError(
+      503,
+      'Integrations need an encryption key: set CLOUD_INTEGRATION_KEY (16+ characters) on the cloud',
+    )
+  return createHash('sha256').update(secret).digest()
 }
 
 export function encryptSecret(plaintext: string, secret?: string): string {
