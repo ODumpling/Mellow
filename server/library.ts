@@ -7,6 +7,7 @@ import { filters, noFilters } from '../src/filters.ts'
 import type { Run } from '../src/model.ts'
 import type { Control } from './engine.ts'
 import { dropFromSuites } from './suites.ts'
+import { DEFAULT_PROJECT } from './projects.ts'
 
 type Store = {
   put: <T extends { id: string }>(kind: string, item: T) => T
@@ -14,6 +15,7 @@ type Store = {
   all: <T>(kind: string) => T[]
   remove: (kind: string, key: string) => void
   jobs: Map<string, Control>
+  project: () => string
 }
 
 /** The stored test, or an error that explains why it no longer runs. */
@@ -42,14 +44,16 @@ export function library(app: FastifyInstance, store: Store) {
         put('run', { ...run, status: 'Cancelled', error: reason })
       }
   }
+  // Saved filters per project: their folders and tags are the project's.
+  const pref = () =>
+    store.project() === DEFAULT_PROJECT ? 'library' : 'library:' + store.project()
   app.get('/api/library', async () => {
-    const saved = all<{ id: string }>('pref').find((p) => p.id === 'library')
+    const key = pref()
+    const saved = all<{ id: string }>('pref').find((p) => p.id === key)
     const parsed = filters.safeParse(saved ?? {})
     return parsed.success ? parsed.data : noFilters
   })
-  app.post('/api/library', async (req) =>
-    put('pref', { ...filters.parse(req.body), id: 'library' }),
-  )
+  app.post('/api/library', async (req) => put('pref', { ...filters.parse(req.body), id: pref() }))
   app.post<P>('/api/tests/:id/organise', async (req) =>
     put<Test>('test', {
       ...stored(req.params.id),

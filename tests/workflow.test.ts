@@ -250,7 +250,7 @@ test('Mellow workspace', async (t) => {
       ],
     }
     const db = new DatabaseSync(join(dir, 'workspace.sqlite'))
-    db.prepare('INSERT INTO items VALUES(?,?,?)').run('run', seeded.id, JSON.stringify(seeded))
+    db.prepare('INSERT INTO items(kind,id,data) VALUES(?,?,?)').run('run', seeded.id, JSON.stringify(seeded))
     db.close()
     const index = await api('runs/seeded-run/index')
     assert.equal(index.setup, 1)

@@ -280,6 +280,8 @@ export function publishing(
       try {
         t = stored(v.test)
       } catch {}
+      if (!t && db.prepare("SELECT 1 FROM items WHERE kind='test' AND id=?").get(v.test))
+        throw Error('This test is in another project. Switch to that project to pull it.')
       let added = false
       if (row.get(v.test, v.number)) {
         const mine = version(v.test, v.number)
