@@ -55,8 +55,15 @@ export const timeouts = { step: 3500, navigation: 15000 }
 
 type AriaRole = Parameters<Page['getByRole']>[0]
 type Root = Page | FrameLocator
+// A CSS string: quotes and backslashes escaped, line breaks and other controls as hex escapes.
+const cssString = (v: string) =>
+  '"' +
+  v
+    .replace(/["\\]/g, '\\$&')
+    .replace(/[\0-\x1f\x7f]/g, (c) => '\\' + c.charCodeAt(0).toString(16) + ' ') +
+  '"'
 const attribute = (name: string, op: string, v: string) =>
-  ':is(iframe, frame)[' + name + op + JSON.stringify(v) + ']'
+  ':is(iframe, frame)[' + name + op + cssString(v) + ']'
 /** The frame elements in `root` that one frame path entry matches. */
 function frameElements(root: Root, f: FrameRef): Locator {
   switch (f.by) {
@@ -99,7 +106,16 @@ export function locate(p: Page, t: Target): Locator {
  * Waits until every frame on the target's frame path is attached, each matching exactly one frame
  * element. Throws a "frame not found" error naming the frame otherwise. Immediate with `wait: false`.
  */
-async function reachFrame(p: Page, t: Target, left: () => number, wait = true) {
+async function reachFrame(p: Page, t: Target, left: () => number, wait = true, frame?: Frame) {
+  try {
+    await enterFrames(p, t, left, wait)
+  } catch (e) {
+    // A missing frame is a broken target: the editor offers to repair it.
+    if (frame && !p.isClosed()) frame.matches = 0
+    throw e
+  }
+}
+async function enterFrames(p: Page, t: Target, left: () => number, wait: boolean) {
   let root: Root = p
   for (const [i, f] of (t.frame ?? []).entries()) {
     const name = describeFrame(t.frame!.slice(0, i + 1))
@@ -122,6 +138,16 @@ async function reachFrame(p: Page, t: Target, left: () => number, wait = true) {
       throw Error(
         cap(name) + ' matches ' + n + ' frames. Make the frame more specific or repair it.',
       )
+    // A lazy frame far from the viewport has no document yet: bring it near to load it.
+    if (wait)
+      await el
+        .evaluate(
+          (e) =>
+            (e as HTMLIFrameElement).loading === 'lazy' && e.scrollIntoView({ block: 'nearest' }),
+          undefined,
+          { timeout: left() },
+        )
+        .catch(() => {})
     root = el.contentFrame()
   }
 }
@@ -129,13 +155,7 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
 /** Waits until the target matches, then requires exactly one match. Records the count. */
 async function find(p: Page, t: Target, left: () => number, frame?: Frame) {
-  try {
-    await reachFrame(p, t, left)
-  } catch (e) {
-    // A missing frame is a broken target: the editor offers to repair it.
-    if (frame && !p.isClosed()) frame.matches = 0
-    throw e
-  }
+  await reachFrame(p, t, left, true, frame)
   const el = locate(p, t)
   try {
     await el.first().waitFor({ state: 'attached', timeout: left() })
@@ -244,7 +264,7 @@ export async function perform(
   if (s.action === 'Check count') {
     // Count targets may match any number of elements, so the exactly-one rule does not apply. The
     // frame they are in must exist.
-    await reachFrame(p, s.target, left)
+    await reachFrame(p, s.target, left, true, frame)
     const el = locate(p, s.target)
     const expected = Number(s.value)
     const passed = await reachCount(el, expected, left).then(
@@ -865,9 +885,9 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
       const all = [...(node as Element).ownerDocument.querySelectorAll('iframe, frame')]
       return {
         frames: all.map((x) => ({
-          name: x.getAttribute('name')?.trim() ?? '',
-          title: x.getAttribute('title')?.trim() ?? '',
-          src: x.getAttribute('src')?.trim() ?? '',
+          name: x.getAttribute('name') ?? '',
+          title: x.getAttribute('title') ?? '',
+          src: x.getAttribute('src') ?? '',
         })),
         at: all.indexOf(node as Element),
         origin: location.origin,
@@ -880,17 +900,21 @@ export async function framePath(f: PageFrame): Promise<FrameRef[] | undefined> {
       frames.filter((x) => (key === 'src' ? x.src.includes(v) : x[key] === v)).length === 1
     // Without query or fragment. Same-origin absolute sources keep only their path, so they match
     // in every environment.
-    const bare = own.src.replace(/[?#].*$/s, '')
-    let src = bare
+    // Only web addresses: a data: or other source may embed the frame's whole content.
+    let src = /^(https?:\/\/|[^:]*$)/i.test(own.src.trim())
+      ? own.src.trim().replace(/[?#].*$/s, '')
+      : ''
     try {
-      const u = new URL(bare)
-      if (u.origin === origin) src = u.pathname
+      const u = new URL(src)
+      src = u.origin === origin ? u.pathname : u.origin + u.pathname
     } catch {}
-    // Names with long numbers or IDs are generated, so not stable.
+    // Names with long numbers or IDs are generated, so not stable. Values saved trimmed must be the
+    // exact attribute value to match it again.
+    const exact = (v: string) => !!v && v === v.trim()
     const ref: FrameRef =
-      own.name && !/\d{3,}|^\d|^[a-f0-9-]{16,}$/i.test(own.name) && unique('name', own.name)
+      exact(own.name) && !/\d{3,}|^\d|^[a-f0-9-]{16,}$/i.test(own.name) && unique('name', own.name)
         ? { by: 'name', value: own.name }
-        : own.title && own.title.length <= 120 && unique('title', own.title)
+        : exact(own.title) && own.title.length <= 120 && unique('title', own.title)
           ? { by: 'title', value: own.title }
           : src && src !== '/' && src.length <= 300 && unique('src', src)
             ? { by: 'src', value: src }

@@ -64,7 +64,6 @@ import {
   SCHEMA_VERSION,
   actions,
   createStep,
-  describeFrame,
   describeTarget,
   isPageAction,
   isPageStep,
@@ -401,7 +400,8 @@ function App() {
         const steps: Findings['steps'] = {}
         for (const f of r.frames) {
           const s = r.test.steps.find((x) => x.id === f.step)
-          if (s && s.action!=='Check count' && f.matches !== undefined && f.matches !== 1)
+          // Count checks record matches only when their frame is missing.
+          if (s && (s.action!=='Check count' || f.matches === 0) && f.matches !== undefined && f.matches !== 1)
             steps[s.id] = { target: JSON.stringify(s.target), matches: f.matches }
         }
         if (current) setFindings({ run: r.id, env: r.env.id, steps })
@@ -1373,21 +1373,6 @@ function App() {
                                   )
                                 }
                               />
-                              {s.target.frame && (
-                                <span className="chip frameChip" title="The element is inside this frame">
-                                  in {describeFrame(s.target.frame)}
-                                  <button
-                                    title="Find the element in the main frame instead"
-                                    aria-label="Use the main frame"
-                                    onClick={() => {
-                                      const { frame: _, ...rest } = s.target
-                                      patch({ target: rest })
-                                    }}
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                </span>
-                              )}
                             </>
                           )}
                           {valueHints[s.action] && (

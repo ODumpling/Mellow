@@ -193,6 +193,8 @@ test('record and run steps inside child frames', async (t) => {
   })
   assert.ok(Date.now() - started < timeouts.step + 1000)
   assert.equal(frame.matches, 0)
+  // Count checks fail on a missing frame too, and mark the target for repair.
+  const counted: Frame = { start: 0, end: 0 }
   await assert.rejects(
     perform(
       p,
@@ -202,9 +204,11 @@ test('record and run steps inside child frames', async (t) => {
         value: '0',
       }),
       url,
+      counted,
     ),
     { message: 'Frame “pay” › “gone” not found. Repair the step in the editor.' },
   )
+  assert.equal(counted.matches, 0)
   await assert.rejects(
     perform(
       p,
@@ -217,6 +221,48 @@ test('record and run steps inside child frames', async (t) => {
     ),
     /Frame src “\/” matches 3 frames/,
   )
+})
+
+test('frame paths keep exact attributes, skip embedded sources and load lazy frames', async (t) => {
+  const url = await serve(t, {
+    '/': `<iframe name=" spaced " title="Two
+lines" src="/a"></iframe>
+<iframe src="data:text/html,<input type=password value=hunter2-secret><button>Go</button>"></iframe>
+<div style="height:20000px"></div>
+<iframe name="later" loading="lazy" src="/b"></iframe>`,
+    '/a': `<button onclick="this.textContent='Done'">Go</button>`,
+    '/b': `<button onclick="this.textContent='Done'">Late</button>`,
+  })
+  const steps: Step[] = [createStep({ action: 'Open', target: '.', value: '' })]
+  const recorder = await record(url, steps, () => {}, true)
+  try {
+    const page = recorder.contexts()[0].pages()[0]
+    await page.frameLocator('iframe >> nth=0').getByRole('button').click()
+    await page.frameLocator('iframe >> nth=1').getByRole('button').click()
+    await page.locator('iframe').nth(2).scrollIntoViewIfNeeded()
+    await page.frameLocator('iframe >> nth=2').getByRole('button').click()
+    for (let i = 0; i < 50 && steps.length < 4; i++) await page.waitForTimeout(50)
+  } finally {
+    await recorder.close()
+  }
+  assert.deepEqual(
+    steps.slice(1).map((s) => (s.target as Target).frame),
+    [
+      // A name with surrounding spaces would not match as saved: the multi-line title is used.
+      [{ by: 'title', value: 'Two\nlines' }],
+      // A data: source holds the frame's content, so it is never saved: its position is.
+      [{ by: 'index', value: '1' }],
+      [{ by: 'name', value: 'later' }],
+    ],
+  )
+  assert.ok(!JSON.stringify(steps).includes('hunter2'))
+  // Replay finds the multi-line title and loads the lazy frame below the fold.
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const p = await browser.newPage()
+  await perform(p, steps[0], url)
+  for (const s of [steps[1], steps[3]]) await perform(p, s, url)
+  assert.equal(await p.frameLocator('iframe[name=later]').getByRole('button').innerText(), 'Done')
 })
 
 /** Dark pixels in a JPEG, decoded by Chromium. */
@@ -428,7 +474,13 @@ test('demo checkout: record in its frame, publish, run locally and in the cloud,
   assert.equal(missing.matches, 0)
   await api('inspect/close', {})
 
-  // In the cloud: the published version runs on a worker against the same shop.
+  // In the cloud: the published version runs on a worker against the same shop. A schema 4
+  // desktop can still upload: its versions upgrade on the way in.
+  const old = await cloud.call('/v1/tests/older/versions/1', {
+    method: 'PUT',
+    body: { ...published, test: 'older', schema: 4, steps: published.steps.slice(0, 1) },
+  })
+  assert.ok([200, 201].includes(old.status), JSON.stringify(old.body))
   const put = await cloud.call('/v1/tests/' + draft.id + '/versions/1', {
     method: 'PUT',
     body: published,

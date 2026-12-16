@@ -1401,23 +1401,6 @@ p.targetWarning {
   font-weight: 500;
 }
 
-.chip.frameChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  white-space: nowrap;
-  /* After the step's other controls, so the target field keeps its width. */
-  order: 1;
-}
-
-.chip.frameChip button {
-  padding: 0 2px;
-  min-height: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-}
-
 .chip.folder {
   background: var(--badge-blue-bg);
   color: var(--badge-blue-ink);

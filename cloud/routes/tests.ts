@@ -114,10 +114,14 @@ export const testRoutes: FastifyPluginAsync<CloudDeps> = async (app, { db }) => 
 
   app.put('/tests/:id/versions/:n', { preHandler: allow('tester') }, async (req, reply) => {
     const { id, n } = params.parse(req.params)
-    // Keep ordinary uploads from schema 3 clients working after the case format bump.
+    // Keep ordinary uploads from schema 3 clients working after the case format bump, and
+    // schema 4 uploads after frame paths were added (schema 4 has none).
     const raw = req.body
     const body = uploadedVersion.parse(
-      raw && typeof raw === 'object' && 'schema' in raw && raw.schema === 3 && !('cases' in raw)
+      raw &&
+        typeof raw === 'object' &&
+        'schema' in raw &&
+        ((raw.schema === 3 && !('cases' in raw)) || raw.schema === 4)
         ? upgrade(raw)
         : raw,
     )
