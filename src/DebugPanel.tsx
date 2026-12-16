@@ -1,5 +1,5 @@
 import { Check, TriangleAlert, X } from 'lucide-react'
-import { describeTarget, type Step } from './definition'
+import { describeStepTarget, type Step } from './definition'
 import type { Risk } from './debugger'
 import type { ReportIndex } from './report'
 
@@ -15,7 +15,7 @@ export type Confirmation = {
   run: () => void
 }
 
-const describe = (s: Step) => s.action + ' ' + describeTarget(s.target)
+const describe = (s: Step) => s.action + ' ' + describeStepTarget(s)
 
 /**
  * Warning shown before Run to here, or the replay before Record from step N, executes steps that

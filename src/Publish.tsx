@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { CircleAlert, Copy, Play, RefreshCw, Upload } from 'lucide-react'
 import { expectedRequest } from './checks'
-import { describeTarget, parseDefinition, type Step, type Test } from './definition'
+import { describeStepTarget, parseDefinition, type Step, type Test } from './definition'
 import {
   caseSummary,
   diffTests,
@@ -459,7 +459,7 @@ const describeStep = (s?: Step) =>
   s
     ? (s.action === 'Check request'
         ? s.action + ' ' + expectedRequest(s)
-        : s.action + ' ' + describeTarget(s.target) + (s.value ? ' = ' + s.value : '')) +
+        : s.action + ' ' + describeStepTarget(s) + (s.value ? ' = ' + s.value : '')) +
       (s.disabled ? ' (disabled)' : '')
     : ''
 

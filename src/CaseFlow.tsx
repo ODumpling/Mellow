@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { CaseTable, Split } from './caseTypes.ts'
-import { describeTarget, isCheck, type Step } from './definition.ts'
+import { describeStepTarget, isCheck, type Step } from './definition.ts'
 import { describeStep } from './editor.ts'
 import { cellValue, formatsFor } from './caseValues.ts'
 import {
@@ -98,10 +98,12 @@ export function CaseFlow({
     const formats = column ? formatsFor(column) : []
     const url = step.action === 'Open' || step.action === 'Check URL'
     const label = 'step ' + number(step)
-    const bindable = step.action !== 'Click' && step.action !== 'Check visible'
+    const bindable = !['Click', 'Check visible', 'Hover', 'Upload file', 'Drag'].includes(
+      step.action,
+    )
     const check = isCheck(step.action)
     const summary = binding
-      ? step.action + (url ? '' : ' · ' + describeTarget(step.target))
+      ? step.action + (url ? '' : ' · ' + describeStepTarget(step))
       : describeStep(step)
     function bind(columnId: string, format?: string) {
       const bindings = { ...table.bindings }
@@ -440,7 +442,7 @@ export function CaseFlow({
                         </option>
                         {shared.map((s) => (
                           <option key={s.id} value={s.id}>
-                            {number(s)} · {s.action} {describeTarget(s.target)}
+                            {number(s)} · {s.action} {describeStepTarget(s)}
                           </option>
                         ))}
                       </select>

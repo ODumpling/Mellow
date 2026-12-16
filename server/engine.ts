@@ -181,6 +181,27 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const sensitive =
   'input[type=password],[autocomplete*=password],[autocomplete^=cc-],[autocomplete=one-time-code],[data-private],[data-sensitive]'
 
+/**
+ * The text of an uploaded file, whole and by line (lines long enough to redact, at most 50), or
+ * nothing for a binary file.
+ */
+function fileText(bytes: Buffer): string[] {
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return []
+  }
+  if (text.includes('\0')) return []
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= minSecretLength)
+  return [...new Set([text.trim(), ...lines.slice(0, 50)])].filter(
+    (v) => v.length >= minSecretLength,
+  )
+}
+
 /** Waits until the target matches exactly `n` elements. Uses Playwright waits, never sleeps. */
 async function reachCount(el: Locator, n: number, left: () => number) {
   for (;;) {
@@ -260,6 +281,8 @@ export async function perform(
     return
   }
   const value = () => resolve(s.value, vars)
+  // Text quoted in a check result: redacted whole first, as quoting may cut a secret short.
+  const shown = (text: string) => quote(secrets ? redactText(text, secrets) : text)
   if (s.action === 'Check count') {
     // Count targets may match any number of elements, so the exactly-one rule does not apply. The
     // frame they are in must exist.
@@ -335,6 +358,41 @@ export async function perform(
     case 'Press':
       await el.press(value(), { timeout: left() })
       break
+    case 'Hover':
+      // Waits until the element is visible, stable and receives the pointer, then hovers it.
+      await el.hover({ timeout: left() })
+      break
+    case 'Upload file': {
+      const file = {
+        name: s.file.name,
+        mimeType: s.file.type ?? 'application/octet-stream',
+        buffer: Buffer.from(s.file.data, 'base64'),
+      }
+      // A file input (or its label) takes the file directly; any other element must open a
+      // file chooser when clicked.
+      const input = await el.evaluate((e) => {
+        const c = e instanceof HTMLLabelElement ? e.control : e
+        return c instanceof HTMLInputElement && c.type === 'file'
+      })
+      // A page may show the file back (a preview): its text is redacted from evidence from now.
+      if (secrets) for (const v of fileText(file.buffer)) secrets.add(v)
+      if (input) await el.setInputFiles(file, { timeout: left() })
+      else {
+        const chooser = p.waitForEvent('filechooser', { timeout: left() })
+        chooser.catch(() => {}) // the click may fail first
+        await el.click({ timeout: left() })
+        await (await chooser).setFiles(file, { timeout: left() })
+      }
+      break
+    }
+    case 'Drag': {
+      // The destination must match exactly one element too. Its frame path is its own.
+      const to = await find(p, s.to, left).catch((e) => {
+        throw Error('Drag destination: ' + (e as Error).message)
+      })
+      await el.dragTo(to, { timeout: left() })
+      break
+    }
     case 'Check visible': {
       const passed = await el.waitFor({ state: 'visible', timeout: left() }).then(
         () => true,
@@ -354,7 +412,7 @@ export async function perform(
         )
       const actual = await el.innerText({ timeout: 500 }).catch(() => '')
       // The unresolved value keeps variable contents out of the report.
-      report(frame, quote(s.value), quote(actual), passed)
+      report(frame, shown(s.value), shown(actual), passed)
       break
     }
     case 'Check value': {
@@ -384,8 +442,8 @@ export async function perform(
         variablesIn(s.value).length > 0 || (await el.evaluate((e, q) => e.matches(q), sensitive))
       report(
         frame,
-        quote(s.value),
-        hidden ? (passed ? quote(s.value) : 'a different value') : quote(actual),
+        shown(s.value),
+        hidden ? (passed ? shown(s.value) : 'a different value') : shown(actual),
         passed,
       )
     }
@@ -798,6 +856,8 @@ export async function record(
     else p = await page()
     // Room for the steps already in the test: a definition holds at most 200.
     const room = 200 - (from?.steps.length ?? 0)
+    // Steps already in `steps` before recording, which are never replaced.
+    const recorded = steps.length
     // Navigating while paused leaves the page somewhere the recorded steps never went:
     // the first step after resuming opens that page so the test replays from there.
     let moved = false
@@ -817,7 +877,19 @@ export async function record(
             const path = await framePath(frame).catch(() => undefined)
             if (!path || isPageStep(draft)) return
             draft = { ...draft, target: { ...draft.target, frame: path } }
+            // A drag recorded in a frame drops in that same frame.
+            if (draft.action === 'Drag') draft = { ...draft, to: { ...draft.to, frame: path } }
           }
+          // An upload whose chooser a click opened replaces that click's recorded step.
+          const last = steps.at(-1)
+          if (
+            draft.action === 'Upload file' &&
+            (data as { opened?: unknown }).opened === true &&
+            steps.length > recorded &&
+            last?.action === 'Click' &&
+            JSON.stringify(last.target) === JSON.stringify(draft.target)
+          )
+            steps.pop()
           if (moved)
             steps.push(
               createStep({

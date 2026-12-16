@@ -102,11 +102,16 @@ export function excerpt(
   return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + '…' : text
 }
 
+type SavedTarget = { value: string; frame?: { value: string }[] }
 type SavedStep = {
   id?: string
   action: string
-  target: string | { value: string; frame?: { value: string }[] }
+  target: string | SavedTarget
   value: string
+  /** Drag destination. */
+  to?: SavedTarget
+  /** Upload file: kept with its name, type and size, never its contents. */
+  file?: { name: string; size: number; data: string }
 }
 
 /** A numeric or date input may itself be a sensitive Fill. Apply the same
@@ -136,8 +141,8 @@ export function redactCaseInfo(
 }
 
 /**
- * A test definition as saved with a run (its snapshot): known secrets scrubbed from every step's
- * target and value, URL queries removed from page and request targets, and values redacted as
+ * A test definition as saved with a run (its snapshot): uploaded files' contents left out, known
+ * secrets scrubbed from every step's target, destination and value, URL queries removed from page and request targets, and values redacted as
  * free text. A Fill value with literal text (anything but variable references) is withheld until
  * its step has typed it into a field classified as not sensitive (`shown`, by step ID): a step
  * that never ran, failed before typing or typed into a sensitive field keeps the placeholder. The
@@ -153,21 +158,20 @@ export function redactTest<T extends { steps: SavedStep[] }>(
     const text = redactText(t, known)
     return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : text.replace(/[?#].*$/s, '?' + redacted)
   }
+  const element = <E extends SavedTarget>(t: E): E => ({
+    ...t,
+    value: scrub(t.value, known),
+    ...(t.frame && { frame: t.frame.map((f) => ({ ...f, value: scrub(f.value, known) })) }),
+  })
   if (!Array.isArray(test.steps)) return test
   return {
     ...test,
     steps: test.steps.map((s) => ({
       ...s,
-      target:
-        typeof s.target === 'string'
-          ? path(s.target)
-          : {
-              ...s.target,
-              value: scrub(s.target.value, known),
-              ...(s.target.frame && {
-                frame: s.target.frame.map((f) => ({ ...f, value: scrub(f.value, known) })),
-              }),
-            },
+      target: typeof s.target === 'string' ? path(s.target) : element(s.target),
+      ...(s.to && { to: element(s.to) }),
+      // Evidence shows an uploaded file's name and size only. A rerun restores the step whole.
+      ...(s.file && { file: { ...s.file, name: scrub(s.file.name, known), data: '' } }),
       // Counts and statuses are numbers, never secrets, and must stay valid.
       value: ['Check count', 'Check request'].includes(s.action)
         ? s.value

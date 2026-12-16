@@ -1679,6 +1679,54 @@ p.targetWarning {
   width: 110px;
 }
 
+/* Drag destination: its own line, aligned with the step's target fields. */
+.step .destination {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 63px;
+}
+
+.step .destination > span {
+  width: 141px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* Upload file: the chosen file's name and size, a button-like label for the file input. */
+.step .fileChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 34%;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.step .fileChoice span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step .fileChoice svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.step .fileChoice:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
 .checkKinds {
   display: flex;
   flex-wrap: wrap;

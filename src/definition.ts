@@ -17,9 +17,11 @@ import { caseSchema } from './caseSchema.ts'
 // 4 requires case-aware readers so old runners cannot silently run every path together.
 // 5 element targets may name the frame they are in (`target.frame`). Older runners would look
 // for those elements in the main frame, so they must not read schema 5 tests.
+// 6 adds Hover, Upload file (with its file kept in the step) and Drag (with a destination `to`).
+// Older services refuse schema 6 tests instead of failing on, or skipping, steps they cannot run.
 
 /** Current definition format. Stored as `schema`; `version` on a Test is its edit revision. */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /** Constrained action set for the first release. */
 export const actions = [
@@ -28,6 +30,9 @@ export const actions = [
   'Fill',
   'Select',
   'Press',
+  'Hover',
+  'Upload file',
+  'Drag',
   'Check text',
   'Check visible',
   'Check value',
@@ -49,6 +54,7 @@ const elementActions = [
   'Fill',
   'Select',
   'Press',
+  'Hover',
   'Check text',
   'Check visible',
   'Check value',
@@ -148,6 +154,65 @@ const requestStep = {
   /** Expected HTTP method. Absent matches any method. */
   method: z.enum(methods).optional(),
 }
+/** Largest file an Upload file step may keep, and largest total of a test's files, in bytes. */
+export const maxFileBytes = 256 * 1024
+export const maxTestFileBytes = 512 * 1024
+/** Bytes that a base64 string decodes to. */
+export const base64Bytes = (data: string) =>
+  (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+/**
+ * A file kept with the step (and so with every published version), so local runs and cloud
+ * workers upload the same bytes. Evidence shows only its name and size: run snapshots keep no
+ * `data` (server/redact.ts).
+ */
+export const attachment = z
+  .object({
+    /** File name only, as the page sees it. */
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Choose a file to upload')
+      .max(255)
+      .regex(/^[^/\\\0-\x1f]+$/, 'Use a file name without folders'),
+    /** Media type, e.g. image/png. Absent when unknown. */
+    type: z
+      .string()
+      .regex(/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/, 'Use a media type such as image/png')
+      .optional(),
+    /** Size in bytes. */
+    size: z.number().int().min(0),
+    /** Contents, base64. */
+    data: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+      message: 'The file contents are not valid base64',
+    }),
+  })
+  .superRefine((f, ctx) => {
+    if (f.size > maxFileBytes)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['size'],
+        message: 'Files to upload can be at most ' + formatBytes(maxFileBytes),
+      })
+    else if (base64Bytes(f.data) !== f.size)
+      ctx.addIssue({ code: 'custom', path: ['size'], message: 'The file size does not match it' })
+  })
+export type Attachment = z.infer<typeof attachment>
+/** Chooses `file` in the target: a file input, or an element that opens a file chooser. */
+const uploadStep = {
+  action: z.literal('Upload file'),
+  target,
+  /** Unused. Empty. */
+  value: z.literal(''),
+  file: attachment,
+}
+/** Drags the target (source) onto `to` (destination). Both may be in frames. */
+const dragStep = {
+  action: z.literal('Drag'),
+  target,
+  /** Unused. Empty. */
+  value: z.literal(''),
+  to: target,
+}
 /** Editor state kept on every step. Optional and additive: no schema version bump. */
 const stepFlags = {
   /** Disabled steps stay in the test but the runner skips them. `false` is stored as absent. */
@@ -161,6 +226,8 @@ export const step = z.discriminatedUnion('action', [
   z.object({ id: stepId, ...elementStep, ...stepFlags }),
   z.object({ id: stepId, ...countStep, ...stepFlags }),
   z.object({ id: stepId, ...requestStep, ...stepFlags }),
+  z.object({ id: stepId, ...uploadStep, ...stepFlags }),
+  z.object({ id: stepId, ...dragStep, ...stepFlags }),
 ])
 /** A step before it has an ID, as sent by the recorder. */
 export const stepDraft = z.discriminatedUnion('action', [
@@ -168,6 +235,8 @@ export const stepDraft = z.discriminatedUnion('action', [
   z.object(elementStep),
   z.object(countStep),
   z.object(requestStep),
+  z.object(uploadStep),
+  z.object(dragStep),
 ])
 
 export const definition = z.object({
@@ -185,6 +254,14 @@ export const definition = z.object({
           ctx.addIssue({ code: 'custom', path: [i, 'id'], message: 'Step IDs must be unique' })
         seen.add(s.id)
       }
+      // Files are kept in the definition: keep every saved version a modest size.
+      const files = steps.reduce((n, s) => n + (s.action === 'Upload file' ? s.file.size : 0), 0)
+      if (files > maxTestFileBytes)
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Files to upload in one test can add up to at most ' + formatBytes(maxTestFileBytes),
+        })
     }),
 })
 /** Library organisation. Kept beside the definition: changing it never bumps the edit revision. */
@@ -329,6 +406,29 @@ export function describeTarget(t: Step['target']): string {
   }
 }
 
+/** A size for people, e.g. 12 KB or 1.5 MB. */
+export function formatBytes(n: number) {
+  if (n < 1024) return n + (n === 1 ? ' byte' : ' bytes')
+  const kb = n / 1024
+  if (kb < 1024) return (kb < 10 ? Math.round(kb * 10) / 10 : Math.round(kb)) + ' KB'
+  return Math.round((kb / 1024) * 10) / 10 + ' MB'
+}
+
+/** A file to upload as shown everywhere: its name and size, never its contents. */
+export const describeFile = (f: Pick<Attachment, 'name' | 'size'>) =>
+  '“' + f.name + '” (' + formatBytes(f.size) + ')'
+
+/**
+ * What a step acts on, for reports, diffs and lists: its target, plus a drag's destination or an
+ * upload's file name and size.
+ */
+export function describeStepTarget(s: Step): string {
+  const t = describeTarget(s.target)
+  if (s.action === 'Drag') return t + ' to ' + describeTarget(s.to)
+  if (s.action === 'Upload file') return t + ' · ' + describeFile(s.file)
+  return t
+}
+
 type Raw = Record<string, unknown>
 
 /** Keep existing unique string IDs; give the rest deterministic IDs (`step-1`, …) by position. */
@@ -363,6 +463,8 @@ const migrations: Record<number, (d: Raw) => Raw> = {
   3: (d) => ({ ...d, schema: 4 }),
   // 4: element targets gain an optional frame path. Existing targets stay in the main frame.
   4: (d) => ({ ...d, schema: 5 }),
+  // 5: Hover, Upload file and Drag steps are added. Existing steps are unchanged.
+  5: (d) => ({ ...d, schema: 6 }),
   // 0: unversioned definitions saved before schema versions existed. Adds stable step IDs.
   0: (d) => ({ ...d, schema: 1, steps: assignIds(d.steps) }),
   // 1: values become templates. Escape text that would now read as a variable reference.

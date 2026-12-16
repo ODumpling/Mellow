@@ -42,7 +42,7 @@ function validateStructure(t:CaseTable,steps:Step[]){
  for(const [id,b] of Object.entries(t.bindings)){
    const s=stepById.get(id)
    if(!s || !t.dataset.columns.some(c=>c.id===b.columnId)) throw Error('A binding refers to a removed step or column')
-   if(['Click','Check visible'].includes(s.action)) throw Error('Remove the value binding from '+s.action)
+   if(['Click','Check visible','Hover','Upload file','Drag'].includes(s.action)) throw Error('Remove the value binding from '+s.action)
  }
  const ids=includedIds(t)
  for(const split of t.splits){

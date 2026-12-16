@@ -48,7 +48,16 @@ import {
   type Recorder,
   type RecordFrom,
 } from './engine.ts'
-import { examples, demo, changed, checkout, changedCheckout, payment } from './demo.ts'
+import {
+  examples,
+  demo,
+  changed,
+  checkout,
+  changedCheckout,
+  payment,
+  studio,
+  changedStudio,
+} from './demo.ts'
 import { reference } from './reference.ts'
 import { library, runnable } from './library.ts'
 import { suiteRoutes, suites } from './suites.ts'
@@ -272,6 +281,9 @@ export async function start(
   app.get('/demo/checkout', async (_, res) => res.type('text/html').send(checkout))
   app.get('/fixed/checkout', async (_, res) => res.type('text/html').send(checkout))
   app.get('/changed/checkout', async (_, res) => res.type('text/html').send(changedCheckout))
+  app.get('/demo/studio', async (_, res) => res.type('text/html').send(studio))
+  app.get('/fixed/studio', async (_, res) => res.type('text/html').send(studio))
+  app.get('/changed/studio', async (_, res) => res.type('text/html').send(changedStudio))
   // The card form is the one page the demo checkout embeds, so only it may be framed.
   for (const path of ['/demo/payment', '/fixed/payment', '/changed/card'])
     app.get(path, async (_, res) =>

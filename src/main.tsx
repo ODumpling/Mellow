@@ -46,6 +46,9 @@ import {
   Moon,
   ListChecks,
   FileText,
+  Upload,
+  Move,
+  Pointer,
 } from 'lucide-react'
 import {
   DEFAULT_CONCURRENCY,
@@ -64,8 +67,12 @@ import {
   SCHEMA_VERSION,
   actions,
   createStep,
+  describeFile,
+  describeStepTarget,
   describeTarget,
+  formatBytes,
   isPageAction,
+  maxFileBytes,
   isPageStep,
   locatorKinds,
   methods,
@@ -75,6 +82,7 @@ import {
   variableName,
   variablesIn,
   type Action,
+  type Attachment,
   type LocatorKind,
   type Step,
   type StepDraft,
@@ -247,9 +255,13 @@ const blank = (action: Action = 'Click', element: Target = { by: 'text', value: 
     ? { action, target: '', value: '200', method: 'POST' }
     : action === 'Check count'
       ? { action, target: element, value: '1' }
-      : isPageAction(action)
-        ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
-        : { action: action as 'Click', target: element, value: '' }
+      : action === 'Upload file'
+        ? { action, target: element, value: '', file: { name: '', size: 0, data: '' } }
+        : action === 'Drag'
+          ? { action, target: element, value: '', to: { by: 'text', value: '' } }
+          : isPageAction(action)
+            ? { action: action as 'Open', target: action === 'Open' ? '.' : '', value: '' }
+            : { action: action as 'Click', target: element, value: '' }
 /** Placeholder for a step's value, or nothing when the action takes no value. */
 const valueHints: Partial<Record<Action, string>> = {
   Fill: 'Value',
@@ -303,6 +315,102 @@ const roles = [
   'cell',
   'dialog',
 ]
+/** How an element target is found: kind, role and value. Keeps the target's frame path. */
+function TargetInputs({
+  target,
+  name = 'Target',
+  onChange,
+}: {
+  target: Target
+  name?: string
+  onChange: (t: Target, typing?: boolean) => void
+}) {
+  return (
+    <>
+      <select
+        aria-label={name === 'Target' ? 'Find by' : name + ' find by'}
+        value={target.by}
+        onChange={(e) => {
+          const by = e.target.value as LocatorKind
+          const { role: _, ...rest } = target
+          onChange(by === 'role' ? { ...rest, by, role: target.role ?? 'button' } : { ...rest, by })
+        }}
+      >
+        {locatorKinds.map((k) => (
+          <option key={k} value={k}>
+            {kinds[k]}
+          </option>
+        ))}
+      </select>
+      {target.by === 'role' && (
+        <select
+          aria-label={name === 'Target' ? 'Role' : name + ' role'}
+          value={target.role}
+          onChange={(e) => onChange({ ...target, role: e.target.value })}
+        >
+          {[...new Set([...roles, target.role!])].map((r) => (
+            <option key={r}>{r}</option>
+          ))}
+        </select>
+      )}
+      <input
+        aria-label={name}
+        className="grow"
+        placeholder={hints[target.by]}
+        value={target.value}
+        onChange={(e) => onChange({ ...target, value: e.target.value }, true)}
+      />
+    </>
+  )
+}
+/** Base64 contents of a chosen file. */
+const readFile = (f: File) =>
+  new Promise<string>((done, fail) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = String(reader.result)
+      done(url.slice(url.indexOf(',') + 1))
+    }
+    reader.onerror = () => fail(reader.error ?? Error('Could not read ' + f.name))
+    reader.readAsDataURL(f)
+  })
+/** Chooses the file an Upload file step uploads. Shows its name and size, never its contents. */
+function FileChoice({
+  file,
+  onChange,
+  onError,
+}: {
+  file: Attachment
+  onChange: (f: Attachment) => void
+  onError: (message: string) => void
+}) {
+  return (
+    <label className="fileChoice" title={'Files up to ' + formatBytes(maxFileBytes)}>
+      <Upload />
+      <span>{file.name ? describeFile(file) : 'Choose file'}</span>
+      <input
+        type="file"
+        aria-label="File to upload"
+        className="sr-only"
+        onChange={async (e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (!f) return
+          if (f.size > maxFileBytes)
+            return onError(
+              f.name + ' is ' + formatBytes(f.size) + '. Files to upload can be at most ' +
+                formatBytes(maxFileBytes) + '.',
+            )
+          try {
+            onChange({ name: f.name, ...(f.type && { type: f.type }), size: f.size, data: await readFile(f) })
+          } catch (error) {
+            onError((error as Error).message)
+          }
+        }}
+      />
+    </label>
+  )
+}
 /** Target problems found by a run: 0 matches means broken, more than 1 means ambiguous. */
 type Findings = {
   run: string
@@ -1328,51 +1436,34 @@ function App() {
                             />
                           ) : (
                             <>
-                              <select
-                                aria-label="Find by"
-                                value={s.target.by}
-                                onChange={(e) => {
-                                  const by = e.target.value as LocatorKind
-                                  const { role: _, ...rest } = s.target
-                                  patch({
-                                    target:
-                                      by === 'role'
-                                        ? { ...rest, by, role: s.target.role ?? 'button' }
-                                        : { ...rest, by },
-                                  })
-                                }}
-                              >
-                                {locatorKinds.map((k) => (
-                                  <option key={k} value={k}>
-                                    {kinds[k]}
-                                  </option>
-                                ))}
-                              </select>
-                              {s.target.by === 'role' && (
-                                <select
-                                  aria-label="Role"
-                                  value={s.target.role}
-                                  onChange={(e) =>
-                                    patch({ target: { ...s.target, role: e.target.value } })
-                                  }
-                                >
-                                  {[...new Set([...roles, s.target.role!])].map((r) => (
-                                    <option key={r}>{r}</option>
-                                  ))}
-                                </select>
-                              )}
-                              <input
-                                aria-label="Target"
-                                className="grow"
-                                placeholder={hints[s.target.by]}
-                                value={s.target.value}
-                                onChange={(e) =>
-                                  patch(
-                                    { target: { ...s.target, value: e.target.value } },
-                                    'target',
-                                  )
+                              <TargetInputs
+                                target={s.target}
+                                onChange={(target, typing) =>
+                                  patch({ target }, typing ? 'target' : undefined)
                                 }
                               />
+                              {s.action === 'Upload file' && (
+                                <FileChoice
+                                  file={s.file}
+                                  // Read asynchronously: applied to the draft as it is now.
+                                  onChange={(file) =>
+                                    changes.change((c) =>
+                                      c.steps.some(
+                                        (v) => v.id === s.id && v.action === 'Upload file',
+                                      )
+                                        ? {
+                                            steps: c.steps.map((v) =>
+                                              v.id === s.id && v.action === 'Upload file'
+                                                ? { ...v, file }
+                                                : v,
+                                            ),
+                                          }
+                                        : undefined,
+                                    )
+                                  }
+                                  onError={warn}
+                                />
+                              )}
                             </>
                           )}
                           {valueHints[s.action] && (
@@ -1486,6 +1577,18 @@ function App() {
                           >
                             <Trash2 />
                           </button>
+                          {s.action === 'Drag' && (
+                            <div className="destination" role="group" aria-label="Drop on">
+                              <span>Drop on</span>
+                              <TargetInputs
+                                target={s.to}
+                                name="Destination"
+                                onChange={(to, typing) =>
+                                  patch({ to } as Partial<Step>, typing ? 'to' : undefined)
+                                }
+                              />
+                            </div>
+                          )}
                         </div>
                         {flagged && (
                           <div className="targetWarning row" role="status">
@@ -2312,11 +2415,17 @@ function Report({
                   ? ChevronsUpDown
                   : s.action === 'Click'
                     ? MousePointer2
-                    : s.action.startsWith('Check')
-                      ? CircleCheck
-                      : Keyboard
+                    : s.action === 'Hover'
+                      ? Pointer
+                      : s.action === 'Upload file'
+                        ? Upload
+                        : s.action === 'Drag'
+                          ? Move
+                          : s.action.startsWith('Check')
+                            ? CircleCheck
+                            : Keyboard
           const target =
-            s.action === 'Check request' ? expectedRequest(s) : describeTarget(s.target)
+            s.action === 'Check request' ? expectedRequest(s) : describeStepTarget(s)
           return {
             key: s.id ?? String(i),
             name: i + 1 + '. ' + s.action + ' ' + target,
@@ -2366,7 +2475,7 @@ function Report({
               () => loaded((n) => n + 1),
               () => {},
             ),
-          labels: r.test.steps.map((s) => s.action + ' ' + describeTarget(s.target)),
+          labels: r.test.steps.map((s) => s.action + ' ' + describeStepTarget(s)),
         }}
       />
     </>
