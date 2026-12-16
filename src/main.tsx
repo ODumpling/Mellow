@@ -1868,14 +1868,13 @@ function App() {
                   </div>
                 )}
                 {page === 'Tests' && (
-                  <div className="row tests-tabs" role="tablist" aria-label="Tests and suites">
+                  <div className="row tests-tabs" role="group" aria-label="Tests and suites">
                     {(['Tests', 'Suites'] as const).map((tab) => {
                       const Icon = tab === 'Tests' ? FlaskConical : ListChecks
                       return (
                         <button
                           key={tab}
-                          role="tab"
-                          aria-selected={testsTab === tab}
+                          aria-pressed={testsTab === tab}
                           onClick={() => showTestsTab(tab)}
                         >
                           <Icon /> {tab}

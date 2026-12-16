@@ -748,7 +748,7 @@ h3 {
   color: var(--ink);
 }
 
-.tests-tabs button[aria-selected='true'] {
+.tests-tabs button[aria-pressed='true'] {
   color: var(--ink);
   border-bottom-color: var(--ink);
 }
