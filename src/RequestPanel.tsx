@@ -52,6 +52,7 @@ export function RequestPanel({
   onJump,
   onOpen,
   filter,
+  hideHeader = false,
 }: {
   step: number
   /** Step boundaries; `requests` is the report index's request count for the step. */
@@ -73,6 +74,8 @@ export function RequestPanel({
   onOpen?: (scope: 'setup' | 'teardown') => void
   /** Show only matching requests (report filters). */
   filter?: (q: RequestInfo) => boolean
+  /** Omit the built-in Network heading when rendered inside a drawer with its own header. */
+  hideHeader?: boolean
 }) {
   const frame = frames[step]
   const shown = filter && requests?.filter(filter)
@@ -144,13 +147,15 @@ export function RequestPanel({
   }
   return (
     <>
-      <h3>
-        Network{' '}
-        <span className="count">
-          {shown ? shown.length + ' of ' : ''}
-          {requests?.length ?? frame?.requests ?? '…'}
-        </span>
-      </h3>
+      {!hideHeader && (
+        <h3>
+          Network{' '}
+          <span className="count">
+            {shown ? shown.length + ' of ' : ''}
+            {requests?.length ?? frame?.requests ?? '…'}
+          </span>
+        </h3>
+      )}
       <p className="note">
         Requests are placed by timing overlap. Timing alone does not establish causation.
       </p>

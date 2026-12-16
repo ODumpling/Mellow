@@ -1055,7 +1055,7 @@ function App() {
               </details>
             )}
           </header>
-          <main key={state.project?.id}>
+          <main key={state.project?.id} className={!draft && run ? 'wide' : undefined}>
             <BrowserNotice api={api} />
             <SecretMigration
               migrations={state.migrations ?? []}
@@ -2541,80 +2541,83 @@ function Report({
     (cached === r.id && known.get(scope)?.requests) || undefined
   return (
     <>
-      <div className="row">
-        <button onClick={back}>
-          <ArrowLeft />
-          Runs
-        </button>
-        <div className="grow" />
-        {live ? (
-          <>
-            <span className="mode live">
-              Live execution
-              {next !== undefined && r.test.steps[next]
-                ? ' · paused before step ' +
-                  (next + 1) +
-                  (INTERACTIONS.includes(r.test.steps[next].action)
-                    ? ', which may change data'
-                    : '')
-                : ''}
-            </span>
-            {r.status === 'Paused' && (
-              <button onClick={() => control('step')}>
-                <SkipForward />
-                Step
-              </button>
-            )}
-            <button
-              disabled={r.status === 'Queued'}
-              onClick={() => control(r.status === 'Paused' ? 'resume' : 'pause')}
-            >
-              {r.status === 'Paused' ? 'Resume' : 'Pause after step'}
+      <div className="report-header">
+        <div className="report-header-main">
+          <div className="row reportTitle">
+            <button className="back-btn" onClick={back} title="Back to Runs">
+              <ArrowLeft />
+              Runs
             </button>
-            <button className="stop" onClick={() => control('stop')}>
-              <Square />
-              Stop run
-            </button>
-          </>
-        ) : (
-          <>
-            <button title="Delete report" onClick={discard}>
-              <Trash2 />
-            </button>
-            {frame && (
+            <h2>{r.test.name}{r.caseInfo && ' · '+r.caseInfo.label}</h2>
+            <Status run={r} />
+          </div>
+          <p className="report-meta">
+            {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
+            {r.duration ? ' · ' + ms(r.duration) : ''}
+            {r.browser ? ' · ' + browserName(r.browser) : ''}
+            {r.parent ? ' · Rerun' : ''}
+            {r.debug ? ' · Debug session' : ''}
+          </p>
+        </div>
+        <div className="row report-actions">
+          {live ? (
+            <>
+              <span className="mode live">
+                Live execution
+                {next !== undefined && r.test.steps[next]
+                  ? ' · paused before step ' +
+                    (next + 1) +
+                    (INTERACTIONS.includes(r.test.steps[next].action)
+                      ? ', which may change data'
+                      : '')
+                  : ''}
+              </span>
+              {r.status === 'Paused' && (
+                <button onClick={() => control('step')}>
+                  <SkipForward />
+                  Step
+                </button>
+              )}
               <button
-                title="Start a fresh browser session and execute through the selected step"
-                onClick={() => runToHere(index)}
+                disabled={r.status === 'Queued'}
+                onClick={() => control(r.status === 'Paused' ? 'resume' : 'pause')}
               >
-                <ArrowRightToLine />
-                Run to step {index + 1}
+                {r.status === 'Paused' ? 'Resume' : 'Pause after step'}
               </button>
-            )}
-            {env?.url !== r.env.url && (
-              <button onClick={() => rerun(false)}>
-                <Play />
-                Run on {env?.name}
+              <button className="stop" onClick={() => control('stop')}>
+                <Square />
+                Stop run
               </button>
-            )}
-            {r.caseInfo?.relative && <button onClick={()=>rerun(true,true)}>Run again with today's dates</button>}
-            <button className="primary" onClick={() => rerun(true)}>
-              <RotateCcw />
-              Rerun original
-            </button>
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              <button title="Delete report" onClick={discard}>
+                <Trash2 />
+              </button>
+              {frame && (
+                <button
+                  title="Start a fresh browser session and execute through the selected step"
+                  onClick={() => runToHere(index)}
+                >
+                  <ArrowRightToLine />
+                  Run to step {index + 1}
+                </button>
+              )}
+              {env?.url !== r.env.url && (
+                <button onClick={() => rerun(false)}>
+                  <Play />
+                  Run on {env?.name}
+                </button>
+              )}
+              {r.caseInfo?.relative && <button onClick={()=>rerun(true,true)}>Run again with today's dates</button>}
+              <button className="primary" onClick={() => rerun(true)}>
+                <RotateCcw />
+                Rerun original
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <div className="row reportTitle">
-        <h2>{r.test.name}{r.caseInfo && ' · '+r.caseInfo.label}</h2>
-        <Status run={r} />
-      </div>
-      <p>
-        {r.env.name} · {r.env.url} · {ranLabel(r)} · {date(r.created)}{' '}
-        {r.duration ? ' · ' + ms(r.duration) : ''}
-        {r.browser ? ' · ' + browserName(r.browser) : ''}
-        {r.parent ? ' · Rerun' : ''}
-        {r.debug ? ' · Debug session' : ''}
-      </p>
       {r.bodyExcerpts && (
         <p className="excerpt-approval">
           Response excerpts approved for {excerptLine(r.bodyExcerpts)}
@@ -2628,7 +2631,9 @@ function Report({
         {Object.entries(r.caseInfo.inputs).map(([k,v])=><span key={k}>{k} · {v}</span>)}
         <span>{r.caseInfo.timeZone}</span>
       </div>}
-      <Milestones r={r} jump={seek} />
+      {(live || r.failed !== undefined || r.status === 'Failed') && (
+        <Milestones r={r} jump={seek} />
+      )}
       {r.error && <div className="error">{r.error}</div>}
       <ReportPanes
         steps={r.test.steps.map((s, i) => {
