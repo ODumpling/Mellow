@@ -85,6 +85,9 @@ export function Suites({
     e.preventDefault()
     if (!open) return
     setProblem('')
+    // A rename holds the suite like a membership edit until the renamed suite is loaded.
+    const held = open.kind === 'rename' ? open.suite.id : undefined
+    if (held) mark(held, true)
     try {
       if (open.kind === 'create') await api('suites', { name: open.name, tests: [] })
       else if (open.kind === 'rename') {
@@ -95,6 +98,8 @@ export function Suites({
       await refresh()
     } catch (err) {
       setProblem((err as Error).message)
+    } finally {
+      if (held) mark(held, false)
     }
   }
   return (
