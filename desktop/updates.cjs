@@ -64,12 +64,13 @@ function setupUpdates({ stop, smoke }) {
       app.exit(0)
       return
     }
-    // No check runs once an update is ready, so an error then is macOS failing to stage it: Restart
-    // must not stay on offer. Settings shows the first line; the console has the rest.
+    // No check runs once an update is ready, so an error is rarely about one; if it is, Restart must
+    // not stay on offer. Settings shows the first line; the console has the rest.
     const line = String(e?.message || e).split('\n')[0]
     setStatus({ state: 'error', error: line.length > 120 ? line.slice(0, 119) + '…' : line })
   })
-  // Only while ready: a dialog left open across a failed macOS staging must not stop the service.
+  // Only while ready (defensive): a Restart offered for an update that then failed must not stop
+  // the service.
   const install = async () => {
     if (installing || status.state !== 'ready') return
     installing = true
@@ -100,7 +101,8 @@ function setupUpdates({ stop, smoke }) {
   }
   // On macOS, electron-updater reports the download before Squirrel has staged it; restarting
   // then would stop the service and wait on staging. Squirrel's own event marks it staged, and a
-  // staging failure reaches the error event.
+  // staging failure reaches the error event. Should Squirrel never answer, it stays Downloading
+  // until the app restarts.
   if (process.platform === 'darwin') {
     let downloaded
     autoUpdater.on('update-downloaded', (info) => (downloaded = info))
